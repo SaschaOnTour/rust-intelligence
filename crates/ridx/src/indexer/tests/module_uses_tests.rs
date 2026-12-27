@@ -52,6 +52,43 @@ fn a_rename_of_a_module_changes_the_paths_of_visibilities() {
     }
 }
 
+/// The `*` in braces was listed as a use of the enum or the module in front of them, and a rename found no name there.
+#[test]
+fn a_star_in_the_braces_of_an_import_is_no_name() {
+    let _lock = lock_indexer_test();
+    let lib = "mod «kinds» {
+    pub enum «Kind» { One, Two(u8) }
+    pub fn other() {}
+}
+mod one {
+    use crate::«kinds»::«Kind»::{self, *};
+    pub fn go() -> «Kind» { One }
+}
+mod two {
+    use crate::«kinds»::{self, *};
+    pub fn go() -> «Kind» { «kinds»::other(); Two(2) }
+}
+mod three {
+    use crate::«kinds»::{«Kind»::{*, self as Sort}, other};
+    pub fn go() -> Sort { other(); One }
+}
+";
+    let Some((mut e, files)) = project("ridx_star_in_braces", &[("src/lib.rs", lib), ("src/other.rs", "")]) else { return };
+    assert_renamed(&mut e, &files, ["Kind", "kinds"].into_iter());
+    for (mark, name) in [("mod kinds", "kinds"), ("enum Kind", "Kind")] {
+        let at = super::new_item_tests::with_name(&files[0].1, "", "").find(mark).unwrap() + mark.len() - 1;
+        let answer = e.ask_at("textDocument/references", &files[0].0, at, json!({ "context": { "includeDeclaration": true } }));
+        // `self` in the braces is one too, and so is the other name that it gets, where it is used.
+        let found = answer["result"].as_array().unwrap_or_else(|| panic!("{answer}"));
+        let text = super::new_item_tests::with_name(lib, "", "");
+        let is_star = |place: &&Value| {
+            let line = text.lines().nth(place["range"]["start"]["line"].as_u64().unwrap() as usize).unwrap();
+            line[place["range"]["start"]["character"].as_u64().unwrap() as usize..].starts_with('*')
+        };
+        assert_eq!((found.iter().filter(is_star).count(), found.len() > lib.matches(&format!("«{name}»")).count()), (0, true), "{answer}");
+    }
+}
+
 const LIB: &str = "mod area;
 pub fn near() -> u8 {
     area::size()

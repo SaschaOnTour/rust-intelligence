@@ -212,7 +212,8 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
     }
 
     fn visit_path(&mut self, path: &hir::Path<'tcx>, hir_id: HirId) {
-        let span = if let Some(last_seg) = path.segments.last() { last_seg.ident.span } else { path.span };
+        // The `*` of `use a::Kind::{self, *}` stands for the enum and has no name. The one in front of the braces is on record.
+        let Some(span) = path.segments.last().map(|last| last.ident.span) else { return };
         // A trait function named by a path in a body (`From::from`, `Default::default()`) is the implementation the
         // arguments select, as for a method call. Paths a macro or a desugaring wrote (a derive's
         // `Default::default()`) keep naming the trait's function: no implementation's name is written there.

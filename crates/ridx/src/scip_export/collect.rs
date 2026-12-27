@@ -100,6 +100,22 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
+/// The words of a visibility, before the name of a field or the first word of a variant.
+const VISIBILITY: [&str; 5] = ["pub", "crate", "super", "self", "in"];
+/// The words a name of an item follows.
+const ITEM_WORDS: [&str; 8] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static"];
+
+/// Whether `decl`, a declaration as the hover shows it, declares `name`. The hover reads the first item that starts on
+/// the line, so for `fn first(second: u32) {} fn second() {}` it gives `second` the declaration of `first`.
+fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
+    let words: Vec<&str> = decl.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#')).filter(|w| !w.is_empty()).map(bare).collect();
+    match kind {
+        // `pub radius: f64`, `Circle { pub r: f64 }`.
+        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.iter().find(|w| !VISIBILITY.contains(w)) == Some(&bare(name)),
+        _ => words.iter().filter(|w| **w != "mut").collect::<Vec<_>>().windows(2).any(|w| ITEM_WORDS.contains(w[0]) && *w[1] == bare(name)),
+    }
+}
+
 /// The item of a place that a target calls `path`: a file several targets compile has the path only one of them gives.
 pub(super) fn item_named(items: &[(&str, u32)], path: &str, name: &str) -> Option<u32> {
     items.iter().find(|(p, _)| *p == path).or_else(|| items.iter().find(|(p, _)| last_name(p) == name)).map(|(_, id)| *id)
@@ -251,7 +267,7 @@ impl<'a> Collector<'a> {
             let id = self.out.symbols.unique(symbol(package, krate, d.path, d.kind, kind_of), krate);
             let of_trait = item_path::to_root(d.path, krate).rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
             let text = &self.out.files[d.file as usize].source.text;
-            let signature = d.named.then(|| declaration_at(d.kind, d.name, (d.line, d.col), text, None)).flatten();
+            let signature = d.named.then(|| declaration_at(d.kind, d.name, (d.line, d.col), text, None)).flatten().filter(|decl| declares(decl, d.kind, d.name));
             let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false, signature };
             self.out.infos.insert(id, info);
             at.push((d.path, id));

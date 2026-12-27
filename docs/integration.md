@@ -488,7 +488,8 @@ ridx scip . --output index.scip --no-index         # write the index there is
 - **Symbols** have the scheme `rust-intelligence` and the package's Cargo name and version. Ranges are in UTF-8
   bytes. A definition has the range of its whole item; for an item made by a macro call that is the call.
 - **Signatures**: an item has its declaration as the hover shows it in `signature_documentation`
-  (`fn total(side: Side) -> u32`), and a local its type (`let sum: u32`, `side: Side`).
+  (`fn total(side: Side) -> u32`), and a local the file names its type (`let sum: u32`, `side: Side`). An item on a line
+  after another one has none, and a local nothing uses is not in the file.
 - **Relationships**: a type implements each trait it has an `impl` or a derive for (`is_implementation`), and an item
   of a trait's `impl` implements the item of the trait (`is_implementation` and `is_reference`). Implementations for
   references, slices, primitive types and type parameters have only the links of their items. Available since 0.5.2

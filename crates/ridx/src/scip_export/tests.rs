@@ -36,6 +36,7 @@ impl From<Side> for Vec<u32> { fn from(s: Side) -> Self { vec![s.0] } }
 pub fn r#loop() {}
 #[allow(non_snake_case)]
 pub mod HTTP { pub fn get() {} }
+pub fn first(second: u32) -> u32 { second } pub fn second() {}
 "#;
 const LIB: &str = "pub use my_shapes::metre as one;\npub mod user;\n";
 const USER: &str = r#"use crate::one as meter;
@@ -286,4 +287,8 @@ fn test_items_and_locals_carry_their_signature() {
     assert_eq!(printed(user, &local("side")), "side: Side");
     assert_eq!(printed(user, &local("sum")), "let sum: u32");
     assert_eq!(printed(user, &local("ж")), "let ж: u32");
+    // The hover reads the first item on a line, so on a line of two the second has no signature, never the first's.
+    assert_eq!(printed(shapes, " my_shapes/first()."), "pub fn first(second: u32) -> u32");
+    let second = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/second().")).expect("no information on second");
+    assert_eq!(second.signature_documentation.text, "", "{second:?}");
 }

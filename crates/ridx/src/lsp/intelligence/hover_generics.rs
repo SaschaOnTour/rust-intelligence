@@ -12,7 +12,7 @@
 //! into `where`, one bound per line, and the enclosing generic `impl` shown above a method with its bounds listed
 //! under `// Bounds from impl:`.
 
-use super::hover_decl::{collapse, skip_trivia, split_top, strip_comment};
+use super::hover_decl::{code_only, collapse, skip_trivia, split_top};
 
 /// `header` with its `where` clause, if any, moved to rust-analyzer's layout: `where` on its own line, one bound per
 /// line, each with a trailing comma.
@@ -118,7 +118,7 @@ pub(crate) fn generic_impl_header(src: &str, start: usize) -> Option<(String, Ve
     let mut line_end = start;
     'lines: loop {
         let line_begin = src[..line_end].rfind('\n').map_or(0, |p| p + 1);
-        let code = strip_comment(&src[line_begin..line_end]);
+        let code = code_only(&src[line_begin..line_end]);
         for (i, c) in code.char_indices().rev() {
             match c {
                 '}' => depth += 1,

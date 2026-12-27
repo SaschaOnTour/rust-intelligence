@@ -27,6 +27,27 @@ fn test_fn_header_keeps_names_generics_and_lays_out_where() {
 }
 
 #[test]
+fn test_a_quote_or_brace_in_a_char_or_raw_string_ends_no_header() {
+    let src = "pub const QUOTE: char = '\"';\npub const OPEN: char = '{';\npub const RAW: &str = r#\"a \" {\"#;\npub const BYTES: &[u8] = br#\"a \" {\"#;\npub fn next<'a>(s: &'a str) -> &'a str { s }\n";
+    let header = |line| {
+        let at = item_at(src, line);
+        let (end, delim) = header_end(src, at);
+        (&src[at..end], delim)
+    };
+    assert_eq!(header(1), ("pub const QUOTE: char = '\"'", Some(b';')));
+    assert_eq!(header(2), ("pub const OPEN: char = '{'", Some(b';')));
+    assert_eq!(header(3), ("pub const RAW: &str = r#\"a \" {\"#", Some(b';')));
+    assert_eq!(header(4), ("pub const BYTES: &[u8] = br#\"a \" {\"#", Some(b';')));
+    assert_eq!(header(5), ("pub fn next<'a>(s: &'a str) -> &'a str ", Some(b'{')));
+    assert_eq!(strip_comment("let c = '\"'; // a quote"), "let c = '\"'; ");
+    assert_eq!(split_top("a: char = '\"', b: u8"), ["a: char = '\"'", " b: u8"]);
+    assert_eq!(strip_comment("let s = r#\"a \" // b\"#; // c"), "let s = r#\"a \" // b\"#; ");
+    assert_eq!(split_top("a = r#\"x\", y\"#, b: u8"), ["a = r#\"x\", y\"#", " b: u8"]);
+    assert_eq!(matching_close("('}')", 0), Some(4));
+    assert_eq!(matching_close("(r#\"a\")\"#)", 0), Some(9));
+}
+
+#[test]
 fn test_trait_method_declaration_ends_at_semicolon() {
     let src = "    fn serialize_some<T>(self, value: &T) -> Result<Self::Ok, Self::Error>\n    where\n        T: ?Sized + Serialize;\n";
     let at = item_at(src, 1);

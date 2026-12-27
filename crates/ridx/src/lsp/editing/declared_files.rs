@@ -86,12 +86,18 @@ pub(in crate::lsp) fn declared_by(root: &Path, text_of: impl Fn(&Path) -> Option
 
 /// The same for `file`, which is the root of a crate or a module.
 pub(in crate::lsp) fn declared_in(file: &Path, is_root: bool, text_of: impl Fn(&Path) -> Option<String>) -> BTreeMap<PathBuf, Line> {
-    declared_with(file, is_root, |file| Some((canonicalize_best_effort(file), Arc::new(named_in(&text_of(file)?)))))
+    declared_with((file, is_root), |file| Some((canonicalize_best_effort(file), Arc::new(named_in(&text_of(file)?)))), |_, _| {})
 }
 
-/// The same by what `named_of` tells of the text of a file, with the path of it without links.
-pub(in crate::lsp) fn declared_with(file: &Path, is_root: bool, named_of: impl Fn(&Path) -> Option<(PathBuf, Arc<Named>)>) -> BTreeMap<PathBuf, Line> {
+/// The same by what `named_of` tells of the text of a file, with the path of it without links. `again`: gets each further line that leads to a file.
+pub(in crate::lsp) fn declared_with(
+    (file, is_root): (&Path, bool),
+    named_of: impl Fn(&Path) -> Option<(PathBuf, Arc<Named>)>,
+    mut again: impl FnMut(PathBuf, Line),
+) -> BTreeMap<PathBuf, Line> {
     let mut files = BTreeMap::new();
+    // Two lines can lead to a file, and one that has a `path` has the modules of the file in another folder.
+    let mut read = BTreeSet::new();
     // Each with whether its modules are beside it, as those of `mod.rs` are, or in the folder of its name, and where it is when it is not there.
     let mut left = vec![(file.to_path_buf(), is_root || file.ends_with("mod.rs"), None, None)];
     while let Some((file, are_beside, line, other)) = left.pop() {
@@ -100,9 +106,13 @@ pub(in crate::lsp) fn declared_with(file: &Path, is_root: bool, named_of: impl F
             continue;
         };
         if files.contains_key(&known) {
+            again(known.clone(), line);
+        } else {
+            files.insert(known.clone(), line);
+        }
+        if !read.insert((known.clone(), are_beside)) {
             continue;
         }
-        files.insert(known.clone(), line);
         let own = if are_beside { beside.to_path_buf() } else { file.with_extension("") };
         left.extend(named.includes.iter().map(|path| (beside.join(path), true, None, None)));
         for ((around, name, paths), &at) in named.modules.iter().zip(&named.places) {
@@ -150,7 +160,8 @@ mod tests {
         for (file, text) in [
             ("p/build.rs", "mod parts;\n#[path = \"../shared/all.rs\"]\nmod shared;\nfn main() {}\ninclude!(\"more.inc\");\n"),
             ("p/parts/mod.rs", "mod one;\nmod gone;\n#[cfg_attr(unix, path = \"on_unix\")]\n#[cfg_attr(windows, path = \"on_windows\")]\nmod inside { mod deep; }\n"),
-            ("p/parts/on_unix/deep.rs", ""),
+            ("p/parts/on_unix/deep.rs", "#[path = \"../one.rs\"]\nmod one;\n"),
+            ("p/parts/two.rs", ""),
             ("p/parts/on_windows/deep.rs", ""),
             ("p/parts/one.rs", "mod two;\n"),
             ("p/parts/one/two.rs", ""),
@@ -169,7 +180,9 @@ mod tests {
         let files = declared_files(&root.join("p/build.rs"), |file| std::fs::read_to_string(file).ok());
         let below: Vec<String> = files.iter().map(|file| file.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/")).collect();
         let deep = ["inside", "on_unix", "on_windows"].map(|folder| format!("p/parts/{folder}/deep.rs"));
-        let mut expected = ["p/build.rs", "p/more.inc", "p/parts/mod.rs", "p/parts/one/two.rs", "p/parts/one.rs", "shared/all.rs", "shared/beside.rs"].map(str::to_string).to_vec();
+        let mut expected = ["p/build.rs", "p/more.inc", "p/parts/mod.rs", "p/parts/one/two.rs", "p/parts/one.rs", "p/parts/two.rs", "shared/all.rs", "shared/beside.rs"]
+            .map(str::to_string)
+            .to_vec();
         expected.extend(deep);
         expected.sort_by_key(|file| PathBuf::from(file));
         assert_eq!(below, expected);

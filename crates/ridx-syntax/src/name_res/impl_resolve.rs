@@ -19,7 +19,7 @@ use super::db_impls::{ImplTargetKey, IndexedImpl};
 use super::def_map::CrateDefMap;
 use super::def_path::resolve_segments;
 use super::ext_scope::ExtScopeCache;
-use super::impl_collect::RawSelfHead;
+use super::impl_collect::{LocalAssocItem, RawSelfHead};
 use super::mod_tree::ModuleTree;
 use super::per_ns::{PrimTy, ResolvedBinding};
 use super::use_tree::PathAnchor;
@@ -131,12 +131,25 @@ pub(super) fn resolve_local_impls_and_assocs(map: &mut CrateDefMap, db: &dyn Ite
             GlobalDefId::NONE
         };
 
+        // What a macro made has no place in the text.
+        let can_be = |known: &IndexedDef<'_>, item: &LocalAssocItem| item.span_end == 0 || db.can_have_number(known.id, item.file, item.span_start);
+        let is_called = |known: &IndexedDef<'_>, item: &LocalAssocItem, name: &str| known.name == name && known.kind.ns_mask(false) == item.kind.ns_mask(false);
+        let own = &map.local_impls.assoc_items[imp.assoc_start as usize..imp.assoc_start as usize + imp.assoc_len as usize];
+        let has_other_conditions = db.has_other_conditions(map.krate, imp.file);
+        let mut is_it = |known: &IndexedImpl| {
+            scratch_assoc.clear();
+            if has_other_conditions && !own.is_empty() {
+                db.assoc_items(known.id, &mut scratch_assoc);
+            }
+            let has = |item: &LocalAssocItem| scratch_assoc.iter().any(|known| is_called(known, item, map.local_impls.assoc_name(item)) && can_be(known, item));
+            scratch_assoc.is_empty() || own.iter().any(has)
+        };
         let matched_prior = prior_crate_impls
             .iter()
             .enumerate()
             .filter(|&(pi, p)| !claimed_prior[pi] && p.file == imp.file && p.target == target && p.trait_def == trait_def && p.is_negative == imp.is_negative)
             // One that was not edited is read from the index: `From<u8>` beside this `From<u16>`.
-            .find(|(_, p)| !db.is_def_kept(p.id))
+            .find(|(_, p)| !db.is_def_kept(p.id) && is_it(p))
             .map(|(pi, p)| {
                 claimed_prior[pi] = true;
                 p.id
@@ -157,7 +170,7 @@ pub(super) fn resolve_local_impls_and_assocs(map: &mut CrateDefMap, db: &dyn Ite
         let str_buf = &map.local_impls.strings;
         for ai in &mut map.local_impls.assoc_items[s..e] {
             let aname = &str_buf[ai.name_start as usize..ai.name_end as usize];
-            if let Some(found) = scratch_assoc.iter().find(|d| d.name == aname && d.kind.ns_mask(false) == ai.kind.ns_mask(false)) {
+            if let Some(found) = scratch_assoc.iter().find(|known| is_called(known, ai, aname) && can_be(known, ai)) {
                 ai.def = found.id;
                 ai.kind = found.kind;
             } else {

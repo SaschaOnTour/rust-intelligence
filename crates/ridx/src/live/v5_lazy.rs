@@ -26,7 +26,7 @@ use super::v5_ty_tables::V5TyTables;
 impl CorpusSourceDb {
     pub fn empty(ws_root: &Path) -> Self {
         let canon_root = ws_root.canonicalize().unwrap_or_else(|_| ws_root.to_path_buf());
-        Self { ws_root: ws_root.to_path_buf(), canon_root, files: Vec::new(), by_rel: HashMap::new(), by_abs: HashMap::new() }
+        Self { ws_root: ws_root.to_path_buf(), canon_root, files: Vec::new(), changes: 0, by_rel: HashMap::new(), by_abs: HashMap::new() }
     }
 
     /// Reads `abs_path`, a file that the index has with the hash `recorded`, if it has it.
@@ -109,7 +109,7 @@ impl LiveState {
             !meta.is_sysroot && meta.source_root.as_deref().is_none_or(|sr| !sr.is_absolute() || sr.canonicalize().is_ok_and(|c| c.starts_with(&ws_canon)))
         };
         for (idx, meta) in metas.iter().enumerate() {
-            if matches!(meta.crate_name.as_str(), "core" | "alloc" | "std" | "proc_macro") {
+            if meta.is_sysroot && matches!(meta.crate_name.as_str(), "core" | "alloc" | "std" | "proc_macro") {
                 sysroot_by_name.entry(meta.crate_name.clone()).or_insert(idx);
                 units_complete &= !may_lie_inside(meta);
             } else if meta.is_dependency && !meta.source_root.as_deref().is_some_and(|sr| sr.starts_with(&ws_root)) {
@@ -151,6 +151,7 @@ impl LiveState {
             names_itself: None,
             library_of: HashMap::new(),
             asked: Default::default(),
+            there: None,
             changed_texts: Default::default(),
         };
         (CorpusSourceDb::empty(&ws_root), state)

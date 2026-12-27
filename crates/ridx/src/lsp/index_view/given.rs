@@ -16,7 +16,7 @@ use super::givers::{before, place_in, text_of, By, Giver, Givers};
 use super::target::Item;
 use super::typed::{Same, Texts, Told, Uses};
 use super::uses::{is_keyword, is_nothing, uri_of};
-use super::{about, byte_at, byte_of_place, kept, of_index, Asked, Files, Handler, Place, World};
+use super::{about, byte_at, kept, of_index, Asked, Files, Handler, Place, World};
 use crate::lsp::editing::alias_names::{not_given, Parsed};
 use crate::lsp::error::{LspError, LspResult};
 use ridx_format::{raw_names, DefKind};
@@ -71,7 +71,7 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
 
     let texts = Texts { ws, now: world.ov, files };
     let Some(item) = texts.target_at(&asked.file, &text.text, word.start) else { return Ok(None) };
-    if is_keyword(name) || raw_names::is_token_of(name, &name_of(&item, files)) {
+    if is_keyword(name) || texts.name_of(&item).is_some_and(|own| raw_names::is_token_of(name, &own)) {
         return Ok(None);
     }
     let mut conv = of_index(files);
@@ -90,18 +90,6 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
             Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")))
         }
         _ => Err(LspError::request_failed(not_given(name))),
-    }
-}
-
-/// The own name of `item`.
-fn name_of(item: &Item<'_>, files: &Files) -> String {
-    match item {
-        Ok(def) => def.name.rsplit("::").next().unwrap_or(def.name).to_string(),
-        Err(place) => {
-            let moved = place.file.to_str().and_then(|file| files.get(file));
-            let name = moved.and_then(|moved| Some(moved.now[raw_names::token_at(&moved.now, byte_of_place(&moved.now, place))?].to_string()));
-            name.map(|name| raw_names::of_token(&name).to_string()).unwrap_or_default()
-        }
     }
 }
 
@@ -157,6 +145,18 @@ pub(super) fn rename_new(msg: &Value, asked: &Asked, (at, text): (Place, &str), 
         return known;
     }
     Ok(found.value)
+}
+
+/// Takes those of `names` for uses of the item that stand for another one and have the name by one of the `givers` that `is_it` takes: in another
+/// configuration `use sys::open as connect` gives the name to the item that `sys` has there.
+pub(super) fn also_by(givers: &Givers<'_>, (file, text): (&str, &str), names: &mut Told, is_it: impl Fn(&Giver) -> bool) {
+    let text = text_of(text);
+    let parsed = Parsed::new(&text);
+    for ((start, _), same) in names.iter_mut().filter(|(_, same)| !matches!(same, Same::Yes | Same::Declared)) {
+        if matches!(givers.of_name(file, &parsed, byte_at(&text.text, *start)), By::One(giver) if is_it(giver)) {
+            *same = Same::Yes;
+        }
+    }
 }
 
 /// Leaves those of `names`, places in `text` that stand for the item, that have the name by one of the `givers` that `is_it` takes.

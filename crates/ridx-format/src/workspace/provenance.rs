@@ -279,6 +279,32 @@ impl WorkspaceIndex {
         self.reader_file_hashes.get(idx).into_iter().flatten().map(|(f, &h)| (f.as_str(), h))
     }
 
+    /// Whether the units that have a hash of `file`, an absolute path, only took places from it, and none compiles it. So it is with a module that a library
+    /// has behind a feature when an example is compiled with that feature.
+    pub fn is_only_read(&self, file: &str) -> bool {
+        let canonical = crate::canonicalize_cached(Path::new(file));
+        let names = || [Some(file), canonical.to_str()].into_iter().flatten();
+        let mut with_it = self.paths.iter().zip(&self.reader_file_hashes).filter(|(_, hashes)| names().any(|name| hashes.contains_key(name))).peekable();
+        let is_compiled = || self.own_sources.values().any(|own| names().any(|name| own.contains(name)));
+        with_it.peek().is_some() && with_it.all(|(unit, _)| self.own_sources.contains_key(unit)) && !is_compiled()
+    }
+
+    /// The units that compile `file`, an absolute path, by the sources that each was built from. Of a file that declares nothing no shard tells.
+    pub fn units_with_source(&self, file: &str) -> Vec<usize> {
+        let canonical = crate::canonicalize_cached(Path::new(file));
+        let names = || [Some(file), canonical.to_str()].into_iter().flatten();
+        let has_it = |unit: &usize| match self.own_sources.get(&self.paths[*unit]) {
+            Some(own) => names().any(|name| own.contains(name)),
+            None => names().any(|name| self.reader_file_hashes[*unit].contains_key(name)),
+        };
+        (0..self.paths.len().min(self.reader_file_hashes.len())).filter(has_it).collect()
+    }
+
+    /// The hash of `file`, an absolute path, when a unit compiles it. None of one that is [only read](Self::is_only_read).
+    pub fn compiled_hash(&self, file: &str) -> Option<u64> {
+        self.source_hash_for_file(file).filter(|_| !self.is_only_read(file))
+    }
+
     /// Returns the compiled source hash (from rustc compilation provenance) for a file if available.
     pub fn source_hash_for_file(&self, file_path: &str) -> Option<u64> {
         // Which unit comes first matters only when they differ.

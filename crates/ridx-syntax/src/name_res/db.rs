@@ -291,6 +291,18 @@ pub trait ItemDb {
         GlobalDefId::NONE
     }
 
+    /// Whether the text that `file` has now is the indexed one with other conditions. Then each item is where it was.
+    fn has_other_conditions(&self, _krate: CrateId, _file: FileId) -> bool {
+        false
+    }
+
+    /// Whether the item whose name starts at the byte `start` of the text that `file` has now can have the number of `def`, one with its name. In a text with
+    /// [other conditions](Self::has_other_conditions) that is the one at the same place, or one that is there in its stead: what the index has with that
+    /// number in it is about the item that is there.
+    fn can_have_number(&self, _def: GlobalDefId, _file: FileId, _start: u32) -> bool {
+        true
+    }
+
     /// Bytes of the text of `file` that is being resolved, as the bytes of the text its definitions were read from.
     fn place_when_read(&self, _file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {
         Some((start, end))

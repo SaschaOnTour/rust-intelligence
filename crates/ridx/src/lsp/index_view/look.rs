@@ -87,8 +87,8 @@ impl Uses<'_> {
         match above.as_slice() {
             // `Item` of `Iterator<Item = u8>`.
             [K::Name, K::AssocTypeArg, ..] => Look::PartOf(start(tree.ancestors(node).find(|&n| tree.kind(n) == K::PathSegment))),
-            // Not the variable in `Foo { name: Some(name) }`.
-            [K::Name, K::IdentPat, K::RecordPatField, ..] if is_alone() => field(),
+            // The field in `Foo { name }`, not the variable there, nor the one in `Foo { name: Some(name) }`.
+            [K::Name, K::IdentPat, K::RecordPatField, ..] if self.is_kind(&[DefKind::Field]) && is_alone() => field(),
             [K::Name, K::IdentPat, ..] => Look::Pattern(at),
             [K::RecordExprField | K::RecordPatField, ..] => field(),
             // `Foo { name }` is the field and the variable.

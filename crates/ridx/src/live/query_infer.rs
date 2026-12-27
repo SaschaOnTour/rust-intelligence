@@ -18,7 +18,8 @@ use ridx_syntax::ty_infer::{FnInferResult, FrozenTyArena, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
 use super::query_cursor::smallest_type_node_at;
-use super::query_state::{crate_now, LiveEngine};
+use super::query_state::LiveEngine;
+use super::unit_maps::crate_now;
 use super::v5_db::RidxV5ItemDb;
 
 const MAX_CACHED_FNS: usize = 256;

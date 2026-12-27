@@ -16,6 +16,7 @@ use super::db_impls::LocalImplId;
 use super::def_collect::{Collector, LocalItemData, MacroScopeVec};
 use super::impl_collect::{LocalTypeAlias, RawTraitSuper};
 use super::macros_in_order::Declared;
+use super::mbe_expand::map_span_range;
 use super::mbe_parse::MacroRulesDef;
 use super::mod_macro_scope::has_scope_item_kw;
 use super::per_ns::{compute_vis_mod, LocalItemId};
@@ -41,13 +42,13 @@ impl<'a> Collector<'a> {
         let (raw_vis, in_path) = extract_visibility(st, node);
         let (vis, vis_mod) = compute_vis_mod(self.mod_tree, mod_id, raw_vis, in_path);
         let has_value_ctor = kind == ItemKind::Struct && struct_has_value_ctor(st, node);
-        let index_def = self.find_idx_def(name, kind);
         let nr = st.range(name_node);
+        let index_def = self.find_idx_def((name, kind), file, nr.start);
         let lid = self.push_item(mod_id, file, LocalItemId::NONE, index_def, name, kind, vis, vis_mod, has_value_ctor, false, nr.start as u32, nr.end as u32);
         if kind == ItemKind::Fn && vis == VisKind::Public {
             let pm_name = attrs.proc_macro_derive_name.or(attrs.is_proc_macro_fn.then_some(name));
             if let Some(mname) = pm_name.filter(|s| !s.is_empty()) {
-                let m_idx = self.find_idx_def(mname, ItemKind::Macro);
+                let m_idx = self.find_idx_def((mname, ItemKind::Macro), file, nr.start);
                 self.push_item(mod_id, file, LocalItemId::NONE, m_idx, mname, ItemKind::Macro, VisKind::Public, ModuleId::NONE, false, true, nr.start as u32, nr.end as u32);
             }
         }
@@ -129,8 +130,8 @@ impl<'a> Collector<'a> {
         }
         let (raw_vis, in_path) = extract_visibility(st, node);
         let (vis, vis_mod) = compute_vis_mod(self.mod_tree, mod_id, raw_vis, in_path);
-        let enum_idx_def = self.find_idx_def(name, ItemKind::Enum);
         let nr = st.range(name_node);
+        let enum_idx_def = self.find_idx_def((name, ItemKind::Enum), file, nr.start);
         let enum_local = self.push_item(mod_id, file, LocalItemId::NONE, enum_idx_def, name, ItemKind::Enum, vis, vis_mod, false, false, nr.start as u32, nr.end as u32);
         let Some(tt_node) = st.child(node, K::TokenTree) else {
             return;
@@ -142,7 +143,8 @@ impl<'a> Collector<'a> {
         let toks = st.tokens_of(tt_node);
         let var_start = self.out.items.len() as u32;
         for (vname, has_ctor, vstart, vend) in parse_enum_variants(st.src, toks, self.db, self.krate) {
-            let v_def = self.scratch_var_defs.iter().find(|d| d.kind == ItemKind::Variant && d.name == vname).map_or(GlobalDefId::NONE, |d| d.id);
+            let known = self.scratch_var_defs.iter().find(|d| d.kind == ItemKind::Variant && d.name == vname).map(|d| d.id);
+            let v_def = known.filter(|def| self.can_have_number(*def, file, vstart)).unwrap_or(GlobalDefId::NONE);
             self.push_item(mod_id, file, enum_local, v_def, vname, ItemKind::Variant, vis, vis_mod, has_ctor, false, vstart, vend);
         }
         let var_len = (self.out.items.len() as u32).saturating_sub(var_start).min(u16::MAX as u32) as u16;
@@ -164,8 +166,8 @@ impl<'a> Collector<'a> {
         }
         let (raw_vis, in_path) = extract_visibility(st, node);
         let (vis, vis_mod) = if attrs.macro_export { (VisKind::Public, ModuleId::NONE) } else { compute_vis_mod(self.mod_tree, mod_id, raw_vis, in_path) };
-        let idx_def = self.find_idx_def(name, ItemKind::Macro);
         let nr = st.range(name_node);
+        let idx_def = self.find_idx_def((name, ItemKind::Macro), file, nr.start);
         let lid = self.push_item(mod_id, file, LocalItemId::NONE, idx_def, name, ItemKind::Macro, vis, vis_mod, false, attrs.macro_export, nr.start as u32, nr.end as u32);
         self.out.declared.push((mod_id, Declared::Macro(lid)));
         if let Some(tt_node) = st.child(node, K::TokenTree) {
@@ -183,6 +185,7 @@ impl<'a> Collector<'a> {
             return;
         };
         let raw_call = st.text(path_node).trim();
+        self.out.local_impls.note_call(mod_id, st, call_node, macro_env);
         if super::include_eval::is_include_call_path(raw_call) {
             if !eval_outer_attrs(st, call_node, self.db, self.krate).enabled {
                 return;
@@ -225,6 +228,7 @@ impl<'a> Collector<'a> {
             return;
         }
         let local = (!raw_call.contains("::")).then(|| macro_env.iter().rfind(|(n, ..)| n == norm_ident(raw_call))).flatten();
+        let (inside, mut spans) = (st.range(tt_node).start as u32 + 1, Vec::new());
         let expanded = match local {
             Some(&(_, idx, _, _)) => {
                 let (_, body, cache) = &mut self.macro_defs[idx];
@@ -234,9 +238,9 @@ impl<'a> Collector<'a> {
                 if cache.is_none() {
                     *cache = MacroRulesDef::parse_body(body);
                 }
-                cache.as_ref().and_then(|d| d.expand(inner, "crate"))
+                cache.as_ref().and_then(|d| d.expand_with_spans(inner, inside, "crate", &mut spans))
             }
-            None => super::cfg_select::items_of_call(self.db, self.krate, self.mod_tree.crate_path(mod_id), raw_call, inner),
+            None => super::cfg_select::items_of_call(self.db, self.krate, self.mod_tree.crate_path(mod_id), raw_call, (inner, inside), &mut spans),
         };
         if let Some(exp) = expanded {
             let exp_st = parse(&exp);
@@ -244,12 +248,19 @@ impl<'a> Collector<'a> {
             let outer = self.call.replace(self.is_kept(file, st, call_node));
             self.scan_items(mod_id, file, &exp_st, exp_st.root(), macro_env, mbe_depth + 1);
             self.call = outer;
-            self.out.forget_places(file, items, members);
+            self.out.take_to_places(file, (items, members), &|start, end| map_span_range(&spans, start, end));
         }
     }
 
-    fn find_idx_def(&self, name: &str, kind: ItemKind) -> GlobalDefId {
-        self.scratch_idx_defs.iter().find(|d| d.name == name && d.kind == kind).map_or(GlobalDefId::NONE, |d| d.id)
+    /// The item of the module that the index has for the one whose name starts at the byte `start` of `file`.
+    fn find_idx_def(&self, (name, kind): (&str, ItemKind), file: FileId, start: usize) -> GlobalDefId {
+        let known = self.scratch_idx_defs.iter().find(|d| d.name == name && d.kind == kind);
+        known.filter(|d| self.can_have_number(d.id, file, start as u32)).map_or(GlobalDefId::NONE, |d| d.id)
+    }
+
+    /// Whether the item whose name starts at the byte `start` can have the number of `def`. What a macro made has no place in the text.
+    fn can_have_number(&self, def: GlobalDefId, file: FileId, start: u32) -> bool {
+        self.call.is_some() || self.db.can_have_number(def, file, start)
     }
 
     #[allow(clippy::too_many_arguments)]

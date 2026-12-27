@@ -59,6 +59,7 @@ impl<'a, 't> Builder<'a, 't> {
                 file_to_modules: Vec::with_capacity(4),
                 strings: String::with_capacity(128),
                 diagnostics: Vec::new(),
+                strays: Vec::new(),
             },
             root_file: FileId::NONE,
             raw_edges: Vec::new(),

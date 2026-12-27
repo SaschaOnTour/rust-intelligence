@@ -69,7 +69,7 @@ fn with_texts(sample: &Sample, snapshot: &CrateSnapshot, texts: &[(FileId, &str)
     }
     let trees: Vec<_> = texts.iter().map(|&(file, text)| (file, parse(text))).collect();
     let (new_tree, map) = snapshot.with_dirty_files(&sample.db, &overlay, overlay.dirty_files(), |asked| trees.iter().find(|(file, _)| *file == asked).map(|(_, tree)| tree));
-    let tree = new_tree.unwrap_or_else(|| snapshot.mod_tree.clone());
+    let tree = new_tree.map_or_else(|| snapshot.mod_tree.clone(), |tree| ModuleTree::clone(&tree));
     // The same as when all is read anew.
     let full_tree = ModuleTree::build(&sample.db, &overlay, sample.krate, sample.lib);
     let full = CrateDefMap::build_cached(&sample.db, &overlay, &full_tree, overlay.dirty_files(), |_| None);

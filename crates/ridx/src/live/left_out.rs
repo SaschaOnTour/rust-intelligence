@@ -20,61 +20,87 @@ use ridx_format::{canonicalize_cached, WorkspaceIndex};
 use ridx_syntax::name_res::{CrateId, FileId, ModuleId};
 
 use super::changed_texts::ChangedText;
-use super::new_files::{place_of, Open, MAX_DEPTH};
+use super::new_files::{place_of, NewFile, Open, MAX_DEPTH};
+use super::parent_files::{InFolder, Parent};
 use super::parsed::CachedParsed;
-use super::query::LiveDb;
 use super::query_cfg::leaves_itself_out;
-use super::query_state::{CachedDirtyCrate, LiveEngine, Strays};
+use super::query_state::LiveEngine;
+use super::unit_maps::{CachedDirtyCrate, Strays};
 use super::v5_db::RidxV5ItemDb;
-use crate::overlay::OverlayManager;
 
 /// The map of a unit that the last question did not take, with the texts that it was made from.
 pub(super) struct Aside {
-    krate: CachedDirtyCrate,
-    texts: BTreeMap<(CrateId, FileId), ChangedText>,
+    pub(super) krate: CachedDirtyCrate,
+    pub(super) texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }
 
-/// New files that are in the map of their unit together, whichever is asked about (see [`LiveDb::ask_together`]).
+/// Texts, each with the path of its file without links.
+pub(super) type WithPaths = Arc<[(PathBuf, Arc<CachedParsed>)]>;
+
+/// What is known of the texts while the engine is in a [setting](super::settings). None of them changes meanwhile.
 #[derive(Default)]
 pub(super) struct Together {
-    /// The files with their texts, by the unit of each.
-    texts: Vec<(usize, Arc<CachedParsed>)>,
-    /// The files of each unit that have other items than the index. No text changes meanwhile.
-    other_items: Option<HashMap<usize, Vec<Arc<CachedParsed>>>>,
+    pub(super) is_setting: bool,
+    /// The new files that the question is about, with their texts, by the unit of each. They are in the map of their unit together, whichever is asked
+    /// about.
+    pub(super) texts: Vec<(usize, Arc<CachedParsed>)>,
+    /// The same of each file that was asked about, by its name.
+    of_asked: HashMap<String, Vec<(usize, Arc<CachedParsed>)>>,
+    /// The modules around a new file that the index does not have either.
+    around: HashMap<PathBuf, Vec<Arc<CachedParsed>>>,
+    /// Where the files belong that the index does not have.
+    pub(super) places: HashMap<PathBuf, Option<NewFile>>,
+    /// The files that can declare them, and those of each folder with their texts, while the engine is in the setting.
+    pub(super) parents: HashMap<PathBuf, Parent>,
+    pub(super) folders: HashMap<PathBuf, InFolder>,
+    /// The files that the index has with other items, by their paths without links, and those of each unit, with the new ones.
+    pub(super) changed: Option<WithPaths>,
+    pub(super) other_items: HashMap<usize, Arc<[Arc<CachedParsed>]>>,
+    /// The maps of the units, without those that the engine has now.
+    pub(super) maps: HashMap<usize, Vec<Aside>>,
 }
 
 impl Together {
-    pub(super) fn known(&self, unit: usize) -> Option<Vec<Arc<CachedParsed>>> {
-        self.other_items.as_ref()?.get(&unit).cloned()
+    pub(super) fn in_setting() -> Self {
+        Self { is_setting: true, ..Self::default() }
     }
 
-    pub(super) fn keep(&mut self, unit: usize, changed: &[Arc<CachedParsed>]) {
-        if let Some(known) = self.other_items.as_mut() {
-            known.entry(unit).or_insert_with(|| changed.to_vec());
-        }
+    /// All texts, for one who has the same ones in another way.
+    pub(super) fn texts_mut(&mut self) -> impl Iterator<Item = &mut Arc<CachedParsed>> {
+        let of_asked = self.of_asked.values_mut().flatten().map(|(_, text)| text);
+        let of_places = self.places.values_mut().flatten().flat_map(|place| place.lines.iter_mut().map(|(text, _)| text));
+        let changed = self.changed.iter_mut().flat_map(|changed| Arc::make_mut(changed).iter_mut().map(|(_, text)| text));
+        let of_units = self.other_items.values_mut().flat_map(|texts| Arc::make_mut(texts).iter_mut());
+        let of_maps = self.maps.values_mut().flatten().flat_map(|map| map.texts.values_mut().map(ChangedText::parsed_mut));
+        of_asked.chain(self.around.values_mut().flatten()).chain(of_places).chain(changed).chain(of_units).chain(of_maps)
     }
 }
 
-impl LiveDb {
-    /// Takes those of `files` that the index does not have into the map of their crate together, until this is called with none. Asked about one
-    /// after the other each would need a map of its own.
-    pub fn ask_together(&mut self, ws: &WorkspaceIndex, files: &[&str], overlays: Option<&OverlayManager>) {
-        self.sync_engine(ws);
-        let Some(engine) = self.engine.as_mut() else { return };
-        engine.together = Together::default();
-        let (mut together, open) = (Vec::new(), (&self.manual_overlays, overlays));
+impl LiveEngine {
+    /// Takes those of `files` that the index does not have into the map of their crate together, until another question is asked.
+    pub(super) fn ask_together(&mut self, ws: &WorkspaceIndex, files: &[&str], open: Open<'_>) {
+        self.together.texts.clear();
         for file in files {
-            let Some((unit, id, canon)) = engine.locate_and_parse_file(ws, Path::new(file), open.0, open.1) else { continue };
-            let own = engine.parsed.clone().filter(|text| engine.new_files.contains(&id) && !text.has_indexed_items);
-            let Some(own) = own else { continue };
-            let around = engine.unindexed_around(ws, &canonicalize_cached(&canon), open);
-            for text in around.into_iter().chain([own]) {
-                if !together.iter().any(|(_, known): &(usize, Arc<CachedParsed>)| known.file == text.file) {
-                    together.push((unit, text));
+            let texts = match self.together.of_asked.get(*file) {
+                Some(known) => known.clone(),
+                None => self.new_with(ws, file, open),
+            };
+            self.together.of_asked.insert(file.to_string(), texts.clone());
+            for (unit, text) in texts {
+                if !self.together.texts.iter().any(|(_, known)| known.file == text.file) {
+                    self.together.texts.push((unit, text));
                 }
             }
         }
-        engine.together = Together { texts: together, other_items: (!files.is_empty()).then(HashMap::new) };
+    }
+
+    /// `file` with the modules around it that the index does not have, and its unit, if it is a new one.
+    fn new_with(&mut self, ws: &WorkspaceIndex, file: &str, open: Open<'_>) -> Vec<(usize, Arc<CachedParsed>)> {
+        let Some((unit, id, canon)) = self.locate_and_parse_file(ws, Path::new(file), open.0, open.1) else { return Vec::new() };
+        let own = self.parsed.clone().filter(|text| self.new_files.contains(&id) && !text.has_indexed_items);
+        let Some(own) = own else { return Vec::new() };
+        let around = self.unindexed_around(ws, &canonicalize_cached(&canon), open);
+        around.into_iter().chain([own]).map(|text| (unit, text)).collect()
     }
 }
 
@@ -83,7 +109,7 @@ impl LiveEngine {
     /// are asked about with it.
     pub(super) fn asked_texts(&mut self, ws: &WorkspaceIndex, unit: usize, (asked, path): (Option<Arc<CachedParsed>>, &Path), open: Open<'_>) -> Vec<Arc<CachedParsed>> {
         let mut texts: Vec<_> = self.together.texts.iter().filter(|(of, _)| *of == unit).map(|(_, text)| Arc::clone(text)).collect();
-        let Some(asked) = asked else { return texts };
+        let Some(asked) = asked.filter(|asked| !texts.iter().any(|text| text.file == asked.file)) else { return texts };
         if self.new_files.contains(&asked.file) {
             texts.extend(self.unindexed_around(ws, &canonicalize_cached(path), open));
         }
@@ -118,19 +144,26 @@ impl LiveEngine {
 
     /// The modules around `file`, one that the index does not have, that it has nothing of either: those of a folder that is left out.
     pub(super) fn unindexed_around(&mut self, ws: &WorkspaceIndex, file: &Path, open: Open<'_>) -> Vec<Arc<CachedParsed>> {
+        if let Some(known) = self.together.around.get(file) {
+            return known.clone();
+        }
         let (mut around, mut folder) = (Vec::new(), place_of(file).map(|(folder, _)| folder.to_path_buf()));
         while let Some(module) = folder.filter(|folder| around.len() < MAX_DEPTH && folder.starts_with(&self.src.canon_root) && !folder.join("Cargo.toml").is_file()) {
             // `extra/mod.rs`, or `extra.rs` beside the folder.
             let beside = module.file_name().map(|name| module.with_file_name(format!("{}.rs", name.to_string_lossy())));
             let mut parents = [Some(module.join("mod.rs")), beside].into_iter().flatten().filter(|parent| parent != file);
             let Some((parent, text)) = parents.find_map(|parent| self.text_now(&parent, open).map(|text| (parent, text))) else { break };
-            if self.is_in_index(ws, &parent) && self.unit_without_items(ws, &parent).is_none() {
+            // One that is compiled is a module of the crate also when it declares nothing there.
+            if self.is_in_index(ws, &parent) && self.place_of_new_file(ws, &parent, open).is_none() {
                 break;
             }
             let Some(id) = self.ensure_file_id(ws, &parent, &parent, open.0, open.1, None) else { break };
             self.mark_new(id);
-            around.extend(Some(self.changed(id, &text)).filter(|text| !text.has_indexed_items));
+            around.extend(Some(self.changed_text(id, &text)).filter(|text| !text.has_indexed_items));
             folder = module.parent().map(Path::to_path_buf);
+        }
+        if self.together.is_setting {
+            self.together.around.insert(file.to_path_buf(), around.clone());
         }
         around
     }
@@ -177,15 +210,21 @@ impl LiveEngine {
     /// Sets the map of unit `r_idx` aside. Answers the one that was there.
     fn set_aside(&mut self, r_idx: usize) -> Option<Aside> {
         let last = self.aside.remove(&r_idx);
-        if let Some(krate) = self.dirty_crates.remove(&r_idx) {
-            let (texts, others) = std::mem::take(&mut self.state.changed_texts).into_iter().partition(|((unit, _), _)| unit.0 as usize == r_idx);
-            self.state.changed_texts = others;
-            self.aside.insert(r_idx, Aside { krate, texts });
-        }
+        let map = self.lift_map(r_idx);
+        self.aside.extend(map.map(|map| (r_idx, map)));
         last
     }
 
-    fn take(&mut self, r_idx: usize, map: Option<Aside>) {
+    /// Takes the map of `unit` away, with the texts that it was made from.
+    pub(super) fn lift_map(&mut self, unit: usize) -> Option<Aside> {
+        let krate = self.dirty_crates.remove(&unit)?;
+        self.state.asked.anew.clear();
+        let (texts, others) = std::mem::take(&mut self.state.changed_texts).into_iter().partition(|((of, _), _)| of.0 as usize == unit);
+        self.state.changed_texts = others;
+        Some(Aside { krate, texts })
+    }
+
+    pub(super) fn take(&mut self, r_idx: usize, map: Option<Aside>) {
         if let Some(Aside { krate, texts }) = map {
             self.dirty_crates.insert(r_idx, krate);
             self.state.changed_texts.extend(texts);

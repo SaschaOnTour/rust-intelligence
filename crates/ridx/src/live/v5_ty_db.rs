@@ -81,7 +81,8 @@ impl RidxV5ItemDb<'_> {
         let r_idx = owner.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
         // A field with a number has no definition of its own.
-        let fv = reader.find_field(owner.index, name).filter(|fv| !self.is_stale(fv.def_index.map_or(owner, |di| GlobalDefId::new(owner.krate, di))))?;
+        let is_there = |def: GlobalDefId| !self.is_stale(def) && self.is_there(def);
+        let fv = reader.find_field(owner.index, name).filter(|fv| is_there(fv.def_index.map_or(owner, |di| GlobalDefId::new(owner.krate, di))))?;
         let gen_owner = reader.def_ty_for_def(owner.index).and_then(|dt| dt.parent_def_index()).unwrap_or(owner.index);
         let remap = ParamRemap::for_def(self, r_idx, gen_owner, false, arena);
         let fty = lower_v5_ty(self, r_idx, reader.ty_arena(), fv.ty, &remap, arena);

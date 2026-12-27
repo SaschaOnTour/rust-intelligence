@@ -79,7 +79,7 @@ pub(super) fn has_source(ws: &WorkspaceIndex, file: &str) -> bool {
 pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
     let file = uri_to_path(uri);
     let ws = mr.find_workspace_for_path(Path::new(&file));
-    let recorded = ws.and_then(|ws| ws.source_hash_for_file(&file));
+    let recorded = ws.and_then(|ws| ws.compiled_hash(&file));
     ov.open_with_source_hash(uri, &file, version, text.to_string(), recorded);
     // Changed on disk since it was indexed: the buffer maps onto the index through the text it was compiled from.
     if ov.get(&file).is_some_and(|document| document.compiled_text.is_none()) {
@@ -113,11 +113,11 @@ impl ClosedFiles {
         let Some(uri) = documents.into_iter().find_map(|document| document["uri"].as_str()) else { return };
         let file = uri_to_path(uri);
         let Some(ws) = mr.find_workspace_for_path(Path::new(&file)).filter(|_| ov.get(&file).is_none()) else { return };
-        let is_recorded = ws.source_hash_for_file(&file).is_some();
+        let is_recorded = ws.compiled_hash(&file).is_some();
         // One that the index does not have yet is a new module, or none that is known.
         let is_new = !is_recorded && is_new_file(ws, &file, ov);
         // Also of one that no crate compiles.
-        let is_about_uses = ABOUT_USES.contains(&method) && (is_recorded || ws.resolved_reader_file_ids(&file).is_empty());
+        let is_about_uses = ABOUT_USES.contains(&method) && (is_recorded || ws.resolved_reader_file_ids(&file).is_empty() || ws.is_only_read(&file));
         let moved = match conv.on_disk(ws, &file) {
             OnDisk::Moved(moved) => Some(moved),
             OnDisk::Unknown => None,

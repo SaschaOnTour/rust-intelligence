@@ -14,10 +14,10 @@
 use std::collections::HashMap;
 
 use super::attr::{eval_inner_attrs, eval_outer_attrs};
-use super::db::{FileId, GlobalDefId, ItemDb, ModuleId, SourceDb};
+use super::db::{FileId, ItemDb, ModuleId, SourceDb};
 use super::db_impls::LocalImplId;
 use super::def_collect::{assign_overlay_item_ids, CollectedCrate, Collector, LocalItemData, MacroScopeVec};
-use super::impl_collect::LocalImplArena;
+use super::impl_collect::{LocalAssocItem, LocalImplArena, LocalImplData};
 use super::mod_tree::ModuleTree;
 use super::per_ns::LocalItemId;
 use super::use_tree::UseArena;
@@ -42,21 +42,11 @@ impl CollectedCrate {
         dirty_files: &[FileId],
         get_tree: &mut impl FnMut(FileId) -> Option<&'t SyntaxTree<'t>>,
     ) -> SplicedCrate {
+        // What a module includes is read with it, from another file.
+        let is_read = |module: ModuleId| module.is_some() && dirty_files.contains(&mod_tree.module(module).file);
         let mut items = Vec::with_capacity(self.items.len() + 16);
-        for it in &self.items {
-            if dirty_files.contains(&it.file) {
-                let mut dead = *it;
-                dead.file = FileId::NONE;
-                dead.module = ModuleId::NONE;
-                dead.index_def = GlobalDefId::NONE;
-                dead.parent_enum = LocalItemId::NONE;
-                dead.var_len = 0;
-                dead.macro_export = false;
-                items.push(dead);
-            } else {
-                items.push(*it);
-            }
-        }
+        items.extend_from_slice(&self.items);
+        items.iter_mut().filter(|it| is_read(it.module)).for_each(LocalItemData::leave);
 
         let mut uses = UseArena {
             strings: self.uses.strings.clone(),
@@ -79,8 +69,9 @@ impl CollectedCrate {
             }
         }
 
-        let local_impls = copy_clean_local_impls(&self.local_impls, &self.items, dirty_files);
-        let macro_bodies: Vec<(LocalItemId, u32, u32)> = self.macro_bodies.iter().copied().filter(|&(lid, _, _)| !dirty_files.contains(&self.items[lid.0 as usize].file)).collect();
+        let is_kept = |id: LocalItemId| !is_read(self.items[id.0 as usize].module);
+        let local_impls = self.local_impls.only(|_, imp| !is_read(imp.module), is_kept);
+        let macro_bodies: Vec<(LocalItemId, u32, u32)> = self.macro_bodies.iter().copied().filter(|&(lid, ..)| is_kept(lid)).collect();
 
         let mut owned_dirty: HashMap<FileId, SyntaxTree<'_>> = HashMap::new();
         for &df in dirty_files {
@@ -89,33 +80,19 @@ impl CollectedCrate {
             }
         }
 
-        let mut coll = Collector {
-            db,
-            sources,
-            krate: mod_tree.krate,
-            mod_tree,
-            dirty_files,
+        let out = CollectedCrate {
+            mod_index_defs: self.mod_index_defs.clone(),
+            items,
+            strings: self.strings.clone(),
+            uses,
+            declared: self.declared_outside_of(dirty_files, mod_tree),
+            textual_macros: Vec::new(),
+            macro_bodies,
+            local_impls,
             scan_all_impls: self.scan_all_impls,
-            call: None,
-            out: CollectedCrate {
-                mod_index_defs: self.mod_index_defs.clone(),
-                items,
-                strings: self.strings.clone(),
-                uses,
-                declared: self.declared_outside_of(dirty_files, mod_tree),
-                textual_macros: Vec::new(),
-                macro_bodies,
-                local_impls,
-                scan_all_impls: self.scan_all_impls,
-                next_overlay_seq: self.next_overlay_seq,
-            },
-            macro_defs: Vec::new(),
-            in_flight_includes: Vec::new(),
-            scratch_idx_defs: Vec::new(),
-            scratch_var_defs: Vec::new(),
-            scratch_toks: Vec::with_capacity(64),
-            scratch_prefix: Vec::with_capacity(16),
+            next_overlay_seq: self.next_overlay_seq,
         };
+        let mut coll = Collector::new(db, sources, mod_tree, dirty_files, out);
 
         let mut macro_env = MacroScopeVec::new();
         for m in &mod_tree.modules {
@@ -140,6 +117,7 @@ impl CollectedCrate {
             coll.supplement_indexed_defs(m.id, m.file, item_mark);
         }
 
+        coll.out.keep_numbers(self, is_read);
         assign_overlay_item_ids(&mut coll.out);
         coll.out.find_macros_in_order(mod_tree);
         let seq = coll.out.next_overlay_seq;
@@ -147,58 +125,35 @@ impl CollectedCrate {
     }
 }
 
-fn copy_clean_local_impls(src: &LocalImplArena, clean_items: &[LocalItemData], dirty_files: &[FileId]) -> LocalImplArena {
-    if src.impls.is_empty() && src.trait_assocs.is_empty() && src.type_aliases.is_empty() {
-        return LocalImplArena::default();
+impl LocalImplArena {
+    /// The impls that `is_impl` holds for, given the number of each, and what it has of the traits and aliases that `is_item` holds for.
+    pub(super) fn only(&self, is_impl: impl Fn(usize, &LocalImplData) -> bool, is_item: impl Fn(LocalItemId) -> bool) -> Self {
+        if self.impls.is_empty() && self.trait_assocs.is_empty() && self.type_aliases.is_empty() {
+            return Self::default();
+        }
+        let mut only = Self {
+            strings: self.strings.clone(),
+            segs: self.segs.clone(),
+            generic_params: self.generic_params.clone(),
+            impls: Vec::with_capacity(self.impls.len() + 4),
+            assoc_items: Vec::with_capacity(self.assoc_items.len() + 8),
+            trait_assocs: Vec::with_capacity(self.trait_assocs.len()),
+            raw_trait_supers: self.raw_trait_supers.iter().filter(|of| is_item(of.trait_item)).copied().collect(),
+            local_trait_supers: Vec::new(),
+            type_aliases: self.type_aliases.iter().filter(|alias| is_item(alias.item_id)).copied().collect(),
+            calls: Vec::new(),
+        };
+        for (_, imp) in self.impls.iter().enumerate().filter(|(at, imp)| is_impl(*at, imp)) {
+            let (id, assoc_start) = (LocalImplId(only.impls.len() as u32), only.assoc_items.len() as u32);
+            only.assoc_items.extend(self.impl_assocs(imp).iter().map(|item| LocalAssocItem { owner_impl: id, ..*item }));
+            only.impls.push(LocalImplData { id, assoc_start, ..*imp });
+        }
+        for &(id, start, len) in self.trait_assocs.iter().filter(|(id, ..)| is_item(*id)) {
+            only.trait_assocs.push((id, only.assoc_items.len() as u32, len));
+            only.assoc_items.extend_from_slice(&self.assoc_items[start as usize..start as usize + len as usize]);
+        }
+        only
     }
-    let mut dst = LocalImplArena {
-        strings: src.strings.clone(),
-        segs: src.segs.clone(),
-        generic_params: src.generic_params.clone(),
-        impls: Vec::with_capacity(src.impls.len() + 4),
-        assoc_items: Vec::with_capacity(src.assoc_items.len() + 8),
-        trait_assocs: Vec::with_capacity(src.trait_assocs.len()),
-        raw_trait_supers: Vec::with_capacity(src.raw_trait_supers.len()),
-        local_trait_supers: Vec::new(),
-        type_aliases: Vec::with_capacity(src.type_aliases.len()),
-    };
-    for imp in &src.impls {
-        if dirty_files.contains(&imp.file) {
-            continue;
-        }
-        let new_id = LocalImplId(dst.impls.len() as u32);
-        let a_start = dst.assoc_items.len() as u32;
-        for ai in src.impl_assocs(imp) {
-            let mut c = *ai;
-            c.owner_impl = new_id;
-            dst.assoc_items.push(c);
-        }
-        let mut ic = *imp;
-        ic.id = new_id;
-        ic.assoc_start = a_start;
-        dst.impls.push(ic);
-    }
-    for &(tlid, a_s, a_l) in &src.trait_assocs {
-        if dirty_files.contains(&clean_items[tlid.0 as usize].file) {
-            continue;
-        }
-        let new_s = dst.assoc_items.len() as u32;
-        for ai in &src.assoc_items[a_s as usize..a_s as usize + a_l as usize] {
-            dst.assoc_items.push(*ai);
-        }
-        dst.trait_assocs.push((tlid, new_s, a_l));
-    }
-    for rts in &src.raw_trait_supers {
-        if !dirty_files.contains(&clean_items[rts.trait_item.0 as usize].file) {
-            dst.raw_trait_supers.push(*rts);
-        }
-    }
-    for ta in &src.type_aliases {
-        if !dirty_files.contains(&clean_items[ta.item_id.0 as usize].file) {
-            dst.type_aliases.push(*ta);
-        }
-    }
-    dst
 }
 
 pub(super) fn find_module_container_in_file(tree: &ModuleTree, mod_id: ModuleId, st: &SyntaxTree<'_>, db: &dyn ItemDb) -> Option<NodeId> {

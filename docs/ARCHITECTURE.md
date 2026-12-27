@@ -197,8 +197,11 @@ added with the live layer. A file that changed on disk and has the name is opene
 it counts before the next index has it.
 
 Code that a `#[cfg]` leaves out is in no index. For references and renames the live layer reads it in the
-configuration that its conditions ask for, `windows.rs` as on Windows. A rename that cannot tell what a name
-stands for there leaves it and names the place, or is refused.
+configuration that its conditions ask for, `windows.rs` as on Windows. That is the nearest one to what was
+compiled that Cargo can build and the code does not refuse. A name that is something else there, or not known, is
+asked about once more with all features on, and with the code that other conditions give. The name maps that this
+takes are kept for the next question, up to 128 MB of them, until a file changes. A rename that cannot tell what a
+name stands for there leaves it and names the place, or is refused.
 
 When the next index arrives, each buffer is matched to it through the recorded hash, and the overlay
 starts over from the new compiled text.

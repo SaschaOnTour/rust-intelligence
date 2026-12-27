@@ -13,6 +13,7 @@
 use ridx_format::{item_path, DefKind, LangItemKind, UseOwner, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
 use ridx_syntax::name_res::{CrateId, Edition, FileId, GlobalDefId, ImplTargetKey, IndexedDef, IndexedImpl, IndexedUse, ItemDb, ItemKind};
 
+use super::kept::is_name_at;
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT};
 use super::v5_shard::{map_ridx_kind, map_use_prim, map_vis};
 
@@ -22,6 +23,9 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         let Some(r) = self.ws.readers().get(krate.0 as usize) else {
             return false;
         };
+        if let Some(is_set) = self.flag_there(krate, key, None) {
+            return is_set;
+        }
         if key == "test" && self.metas.get(krate.0 as usize).is_some_and(|m| m.is_test_harness) {
             return true;
         }
@@ -38,7 +42,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         let Some(r) = self.ws.readers().get(krate.0 as usize) else {
             return false;
         };
-        r.has_cfg_key_value(key, value)
+        self.flag_there(krate, key, Some(value)).unwrap_or_else(|| r.has_cfg_key_value(key, value))
     }
 
     #[inline]
@@ -331,10 +335,7 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         let r_idx = adt_or_variant_def.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;
         let fv = reader.find_field(adt_or_variant_def.index, field_name)?;
-        if let Some(didx) = fv.def_index {
-            return Some(GlobalDefId::new(CrateId(r_idx as u32), didx));
-        }
-        None
+        fv.def_index.map(|didx| GlobalDefId::new(CrateId(r_idx as u32), didx)).filter(|&field| self.is_there(field))
     }
 
     fn def_at_byte_span(&self, krate: CrateId, file: FileId, start: u32, end: u32) -> GlobalDefId {
@@ -344,6 +345,14 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         let Some((start, end)) = place else { return GlobalDefId::NONE };
         let found = self.shards.get(r_idx).and_then(|shard| shard.span_to_def_idx.get(&(file, start, end)));
         found.map_or(GlobalDefId::NONE, |&didx| GlobalDefId::new(krate, didx))
+    }
+
+    fn has_other_conditions(&self, krate: CrateId, file: FileId) -> bool {
+        self.kept_of(krate, file).is_some_and(|kept| kept.has_other_conditions)
+    }
+
+    fn can_have_number(&self, def: GlobalDefId, file: FileId, start: u32) -> bool {
+        self.place_before(def, file).is_none_or(|before| is_name_at(before, start) || !self.is_compiled_at(def.krate, file, before))
     }
 
     fn place_when_read(&self, file: FileId, start: u32, end: u32) -> Option<(u32, u32)> {

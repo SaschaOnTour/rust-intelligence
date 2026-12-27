@@ -26,6 +26,9 @@ const SINGLE: [&str; 6] = ["target_arch", "target_env", "target_vendor", "target
 const MAX_WAYS: usize = 16;
 const ALL_WAYS: usize = 1024;
 
+/// Whether what is compiled has a flag.
+pub(super) type IsSet<'a> = &'a dyn Fn(&Flag) -> bool;
+
 /// A search for the settings in which conditions hold.
 struct Search<'a> {
     /// What is compiled has the flag.
@@ -53,7 +56,7 @@ impl<'a> Search<'a> {
 }
 
 /// A configuration beside the one that is compiled, by the flags that are others there.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Setting {
     flags: BTreeMap<Flag, bool>,
     system: Option<String>,
@@ -70,7 +73,7 @@ impl Setting {
     }
 
     /// What `flag` is here, if this tells it.
-    fn value(&self, (name, value): &Flag) -> Option<bool> {
+    pub fn value(&self, (name, value): &Flag) -> Option<bool> {
         if let Some(made) = self.made(&(name.clone(), value.clone())) {
             return Some(made);
         }
@@ -121,8 +124,13 @@ impl Setting {
     /// This one, changed so that each of `conditions` holds, or does not: in each way.
     fn in_turn<'c>(&self, conditions: impl IntoIterator<Item = &'c Condition>, holds: bool, search: &Search<'_>) -> Vec<Self> {
         let mut conditions: Vec<&Condition> = conditions.into_iter().collect();
-        // Those that name a system come first: `not(windows)` alone can be any.
-        conditions.sort_by_key(|one| !(holds && one.names_system()));
+        // Those that name a system come first, the ones with the fewest before the others: `not(windows)` alone can be any.
+        let systems = |one: &Condition| {
+            let mut systems = BTreeSet::new();
+            one.add_systems(&mut systems);
+            systems.len()
+        };
+        conditions.sort_by_cached_key(|one| if holds && one.names_system() { systems(one) } else { usize::MAX });
         let is_there = |there: &Self| conditions.iter().all(|one| there.holds(one, search.is_set) == holds);
         let with = |known: Vec<Self>, one: &&Condition| search.first(known.iter().flat_map(|known| known.ways(one, holds, search)));
         let mut known = vec![self.clone()];
@@ -133,8 +141,34 @@ impl Setting {
         known
     }
 
-    pub fn with(&self, conditions: &BTreeSet<Condition>, is_set: &dyn Fn(&Flag) -> bool) -> Option<Self> {
-        self.in_turn(conditions, true, &Search::new(conditions.iter(), is_set, MAX_WAYS)).into_iter().next()
+    /// This one, changed so that `conditions` hold: the ways to do that, a few of them when there are many.
+    pub fn ways_to(&self, conditions: &BTreeSet<Condition>, is_set: IsSet<'_>) -> Vec<Self> {
+        self.in_turn(conditions, true, &Search::new(conditions.iter(), is_set, MAX_WAYS))
+    }
+
+    /// The nearest of these: `any(all(doc, docsrs), windows)` is about Windows.
+    pub fn with(&self, conditions: &BTreeSet<Condition>, is_set: IsSet<'_>) -> Option<Self> {
+        self.ways_to(conditions, is_set).into_iter().min_by_key(Self::distance)
+    }
+
+    /// How far this is from what is compiled. A few features are nearer than another system, and that is nearer than two flags which a build gives by itself.
+    pub fn distance(&self) -> usize {
+        let of_flags: usize = self.flags.keys().map(|(name, _)| if name == "feature" { 1 } else { 2 }).sum();
+        of_flags + 3 * usize::from(self.system.is_some()) + self.forced.len()
+    }
+
+    /// Whether the feature `name` was turned on or off here.
+    pub fn feature(&self, name: &str) -> Option<bool> {
+        self.flags.get(&("feature".to_string(), Some(name.to_string()))).copied()
+    }
+
+    pub fn set_feature(&mut self, name: &str, is_on: bool) {
+        self.flags.insert(("feature".to_string(), Some(name.to_string())), is_on);
+    }
+
+    /// The features that were turned on, or off.
+    pub fn features(&self, are_on: bool) -> impl Iterator<Item = &str> {
+        self.flags.iter().filter(move |((name, _), is_on)| name == "feature" && **is_on == are_on).filter_map(|((_, value), _)| value.as_deref())
     }
 
     /// The ways to make `flag` another one, the usual one first. `systems`: those that can be asked for.
@@ -175,28 +209,34 @@ impl Setting {
 
     /// `text` with what the flags are here in their place. All that stays is at the same bytes.
     pub fn text(&self, text: &str, is_set: &dyn Fn(&Flag) -> bool) -> Option<String> {
+        let others = self.others(&conditions(text, &ridx_syntax::lex(text)), is_set);
+        (!others.is_empty()).then(|| Self::put(text, &others))
+    }
+
+    /// Where a text with the conditions `placed` has flags that are others here, and what they are.
+    pub fn others(&self, placed: &[Placed], is_set: &dyn Fn(&Flag) -> bool) -> Vec<(Range<usize>, bool)> {
+        let mut others = Vec::new();
+        for Placed { flags, fixed, .. } in placed {
+            let fixed = fixed.iter().map(|(condition, place)| (place, self.holds(condition, is_set), Self::default().holds(condition, is_set)));
+            let flags = flags.iter().filter_map(|(flag, place)| Some((place, self.value(flag)?, is_set(flag))));
+            others.extend(fixed.chain(flags).filter(|(_, here, there)| here != there).map(|(place, here, _)| (place.clone(), here)));
+        }
+        others
+    }
+
+    /// `text` with a word for true or for false at each place of `others`.
+    pub fn put(text: &str, others: &[(Range<usize>, bool)]) -> String {
         let mut there = text.to_string();
-        let mut put = |place: &Range<usize>, value: bool| {
-            let word = if value { '*' } else { '_' };
+        for (place, value) in others {
+            let word = if *value { '*' } else { '_' };
             let blank = |(at, byte): (usize, u8)| match byte {
                 _ if at == 0 => word,
                 b'\n' => '\n',
                 _ => ' ',
             };
             there.replace_range(place.clone(), &text[place.clone()].bytes().enumerate().map(blank).collect::<String>());
-        };
-        for Placed { flags, fixed, .. } in conditions(text, &ridx_syntax::lex(text)) {
-            for (condition, place) in &fixed {
-                let value = self.holds(condition, is_set);
-                if value != Self::default().holds(condition, is_set) {
-                    put(place, value);
-                }
-            }
-            for (flag, place) in &flags {
-                self.value(flag).filter(|&value| value != is_set(flag)).into_iter().for_each(|value| put(place, value));
-            }
         }
-        (there != text).then_some(there)
+        there
     }
 }
 
@@ -214,26 +254,6 @@ pub(in crate::lsp) fn can_be_without(conditions: &BTreeSet<Condition>, others: &
     let not_all = |other: &BTreeSet<Condition>| Condition::Not(Box::new(Condition::All(other.iter().cloned().collect())));
     let all = conditions.iter().cloned().chain(others.iter().map(not_all)).collect();
     !others.iter().any(is_always) && Setting::default().with(&all, &|_| false).is_some()
-}
-
-/// Settings that between them have each set of `all` hold, as few as that takes, each with the sets that hold there.
-pub(super) fn settings(all: impl Iterator<Item = BTreeSet<Condition>>, is_set: &dyn Fn(&Flag) -> bool) -> Vec<(Setting, Vec<BTreeSet<Condition>>)> {
-    let mut found: Vec<(Setting, Vec<BTreeSet<Condition>>)> = Vec::new();
-    for conditions in all {
-        let with = |setting: &Setting| setting.with(&conditions, is_set);
-        let known = found.iter().enumerate().find_map(|(at, (setting, others))| {
-            let there = with(setting)?;
-            others.iter().flatten().all(|one| there.holds(one, is_set)).then_some((at, there))
-        });
-        match known {
-            Some((at, there)) => {
-                found[at].0 = there;
-                found[at].1.push(conditions);
-            }
-            None => found.push((with(&Setting::default()).unwrap_or_default(), vec![conditions])),
-        }
-    }
-    found
 }
 
 #[cfg(test)]
@@ -282,6 +302,10 @@ mod tests {
         assert!(with(&windows, condition("target_os = \"linux\"")).is_none());
         assert!(with(&windows, condition("all(loom, not(unix))")).is_some());
         assert!(with(&Setting::default(), condition("all(loom, not(loom))")).is_none());
+        // Of two ways the one with fewer other flags.
+        for text in ["any(all(doc, docsrs), windows)", "any(windows, all(doc, docsrs))"] {
+            assert_eq!(with(&Setting::default(), condition(text)), Some(windows.clone()), "{text}");
+        }
         // The first of two ways can be ruled out further on.
         assert!(with(&Setting::default(), condition("all(any(a, b), not(a))")).is_some());
         assert!(with(&windows, condition("target_env = \"gnu\"")).is_some_and(|there| !there.holds(&condition("target_env = \"msvc\""), &is_set)));
@@ -321,23 +345,6 @@ mod tests {
         let can = |a: &str, others: &[&str]| can_be_without(&set(a), &others.iter().map(|other| set(other)).collect::<Vec<_>>());
         assert!(can("", &["unix"]) && can("unix", &["windows"]) && can("a", &["b", "all(a,c)"]) && can("unix", &["any()"]));
         assert!(!can("unix", &["unix"]) && !can("unix", &[""]) && !can("a", &["b", "any(a,c)"]) && !can("a", &["b", "not(b)"]));
-    }
-
-    #[test]
-    fn as_few_settings_as_it_takes() {
-        let set = |texts: &[&str]| texts.iter().map(|text| condition(text)).collect::<BTreeSet<_>>();
-        let all = [
-            set(&[]),
-            set(&["windows"]),
-            set(&["loom", "test"]),
-            set(&["target_os = \"linux\""]),
-            set(&["not(loom)", "windows"]),
-            set(&["any(windows, target_os = \"linux\")"]),
-            set(&["a", "not(a)"]),
-        ];
-        let found = settings(all.into_iter(), &is_set);
-        // `not(loom)` does not go with the first one, which `loom` was put into.
-        assert_eq!(found.iter().map(|(_, sets)| sets.len()).collect::<Vec<_>>(), [4, 1, 1, 1]);
     }
 
     #[test]

@@ -174,7 +174,7 @@ pub fn exercise(r: RemoteAlias) -> u32 {
     let mut ov = OverlaySourceDb::new(&sources, 1);
     ov.set_file_override(fid, dirty_src.clone());
     let (mt_opt, dirty_dm) = snap.with_dirty_files(&db, &ov, &[fid], |_| None);
-    let dirty_res = dirty_dm.resolve_file_paths(&db, &ov, mt_opt.as_ref().unwrap_or(&snap.mod_tree), fid);
+    let dirty_res = dirty_dm.resolve_file_paths(&db, &ov, mt_opt.as_deref().unwrap_or(&snap.mod_tree), fid);
     let fresh_t = dirty_res.ref_at_offset(find_nth(&dirty_src, "DirtyAlias::Fresh", 0) + 12).unwrap().target;
     assert!(matches!(fresh_t, ResTarget::Def { kind: ItemKind::Variant, .. }));
     assert!(fresh_t.effective_def_id().unwrap().is_overlay());

@@ -33,12 +33,13 @@ pub struct Declarations {
 }
 
 impl Declarations {
-    /// Reads `tree`, the text that `map` has the items of `file` from. A file of no module, one that `cfg` leaves out, declares nothing.
-    pub fn read(tree: &SyntaxTree<'_>, snapshot: &CrateSnapshot, new_mod_tree: Option<&ModuleTree>, map: &CrateDefMap, db: &dyn ItemDb, file: FileId) -> Self {
+    /// Reads `tree`, the text that `map` has the items of `file` from. A file of no module, one that `cfg` leaves out, declares nothing. `is_whole`: also
+    /// the items that the index knows as they are there.
+    pub fn read(tree: &SyntaxTree<'_>, (snapshot, new_mod_tree, map): (&CrateSnapshot, Option<&ModuleTree>, &CrateDefMap), db: &dyn ItemDb, file: FileId, is_whole: bool) -> Self {
         let (mut names, mut defs) = (FileNameRes::new(), LocalCstDefs::new());
         if new_mod_tree.unwrap_or(&snapshot.mod_tree).modules_for_file(file).next().is_some() {
             snapshot.resolve_declarations_into(db, new_mod_tree, map, file, tree, &mut names);
-            defs.index_declarations(tree, map, db, file);
+            defs.index_declarations(tree, map, db, file, is_whole);
         }
         Self { names, defs, file: map.dirty_files.iter().position(|&changed| changed == file).unwrap_or(usize::MAX) }
     }

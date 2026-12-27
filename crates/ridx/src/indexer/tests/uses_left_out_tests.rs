@@ -135,8 +135,12 @@ const NAMES: [&str; 10] = ["Config", "size", "run", "stop", "grow", "limit", "ma
 
 /// A crate with `files`, whose texts have «marks» around the names that a test looks at, and where the files are.
 pub(super) fn project(name: &str, files: &[(&str, &'static str)]) -> Option<(Edited, Vec<(PathBuf, String)>)> {
+    project_with(name, &[("Cargo.toml", MANIFEST)], files)
+}
+
+pub(super) fn project_with(name: &str, manifests: &[(&str, &str)], files: &[(&str, &'static str)]) -> Option<(Edited, Vec<(PathBuf, String)>)> {
     let plain: Vec<(&str, String)> = files.iter().map(|(file, code)| (*file, with_name(code, "", ""))).collect();
-    let written: Vec<(&str, &str)> = std::iter::once(("Cargo.toml", MANIFEST)).chain(plain.iter().map(|(file, text)| (*file, text.as_str()))).collect();
+    let written: Vec<(&str, &str)> = manifests.iter().copied().chain(plain.iter().map(|(file, text)| (*file, text.as_str()))).collect();
     let e = Edited::of_files(name, &written)?;
     let root = e.lib.ancestors().nth(2).unwrap().to_path_buf();
     Some((e, files.iter().map(|(file, code)| (root.join(file), code.to_string())).collect()))
@@ -149,9 +153,14 @@ fn places(code: &str, name: &str) -> Vec<usize> {
 
 /// Renames each of `names` at all of its places in `files`: each time that changes all of them, and nothing else.
 pub(super) fn assert_renamed<'n>(e: &mut Edited, files: &[(PathBuf, String)], names: impl Iterator<Item = &'n str>) {
+    assert_renamed_in(e, files, |_| true, names);
+}
+
+/// The same at those in the files that `is_asked` holds for.
+pub(super) fn assert_renamed_in<'n>(e: &mut Edited, files: &[(PathBuf, String)], is_asked: impl Fn(&Path) -> bool, names: impl Iterator<Item = &'n str>) {
     for name in names {
         let own = name.rsplit('.').next().unwrap();
-        for (file, code) in files {
+        for (file, code) in files.iter().filter(|(file, _)| is_asked(file)) {
             for at in places(code, name) {
                 let answer = e.ask_at("textDocument/rename", file, at, json!({ "newName": "Changed" }));
                 let renamed = e.after(&answer).unwrap_or_else(|| panic!("{name} at {at} of {file:?}: {answer}"));
@@ -222,5 +231,95 @@ fn references_and_highlights_in_the_code_for_another_platform() {
             let answer = e.ask_at("textDocument/documentHighlight", there, at, json!({}));
             assert_eq!(found(&answer, there), sorted(expected(&files[3], name)), "{name} at {at}");
         }
+    }
+}
+
+/// Code behind a feature uses what is behind those that Cargo turns on with it, and `clone` of a type whose file has other imports then.
+const WITH_FEATURES: [(&str, &str); 4] = [
+    (
+        "src/lib.rs",
+        "pub mod shapes;
+#[cfg(feature = \"clipboard\")]
+mod board;
+#[cfg(feature = \"image\")]
+pub fn paste(from: &shapes::Shape) -> shapes::Side {
+    let board = board::Board::new(from);
+    board.shape.«side».«clone»()
+}
+",
+    ),
+    (
+        "src/shapes.rs",
+        "#[cfg(feature = \"clipboard\")]
+use crate::board::*;
+#[derive(Clone)]
+pub struct Shape {
+    pub «side»: Side,
+}
+#[derive(Clone)]
+pub struct Side(pub u8);
+pub fn copy(of: &Shape) -> Side {
+    of.«side».«clone»()
+}
+",
+    ),
+    (
+        "src/board.rs",
+        "use crate::shapes::Shape;
+pub struct Board<'a> {
+    pub shape: &'a Shape,
+}
+impl<'a> Board<'a> {
+    pub fn new(shape: &'a Shape) -> Self {
+        Self { shape }
+    }
+}
+#[cfg(not(feature = \"image\"))]
+pub fn alone(board: &Board<'_>) -> u8 {
+    board.shape.«side».0
+}
+",
+    ),
+    // The index has this one with the feature on, and the library without it.
+    ("examples/demo.rs", "fn main() {\n    let of = app::shapes::Shape { «side»: app::shapes::Side(1) };\n    app::paste(&of);\n}\n"),
+];
+
+#[test]
+fn code_behind_a_feature_has_the_features_that_it_turns_on() {
+    let _lock = lock_indexer_test();
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nimage = [\"clipboard\"]\nclipboard = []\n\
+                    [[example]]\nname = \"demo\"\nrequired-features = [\"image\"]\n";
+    let Some((mut e, files)) = project_with("ridx_left_out_features", &[("Cargo.toml", manifest)], &WITH_FEATURES) else { return };
+    assert_renamed(&mut e, &files, ["side"].into_iter());
+    // An item of the standard library is used in the same places.
+    let (shapes, code) = &files[1];
+    let answer = e.ask_at("textDocument/references", shapes, places(code, "clone")[0], json!({ "context": { "includeDeclaration": false } }));
+    assert_eq!(e.lines(&answer["result"], shapes, "clone"), ["lib:7", "shapes:10"], "{answer}");
+}
+
+#[test]
+fn a_module_that_an_example_alone_turns_on() {
+    let _lock = lock_indexer_test();
+    let app = "[workspace]\nmembers = [\"shapes\"]\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nmore = [\"shapes/more\"]\n[dependencies]\nshapes = { path = \"shapes\" }\n\
+               [[example]]\nname = \"demo\"\nrequired-features = [\"more\"]\n";
+    let shapes = "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nmore = []\n";
+    let files = [
+        ("src/lib.rs", "pub fn app() -> u8 {\n    shapes::«limit»()\n}\n"),
+        ("shapes/src/lib.rs", "#[cfg(feature = \"more\")]\npub mod more;\nmod empty;\npub fn «limit»() -> u8 {\n    1\n}\n"),
+        // The index of the example has the hash of this one.
+        ("shapes/src/more/mod.rs", "mod inner;\npub fn run() -> u8 {\n    crate::«limit»() + inner::«deep»()\n}\n"),
+        ("shapes/src/more/inner.rs", "pub fn «deep»() -> u8 {\n    crate::«limit»() + crate::empty::far::«farther»()\n}\n"),
+        // The index has this one, and nothing in it.
+        ("shapes/src/empty.rs", "#[cfg(feature = \"more\")]\npub mod far;\n"),
+        ("shapes/src/empty/far.rs", "pub fn «farther»() -> u8 {\n    crate::«limit»()\n}\n"),
+        ("examples/demo.rs", "fn main() {\n    shapes::more::run();\n    shapes::«limit»();\n}\n"),
+    ];
+    let Some((mut e, files)) = project_with("ridx_left_out_example", &[("Cargo.toml", app), ("shapes/Cargo.toml", shapes)], &files) else { return };
+    // Twice: what is asked first does not change what is known afterwards.
+    for _ in 0..2 {
+        assert_renamed(&mut e, &files, ["deep", "limit"].into_iter());
+        let (far, code) = &files[5];
+        let answer = e.ask_at("textDocument/references", far, places(code, "farther")[0], json!({ "context": { "includeDeclaration": true } }));
+        assert_eq!(e.lines(&answer["result"], far, "farther"), ["far:1", "inner:2"], "{answer}");
     }
 }

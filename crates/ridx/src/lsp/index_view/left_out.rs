@@ -11,71 +11,71 @@
 //! Names in code that a `#[cfg(…)]` leaves out. The index has none of them, and for the rest of the crate that code is not there. So it is
 //! asked about in the texts that the files would have where its conditions hold.
 
-use super::conditions::{conditions_around, conditions_of_macros, macro_of, Condition, Flag, Macros};
+use super::conditions::{conditions_around, conditions_of_macros, macro_of, Condition, Macros};
+use super::features::{Builds, Features};
+use super::flags::flags_of;
+use super::names_left_out::NamesLeftOut;
 use super::places::Span;
-use super::setting::{settings, Setting};
+use super::setting::Setting;
+use super::target::Item;
 use super::typed::{file_of, name_of, Same, Texts, Told, Uses};
 use super::{byte_at, byte_of_place, Asked, Place};
-use crate::live::{LiveLocation, NameAt};
+use crate::live::{FlagsThere, LiveLocation, NameAt, SettingTexts};
 use crate::lsp::is_new_file;
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
 use ridx_syntax::SyntaxKind as K;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-
-/// Whether the package that `file` is in is compiled with a flag.
-pub(super) fn flags_of<'w>(ws: &'w WorkspaceIndex, file: &str) -> impl Fn(&Flag) -> bool + 'w {
-    let units = ws.reader_indices_for_file(file);
-    let is_of_file = |target: &str| units.iter().any(|unit| ws.readers()[*unit].crate_name() == target.replace('-', "_"));
-    let lacks_tests = ws.not_indexed().is_some_and(|missing| missing.iter().any(|of| of.tests && is_of_file(&of.target)));
-    move |(name, value)| {
-        let has = |unit: &usize| {
-            let reader = &ws.readers()[*unit];
-            value.as_ref().map_or_else(|| reader.has_cfg_flag(name), |value| reader.has_cfg_key_value(name, value))
-        };
-        units.iter().any(has) || lacks_tests && name == "test"
-    }
-}
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::Arc;
 
 /// Files as they are in a setting, for what the live engine is asked until this is dropped.
 pub(super) struct Configuration<'a> {
     ws: &'a WorkspaceIndex,
     /// The ones that have another text there.
-    texts: BTreeMap<String, String>,
+    texts: Arc<SettingTexts>,
 }
 
 impl<'a> Configuration<'a> {
-    /// The one with `texts`. `asked`: the files that it is asked about.
-    pub fn new<'f>(of: &Texts<'a>, texts: BTreeMap<String, String>, asked: impl Iterator<Item = &'f str>) -> Self {
+    /// The one with `texts`, those that the files have in `setting`, a setting of the package in the folder `package` beside the flags with the number
+    /// `flags`. `asked`: the files that it is asked about.
+    pub fn new<'f>(of: &Texts<'a>, (package, flags): (Option<&Path>, u64), (setting, texts): (&Setting, Arc<SettingTexts>), asked: impl Iterator<Item = &'f str>) -> Self {
+        let there = package.zip(Some(setting.clone())).map(|(package, setting)| {
+            let is_set = Box::new(move |name: &str, value: Option<&str>| setting.value(&(name.to_string(), value.map(str::to_string))));
+            FlagsThere { package: package.to_path_buf(), is_set }
+        });
+        let mut key = DefaultHasher::new();
+        (flags, setting, texts.keys().collect::<Vec<_>>()).hash(&mut key);
         let live = live_db_for(of.ws);
         let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
-        texts.iter().for_each(|(file, text)| live.set_file_overlay(file, text));
-        live.ask_together(of.ws, &asked.collect::<Vec<_>>(), Some(of.now));
+        live.enter_setting(of.ws, (key.finish(), Arc::clone(&texts), there), &asked.collect::<Vec<_>>(), Some(of.now));
         Self { ws: of.ws, texts }
     }
 
     /// The text that `file` has there, when that is another one.
     pub fn text_of(&self, file: &str) -> Option<&str> {
-        self.texts.get(file).map(String::as_str)
+        self.texts.get(file).map(|text| text.as_str())
     }
 
     /// The one where `conditions` hold in the package of `file`. `files`: the ones that can have another text there, with those of now. `None` when none
     /// has.
     fn of_files(of: &Texts<'a>, conditions: BTreeSet<Condition>, file: &str, files: BTreeMap<String, String>) -> Option<Self> {
         let is_set = flags_of(of.ws, file);
-        let (setting, _) = settings(std::iter::once(conditions), &is_set).pop()?;
-        let texts: BTreeMap<String, String> = files.into_iter().filter_map(|(file, text)| Some((file, setting.text(&text, &is_set)?))).collect();
-        (!texts.is_empty()).then(|| Self::new(of, texts, std::iter::empty()))
+        let package = of.ws.reader_indices_for_file(file).first().and_then(|unit| of.ws.source_root_at(*unit));
+        let features = package.map(Features::of).unwrap_or_default();
+        let builds = Builds { features: &features, named: &BTreeSet::new(), refused: &[], is_set: &is_set, flags: 0 };
+        let setting = builds.least(&conditions).unwrap_or_default();
+        let texts: SettingTexts = files.into_iter().filter_map(|(file, text)| Some((file, setting.text(&text, &is_set)?.into()))).collect();
+        (!texts.is_empty()).then(|| Self::new(of, (package, 0), (&setting, Arc::new(texts)), std::iter::empty()))
     }
 }
 
 impl Drop for Configuration<'_> {
     fn drop(&mut self) {
-        let live = live_db_for(self.ws);
-        let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
-        self.texts.keys().for_each(|file| live.clear_file_overlay(file));
-        live.ask_together(self.ws, &[], None);
+        live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).leave_setting();
     }
 }
 
@@ -89,7 +89,7 @@ impl Texts<'_> {
     pub fn is_of_left_out(&self, place: &LiveLocation) -> bool {
         let file = name_of(&place.file);
         let Some(text) = self.text_now(&file) else { return false };
-        let is_unindexed = self.ws.source_hash_for_file(&file).is_none();
+        let is_unindexed = self.ws.compiled_hash(&file).is_none();
         is_unindexed && !is_new_file(self.ws, &file, self.now) || self.is_left_out(&file, byte_of_place(&text, place))
     }
 
@@ -142,27 +142,35 @@ impl Texts<'_> {
 
 impl Uses<'_> {
     /// The names of `moved`, the file `file`, that are in code which is left out, on the lines that have the text which was indexed, with the
-    /// conditions of that code. Of a file that the index does not have those are all, as of a module for another platform.
-    pub fn left_out(&self, file: &str, moved: &Moved, macros: &Macros) -> Vec<(Span, BTreeSet<Condition>)> {
+    /// conditions of that code. Of a file that the index does not have those are all, as of a module for another platform. `known_in`: the units that
+    /// compile the file.
+    pub fn left_out(&self, file: &str, (moved, known_in): (&Moved, &[(usize, u32)]), left_out: &NamesLeftOut) -> Vec<(Span, BTreeSet<Condition>)> {
         let ws = self.texts.ws;
-        let known_in = ws.resolved_reader_file_ids(file);
-        let is_unread = |line: u32, col: u32| moved.line_before(line).is_some_and(|line| !ws.is_known_at(&known_in, (line + 1, col), self.name));
+        let is_unread = |line: u32, col: u32| moved.line_before(line).is_some_and(|line| !ws.is_known_at(known_in, (line + 1, col), self.name));
         let Some((names, tree, _)) = self.names(moved, |line, col| moved.is_unindexed || is_unread(line, col)) else { return Vec::new() };
-        let parts = || live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).left_out_code(ws, file, Some(self.texts.now));
-        let (parts, is_set) = ((!moved.is_unindexed).then(parts), flags_of(ws, file));
-        let names = names.into_iter().map(|(span, at)| (span, at, conditions_around(&tree, at, macros)));
+        let known = left_out.parts(file).filter(|_| moved.is_same()).map(<[_]>::to_vec);
+        let parts = || known.unwrap_or_else(|| live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).left_out_code(ws, file, Some(self.texts.now)));
+        let (parts, (_, is_set)) = ((!moved.is_unindexed).then(parts), left_out.flags(ws, file));
+        let names = names.into_iter().map(|(span, at)| (span, at, conditions_around(&tree, at, left_out.macros())));
         // A macro can put a condition around what it is called with.
         let is_off = |conditions: &BTreeSet<Condition>| !conditions.iter().all(|one| Setting::default().holds(one, &is_set));
         let is_there = |at: usize, conditions: &BTreeSet<Condition>| parts.as_ref().is_none_or(|parts| parts.iter().any(|part| part.contains(&at)) || is_off(conditions));
         names.filter(|(_, at, conditions)| is_there(*at, conditions)).map(|(span, _, conditions)| (span, conditions)).collect()
     }
 
-    /// What the names at `spans` of `moved`, the file `file`, are in the configuration `there`.
-    pub fn told_there(&self, there: &Configuration<'_>, (file, moved): (&str, &Moved), spans: &HashSet<Span>, conv: &mut PositionConverter) -> Told {
+    /// What the names at `spans` of `moved`, the file `file`, are in the configuration `there`. See [`Self::told_or_never`].
+    pub fn told_there(
+        &self,
+        there: &Configuration<'_>,
+        (file, moved): (&str, &Moved),
+        spans: &HashSet<Span>,
+        conv: &mut PositionConverter,
+        seen: &mut dyn FnMut(Span, &Item<'_>),
+    ) -> Told {
         let lines: HashSet<u32> = spans.iter().map(|(start, _)| start.0).collect();
-        let text = there.texts.get(file).unwrap_or(&moved.now).clone();
+        let text = there.text_of(file).unwrap_or(&moved.now).to_string();
         let moved = if moved.is_unindexed { Moved::unindexed(text) } else { Moved::new(moved.indexed.clone(), text) };
-        let mut told = self.told(file, &moved, |line, _| lines.contains(&line), conv);
+        let mut told = self.told_or_never(file, &moved, |line, _| lines.contains(&line), conv, seen);
         told.retain(|(span, _)| spans.contains(span));
         told
     }
@@ -186,8 +194,9 @@ impl Uses<'_> {
         }
         for (conditions, spans) in left_out {
             let Some(there) = Configuration::of_files(&self.texts, conditions, file, BTreeMap::from([(file.to_string(), moved.now.clone())])) else { continue };
-            let known = self.told_there(&there, (file, moved), &spans, conv);
+            let known = self.told_there(&there, (file, moved), &spans, conv, &mut |_, _| {});
             for (span, same) in known.into_iter().filter(|(_, same)| *same != Same::Unknown) {
+                let same = if same == Same::Never { Same::No } else { same };
                 told.iter_mut().filter(|(known, _)| *known == span).for_each(|(_, known)| *known = same);
             }
         }

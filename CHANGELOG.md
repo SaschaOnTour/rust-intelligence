@@ -17,9 +17,24 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - In code that a `#[cfg]` leaves out, Find References for an item of the standard library gave the uses in such code only: 90 of 386 for `PhantomData` in a workspace of twelve libraries.
 - A call behind a string literal of several lines has its caller. The text in the literal was read as code, and a `}` in it ended the function.
 - Code actions in a large workspace. In Bevy half of the requests took longer than 1.3 s, and the slowest 7.3 s. Now half take less than 15 ms and the slowest takes 0.8 s. An apostrophe in a comment of the root `Cargo.toml` made each request list the folders of the whole workspace, and Cargo was asked about the package before it was known whether the return type of the function can be wrapped.
+- Find References, Rename, incoming calls and highlights in a crate with much code behind `#[cfg]`s. In Tokio half of the references took longer than 340 ms, and the slowest 6.9 s. Now half take less than 50 ms and the slowest takes 1.7 s. What the names stand for in another configuration is kept for the next question, up to 128 MB of it, until a file changes.
 - A question that never ended, after which the server answered nothing. It took an `impl` for all `S` whose associated type is one of `S` itself, by a trait that is not known: `type Future = S::Future;` in `hyper-util` without its features.
+- Code for other configurations is read in the one that is nearest to what was compiled, with the features that Cargo turns on with a feature, and never in one that the code refuses with a `compile_error!`. One configuration stood for all conditions that can hold together. Code behind `image` was read without that behind `clipboard`, which `image = ["clipboard"]` turns on, and uses in it were missing. In Tokio 149 more uses of `Result::unwrap` are found.
+- Code in the branches of `cfg_if!`, and items in the call of a macro that puts a `#[cfg]` around them (`cfg_net! { pub struct Stream; }`), are known like other code behind a condition. A rename changed the branch that was compiled and left the others.
+- A method or a field of a type that each configuration has in another module. `self.selector.select()` is a use of `select` in `unix.rs` and in `windows.rs`. A rename asked in the one that is not compiled left the call, and the other way round.
+- The conditions of a file that two `mod` lines lead to, one for each configuration, are those of both lines. Uses in it were missing. A rename of the module changes both lines.
+- Uses in a module that only the features of an example or a test turn on were missing from Find References, and a rename left them as they were.
+- A rename asked in a file that a `#[cfg]` leaves out was refused for the items of the modules that this file declares: "no `use … as area` in the workspace gives this name". `prepareRename` said no at names that a rename changes.
 - A rename of an associated type leaves the one of another trait alone that has its name. In a file with `System::In` and `Adapt::In` it changed both, also in the code that a procedural macro writes, and one of `DeserializeSeed::Value` in serde changed the 465 places of `Visitor::Value` as well. In unsaved text `Self::Item` could lead to the `Item` of another trait that the type has. Of two traits with one name, one of them private, a rename changed only a part of the implementations.
 - In unsaved text a name that a macro puts a path in front of leads to the item at the end of that path: `bind` in `syscall!(bind(socket))`, where the macro calls `libc::$name`. It led to an own function `bind`.
+- A rename changed an open new example at the places where the names are on disk, beside those where they are in the editor.
+- An open module keeps its callers and highlights when a save puts its `mod` line behind a `#[cfg]`.
+- Hover and Go to Definition in a closed file that a `#[cfg]` leaves out go by the text that is on disk now. After a change that no client told of they found nothing.
+- A file that `#[path = "os/win.rs"]` names is found also when it is made beside a folder `os/win`.
+- In a package with a test file called `std.rs` a rename took structs of one name in two modules for one.
+- What a derive made of a type stays known when the imports of its file change in unsaved text. After a new `use …::*` a call of `clone()` on such a type led nowhere.
+- The items of a file that is included with `include!` stay known while it is edited, and an edited module that includes a file does not have its items twice.
+- A name that two `use …::*` bring is seen wherever one of the two hands it on. The first one alone decided.
 
 ## [0.6.0] - 2026-12-26
 

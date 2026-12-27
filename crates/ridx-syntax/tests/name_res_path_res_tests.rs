@@ -392,7 +392,7 @@ fn resolves_use_trees_and_dirty_snapshot_override_paths() {
     let mut overlay_sources = ridx_syntax::name_res::OverlaySourceDb::new(&sources, 1);
     overlay_sources.set_file_override(fid, dirty_src);
     let (mt_opt, dirty_dm) = snap.with_dirty_files(&env.db, &overlay_sources, &[fid], |_| None);
-    let active_mt = mt_opt.as_ref().unwrap_or(&snap.mod_tree);
+    let active_mt = mt_opt.as_deref().unwrap_or(&snap.mod_tree);
     let dirty_res = dirty_dm.resolve_file_paths(&env.db, &overlay_sources, active_mt, fid);
     let resolved_live = target_at(&dirty_res, dirty_src, "live_val()", 1);
     assert!(matches!(resolved_live, ResTarget::Def { kind: ItemKind::Fn | ItemKind::AssocFn, .. }));

@@ -11,25 +11,32 @@
 //! Which files have a name in code that a `#[cfg(…)]` leaves out: a part of a file that the index has, or a whole module for another platform,
 //! which it does not have.
 
+mod read;
+
+use super::bound_names::{bound_in, Bound};
+use super::byte_of_place;
 use super::closed::{id_of, root_of, Changed, IndexId, Sources, FRESH, WORKSPACES};
-use super::conditions::{conditions_around, conditions_in, conditions_of_macros, macro_of, Condition, Flag, Macros};
-use super::file_facts::{Facts, FileFacts};
+use super::conditional_texts::ConditionalTexts;
+use super::conditions::{Condition, Flag, Macros};
+use super::features::{Builds, Features};
+use super::file_facts::FileFacts;
+use super::flags::{flags_of_units, number_of_flags, units_for};
 use super::givers::place_in;
 use super::in_macros::place_to_ask;
-use super::left_out::flags_of;
 use super::places::Place;
-use super::setting::Setting;
+use super::setting::{IsSet, Setting};
+use super::target::{Item, New};
 use super::typed::{file_of, name_of, Texts};
 use super::without_index::own_name;
-use crate::lsp::editing::declared_files::{declared_with, named_in, Line};
-use crate::lsp::navigation::live_db_for;
+use crate::live::{LiveLocation, SettingTexts};
 use crate::lsp::position_converter::PositionConverter;
-use ridx_format::{canonicalize_best_effort, canonicalize_cached, raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
-use ridx_syntax::SyntaxKind;
-use std::cell::RefCell;
+use crate::overlay::OverlayManager;
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -43,15 +50,50 @@ struct Conditional {
     hash: u64,
     /// That of a file that the index does not have.
     stamp: Option<Stamp>,
+    units: OnceCell<Units>,
     /// Whether the conditions of the lines that lead to such a file leave it out.
     is_off: bool,
-    /// The names in its code that is left out.
+    /// Its code that is left out, in the text with that hash, and the names there.
+    parts: Option<Vec<Range<usize>>>,
     names: HashSet<String>,
     /// Those in the calls of macros that leave out what they are called with.
     called: HashSet<String>,
     conditions: BTreeSet<Condition>,
     /// The conditions that its macros put around what they are called with.
     macros: Macros,
+    /// Those that a `compile_error!` is behind.
+    refused: Vec<BTreeSet<Condition>>,
+}
+
+/// What the code of a package tells of the configurations that it can be built in.
+#[derive(Default)]
+pub(super) struct Code {
+    /// The features that conditions ask for.
+    pub features: BTreeSet<String>,
+    /// The conditions that a `compile_error!` is behind.
+    pub refused: Vec<BTreeSet<Condition>>,
+    /// The names that code behind conditions declares and imports.
+    pub bound: Bound,
+}
+
+impl Code {
+    /// The configurations beside the one with the flags `flags`, which `is_set` tells.
+    pub fn builds<'a>(&'a self, features: &'a Features, (flags, is_set): (u64, IsSet<'a>)) -> Builds<'a> {
+        Builds { features, named: &self.features, refused: &self.refused, is_set, flags }
+    }
+}
+
+/// The units that the index has a file in.
+pub(super) struct Units {
+    /// Those that can name what it declares, and those that compile it, with its number in each.
+    pub owners: Vec<usize>,
+    pub compiled_in: Vec<(usize, u32)>,
+    pub is_indexed: bool,
+    /// The folder of its package.
+    pub package: Option<PathBuf>,
+    /// The units whose flags count for it, and the number of these.
+    with_flags: Vec<usize>,
+    pub flags: u64,
 }
 
 /// These files of a workspace. Kept until another index is loaded, and longer for those that it has the same text of, while it is of the
@@ -70,7 +112,8 @@ pub(super) struct NamesLeftOut {
     looked: Option<Instant>,
     /// The files that had another text on disk than the one that was indexed.
     seen: Arc<Changed>,
-    variant: Option<String>,
+    /// What is compiled: the variant, and the number of its flags.
+    variant: (Option<String>, u64),
     files: BTreeMap<String, Conditional>,
     /// The macros of all files.
     macros: Macros,
@@ -78,10 +121,13 @@ pub(super) struct NamesLeftOut {
     around: BTreeMap<String, BTreeSet<Condition>>,
     /// The files that are one module, each in another configuration: those of `#[cfg_attr(windows, path = "windows.rs")] mod sys;`.
     of_one_module: BTreeMap<String, BTreeSet<String>>,
-    /// The line that declares each file: the text that has it, and the byte of the name there.
-    declared: BTreeMap<String, (String, usize)>,
+    /// The lines that declare each file, one for each configuration: the text that has it, and the byte of the name there.
+    declared: BTreeMap<String, Vec<(String, usize)>>,
     /// Where files would be that a `mod` line names and that are not there yet.
     missing: Vec<PathBuf>,
+    /// The code of each package, by its folder.
+    code: RefCell<HashMap<PathBuf, Rc<Code>>>,
+    pub texts: ConditionalTexts,
 }
 
 impl NamesLeftOut {
@@ -100,6 +146,11 @@ impl NamesLeftOut {
     /// Whether `file` is one of them.
     pub fn is_new(&self, file: &str) -> bool {
         self.files.get(file).is_some_and(|of| of.stamp.is_some() && !of.is_off)
+    }
+
+    /// Whether the conditions of the lines that lead to `file` leave it out as a whole.
+    pub fn is_off(&self, file: &str) -> bool {
+        self.files.get(file).is_some_and(|of| of.is_off)
     }
 
     fn update(&mut self, ws: &WorkspaceIndex, sources: &mut Sources) {
@@ -135,16 +186,73 @@ impl NamesLeftOut {
         self.of_one_module.get(file).into_iter().flatten()
     }
 
+    /// Where the module of the `mod` line of `module` is in other configurations: the start of each file that the line leads to, and the other lines that lead
+    /// to one of these.
+    pub fn others_of_module(&self, texts: &Texts<'_>, module: &ResolvedDefinition<'_>, conv: &mut PositionConverter) -> HashSet<(String, Place)> {
+        let own = self.place_to_ask(texts, module, conv);
+        let text = |file: &str| texts.files.get(file).map(|moved| moved.indexed.as_str().into()).or_else(|| texts.text_now(file));
+        let place = |(by, at): &(String, usize)| Some((by.clone(), text(by).filter(|text| text.is_char_boundary(*at)).map(|text| place_in(&text, *at))?));
+        let all = self.declared.iter().map(|(file, lines)| (file, lines.iter().filter_map(place).collect::<Vec<_>>()));
+        all.filter(|(_, lines)| lines.contains(&own)).flat_map(|(file, lines)| lines.into_iter().chain([(file.clone(), (0, 0))])).collect()
+    }
+
+    /// The line that declares `file`: the compiled one when there are more.
+    fn line_to(&self, texts: &Texts<'_>, file: &str) -> Option<&(String, usize)> {
+        let lines = self.declared.get(file)?;
+        let is_compiled = |(by, at): &&(String, usize)| texts.text_now(by).is_some_and(|text| *at < text.len()) && !texts.is_left_out(by, *at);
+        lines.iter().find(|line| lines.len() > 1 && is_compiled(line)).or(lines.first())
+    }
+
     /// The place to ask about `def` in the indexed texts: of a module with a file of its own that is in the line `mod name;`.
     pub fn place_to_ask(&self, texts: &Texts<'_>, def: &ResolvedDefinition<'_>, conv: &mut PositionConverter) -> (String, Place) {
-        let line = self.declared.get(&file_of(def)).filter(|_| def.kind == DefKind::Mod && (def.start_line, def.start_col) == (1, 1));
-        let place = line.and_then(|(by, at)| {
+        let is_file = def.kind == DefKind::Mod && (def.start_line, def.start_col) == (1, 1);
+        let place = is_file.then(|| self.line_to(texts, &file_of(def))).flatten().and_then(|(by, at)| {
             let text = texts.files.get(by).map(|moved| moved.indexed.as_str().into()).or_else(|| texts.text_now(by))?;
             let is_name = |name: Range<usize>| name.start == *at && raw_names::is_token_of(&text[name], own_name(def));
             let is_there = text.is_char_boundary(*at) && raw_names::token_at(&text, *at).is_some_and(is_name);
             is_there.then(|| (by.clone(), place_in(&text, *at)))
         });
         place.unwrap_or_else(|| place_to_ask(texts.ws, def, conv))
+    }
+
+    /// `item`, or the compiled module that it is one of: in another configuration a module can have another file.
+    pub fn or_compiled<'w>(&self, texts: &Texts<'w>, item: Item<'w>) -> Item<'w> {
+        item.or_else(|place| self.compiled_module(texts, &place).ok_or(place))
+    }
+
+    /// The compiled module that `place` is one of: the start of a file that its line leads to, or the name in that line.
+    fn compiled_module<'w>(&self, texts: &Texts<'w>, place: &LiveLocation) -> Option<ResolvedDefinition<'w>> {
+        let file = name_of(&place.file);
+        let own = match (place.line, place.col) {
+            (1, 1) => self.declared.get(&file)?.clone(),
+            _ => vec![(file.clone(), byte_of_place(&texts.text_now(&file)?, place))],
+        };
+        // Another line can lead to the same file: `#[cfg(a)] mod part;` beside `#[cfg(not(a))] pub mod part;`.
+        let same = self.declared.values().filter(|lines| lines.len() > 1 && own.iter().any(|line| lines.contains(line))).flatten();
+        own.iter().chain(same).find_map(|(by, at)| {
+            let text = texts.text_now(by).filter(|text| raw_names::token_at(text, *at).is_some_and(|name| name.start == *at))?;
+            texts.declared(by, &text, *at)?.ok().filter(|def| def.kind == DefKind::Mod)
+        })
+    }
+
+    /// The other places of `module`, one that the index does not have: the line that leads to its file, and the files that the line leads to.
+    pub fn places_of_module(&self, texts: &Texts<'_>, module: &New<'_>) -> Vec<LiveLocation> {
+        let (file, text) = (name_of(&module.place.file), |file: &str| texts.text_now(file));
+        let (is_file, at) = ((module.place.line, module.place.col) == (1, 1), text(&file).map_or(0, |text| byte_of_place(&text, &module.place)));
+        let own = if is_file { self.declared.get(&file).cloned().unwrap_or_default() } else { vec![(file.clone(), at)] };
+        if module.kind != DefKind::Mod {
+            return Vec::new();
+        }
+        let start = |file: &String| LiveLocation { file: file.into(), line: 1, col: 1, end_line: 1, end_col: 1, live: true };
+        let files: Vec<_> = self.declared.iter().filter(|(_, lines)| own.iter().any(|line| lines.contains(line))).collect();
+        let name_at = |(by, at): &(String, usize)| {
+            let (text, at) = (text(by)?, *at);
+            let name = raw_names::token_at(&text, at).filter(|name| name.start == at)?;
+            let (start, col) = (place_in(&text, at), |at: usize| text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].chars().count() as u32 + 1);
+            Some(LiveLocation { file: by.into(), line: start.0 + 1, col: col(at), end_line: start.0 + 1, end_col: col(name.end), live: true })
+        };
+        let lines: BTreeSet<&(String, usize)> = files.iter().flat_map(|(_, lines)| *lines).chain(&own).collect();
+        files.iter().map(|(file, _)| start(file)).chain(lines.into_iter().filter_map(name_at)).filter(|place| *place != module.place).collect()
     }
 
     /// The conditions of the lines that lead to `file`. Where they do not hold it is no part of the crate.
@@ -154,184 +262,97 @@ impl NamesLeftOut {
 
     /// Whether these conditions leave out `file`.
     fn is_left_out(&self, ws: &WorkspaceIndex, file: &str) -> bool {
-        let is_set = flags_of(ws, file);
+        let (_, is_set) = self.flags(ws, file);
         self.around.get(file).is_some_and(|conditions| !conditions.iter().all(|one| Setting::default().holds(one, &is_set)))
     }
 
-    /// The files that have another text in `setting`.
-    pub fn changed<'a>(&'a self, setting: &'a Setting, is_set: &'a dyn Fn(&Flag) -> bool) -> impl Iterator<Item = &'a String> + 'a {
-        self.files.iter().filter(|(_, of)| of.conditions.iter().any(|one| setting.changes(one, is_set))).map(|(file, _)| file)
+    /// The units of `file`, one of those with a condition.
+    pub fn units(&self, ws: &WorkspaceIndex, file: &str) -> Option<&Units> {
+        let of = self.files.get(file)?;
+        Some(of.units.get_or_init(|| {
+            let (owners, compiled_in) = (ws.reader_indices_for_file(file), ws.resolved_reader_file_ids(file));
+            let package = owners.first().and_then(|unit| ws.source_root_at(*unit)).map(Path::to_path_buf);
+            let with_flags = self.units_with_flags(ws, file);
+            let flags = number_of_flags(ws, &with_flags);
+            Units { owners, compiled_in, is_indexed: of.hash != 0 || ws.compiled_hash(file).is_some(), package, with_flags, flags }
+        }))
     }
 
-    fn read(&mut self, ws: &WorkspaceIndex, sources: &[(String, u64)]) {
-        let variant = ws.active_variant_id().map(str::to_string);
-        let mut before = std::mem::take(&mut self.files);
-        if self.variant != variant {
-            before.clear();
-            self.variant = variant;
+    /// The units whose flags count for `file`: those that compile it, or else the closest file that a `mod` line leads to it from.
+    fn units_with_flags(&self, ws: &WorkspaceIndex, file: &str) -> Vec<usize> {
+        let (mut by, mut seen) = (file, HashSet::new());
+        while let Some(lines) = self.declared.get(by).filter(|_| seen.insert(by) && ws.units_with_source(by).is_empty()) {
+            let is_compiled = |(by, _): &&(String, usize)| !ws.units_with_source(by).is_empty();
+            let Some((next, _)) = lines.iter().find(is_compiled).or(lines.first()) else { break };
+            by = next;
         }
-        let read = |file: &Path| std::fs::read_to_string(file).ok();
-        let changed: HashSet<&String> = self.seen.files().collect();
-        let sources: Vec<(String, u64)> = sources.iter().map(|(file, hash)| (file.clone(), if changed.contains(file) { 0 } else { *hash })).collect();
-        self.facts.read(&sources);
-        for (file, hash) in &sources {
-            let Some(facts) = self.facts.get(file).filter(|facts| !facts.conditions.is_empty()) else { continue };
-            let known = before.remove(file).filter(|known| known.hash == *hash && *hash != 0);
-            let of = known.or_else(|| Some(Conditional { hash: *hash, ..conditional(ws, file, &read(Path::new(file))?, facts) }));
-            self.files.extend(of.map(|of| (file.clone(), of)));
-        }
-        let live = live_db_for(ws);
-        let mut roots = live.lock().unwrap_or_else(|e| e.into_inner()).roots(ws);
-        roots.extend(self.seen.targets.iter().cloned());
-        let indexed: HashMap<PathBuf, &String> = sources.iter().map(|(file, _)| (canonicalize_cached(Path::new(file)), file)).collect();
-        let missing = RefCell::new(BTreeSet::new());
-        let named_of = |file: &Path| {
-            if let Some((path, name)) = indexed.get_key_value(file).or_else(|| indexed.get_key_value(&canonicalize_cached(file))) {
-                return Some((path.clone(), Arc::clone(&self.facts.get(name)?.named)));
-            }
-            let text = read(file);
-            if text.is_none() {
-                missing.borrow_mut().insert(file.to_path_buf());
-            }
-            Some((canonicalize_best_effort(file), Arc::new(named_in(&text?))))
-        };
-        let lines: Vec<BTreeMap<PathBuf, Line>> = roots.iter().map(|root| declared_with(root, true, named_of)).collect();
-        // A module has one of `name.rs` and `name/mod.rs`.
-        self.missing = missing.into_inner().into_iter().filter(|file| !other_place(file).is_some_and(|other| other.exists())).collect();
-        let left_out: BTreeSet<&PathBuf> = lines.iter().flat_map(BTreeMap::keys).filter(|file| !indexed.contains_key(*file)).collect();
-        for file in &left_out {
-            let Some(text) = read(file) else { continue };
-            let name = name_of(file);
-            self.files.insert(name.clone(), as_a_whole(&name, &text));
-        }
-        self.macros.clear();
-        for (name, conditions) in self.files.values().flat_map(|of| &of.macros) {
-            self.macros.entry(name.clone()).or_default().extend(conditions.iter().cloned());
-        }
-        let (macros, facts) = (&self.macros, &self.facts);
-        let has_call = |file: &str| facts.get(file).is_some_and(|facts| facts.has_call_of(macros));
-        for (file, hash) in &sources {
-            let text = has_call(file).then(|| read(Path::new(file))).flatten();
-            let called = text.map(|text| names_in_calls(&text, macros, &flags_of(ws, file))).unwrap_or_default();
-            if self.files.contains_key(file) || !called.is_empty() {
-                self.files.entry(file.clone()).or_insert_with(|| Conditional { hash: *hash, ..Conditional::default() }).called = called;
-            }
-        }
-        self.of_one_module.clear();
-        self.declared.clear();
-        self.around.clear();
-        // Where no `mod` line is behind a condition.
-        let is_plain = |file: &PathBuf| {
-            let known = indexed.get(file).and_then(|file| facts.get(file));
-            known.is_some_and(|facts| facts.conditions.is_empty() && !facts.has_call_of(macros))
-        };
-        for lines in &lines {
-            let name = |file: &PathBuf| indexed.get(file).map_or_else(|| name_of(file), |name| name.to_string());
-            let declared = lines.iter().filter_map(|(file, line)| line.as_ref().map(|(by, at)| (name(file), (name(by), *at))));
-            self.declared.extend(declared);
-            for (file, module) in modules_of(lines, macros, is_plain) {
-                let file = name(file);
-                if !module.others.is_empty() {
-                    self.of_one_module.entry(file.clone()).or_default().extend(module.others.into_iter().map(name));
-                }
-                // Several crates can have it.
-                match self.around.get_mut(&file) {
-                    Some(known) if known.len() > module.conditions.len() => *known = module.conditions,
-                    Some(_) => {}
-                    None => _ = self.around.insert(file, module.conditions),
-                }
-            }
-        }
-        let off: BTreeSet<String> = self.files.iter().filter(|(file, of)| of.stamp.is_some() && self.is_left_out(ws, file)).map(|(file, _)| file.clone()).collect();
-        self.files.iter_mut().filter(|(file, _)| off.contains(*file)).for_each(|(_, of)| of.is_off = true);
+        units_for(ws, by)
     }
-}
 
-/// `name/mod.rs` for `name.rs`, and the other way round.
-fn other_place(file: &Path) -> Option<PathBuf> {
-    if file.file_name()? == "mod.rs" {
-        let folder = file.parent()?;
-        return Some(folder.with_file_name(format!("{}.rs", folder.file_name()?.to_str()?)));
+    /// The flags that `file` is compiled with, or would be if its conditions held, and their number.
+    pub fn flags<'w>(&self, ws: &'w WorkspaceIndex, file: &str) -> (u64, impl Fn(&Flag) -> bool + 'w) {
+        let known = self.units(ws, file).map(|units| (units.flags, units.with_flags.clone()));
+        let (number, units) = known.unwrap_or_else(|| {
+            let units = self.units_with_flags(ws, file);
+            (number_of_flags(ws, &units), units)
+        });
+        (number, flags_of_units(ws, units))
     }
-    Some(file.with_extension("").join("mod.rs"))
-}
 
-/// What is left out of `text`, the file `file` with the facts `facts`.
-fn conditional(ws: &WorkspaceIndex, file: &str, text: &str, facts: &Facts) -> Conditional {
-    let parts = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).left_out_code(ws, file, None);
-    let names = parts.into_iter().filter_map(|part| text.get(part)).flat_map(names_in).collect();
-    Conditional { names, conditions: facts.conditions.clone(), macros: facts.macros.clone(), ..Conditional::default() }
-}
+    /// What the files of `package` with a condition tell of its builds.
+    pub fn code_of(&self, ws: &WorkspaceIndex, package: &Path) -> Rc<Code> {
+        if let Some(known) = self.code.borrow().get(package) {
+            return Rc::clone(known);
+        }
+        let mut code = Code::default();
+        let mut texts: HashMap<&str, String> = HashMap::new();
+        for (file, of) in self.files.iter().filter(|(file, _)| self.units(ws, file).is_some_and(|units| units.package.as_deref() == Some(package))) {
+            of.conditions.iter().for_each(|one| one.add_features(&mut code.features));
+            let around = self.around(file);
+            code.refused.extend(of.refused.iter().map(|conditions| conditions.union(&around).cloned().collect()));
+            let known = self.facts.get(file).and_then(|facts| facts.bound.clone());
+            let read = || (!around.is_empty()).then(|| std::fs::read_to_string(file).ok()).flatten().map(|text| Arc::new(bound_in(&text)));
+            known.or_else(read).iter().for_each(|names| {
+                let line = self
+                    .declared
+                    .get(file)
+                    .and_then(|lines| lines.first())
+                    .map(|(by, at)| (&*texts.entry(by).or_insert_with(|| std::fs::read_to_string(by).unwrap_or_default()), *at));
+                let name = line.and_then(|(text, at)| Some(raw_names::of_token(&text[raw_names::token_at(text, at)?]))).filter(|name| !name.is_empty());
+                code.bound.add((file, name), names, &around, &self.macros);
+            });
+        }
+        let code = Rc::new(code);
+        self.code.borrow_mut().insert(package.to_path_buf(), Rc::clone(&code));
+        code
+    }
 
-/// The same of a file that is left out as a whole.
-fn as_a_whole(file: &str, text: &str) -> Conditional {
-    let (conditions, macros, names) = (conditions_in(text), conditions_of_macros(text), names_in(text).collect());
-    Conditional { stamp: stamp(file), conditions, macros, names, ..Conditional::default() }
+    /// The configuration of `package` where `conditions` hold that is the nearest to the one with the flags `flags`, which `is_set` tells, or that with all
+    /// features.
+    pub fn setting(&self, ws: &WorkspaceIndex, (package, flags, is_set): (&Path, u64, IsSet<'_>), conditions: &BTreeSet<Condition>, has_all: bool) -> Option<Setting> {
+        let (features, code) = (self.texts.features(package), self.code_of(ws, package));
+        let builds = code.builds(&features, (flags, is_set));
+        if has_all {
+            builds.most(conditions)
+        } else {
+            builds.least(conditions).or_else(|| builds.alone(conditions))
+        }
+    }
+
+    /// The code of `file` that is left out, in the text that was indexed, when that is known.
+    pub fn parts(&self, file: &str) -> Option<&[Range<usize>]> {
+        self.files.get(file).filter(|of| of.hash != 0)?.parts.as_deref()
+    }
+
+    /// The files of `package` that have another text in `setting`, a setting beside the flags `flags` that `is_set` tells, with these texts.
+    pub fn changed(&self, ws: &WorkspaceIndex, (package, flags, setting): (&Path, u64, &Setting), is_set: &dyn Fn(&Flag) -> bool, now: &OverlayManager) -> Arc<SettingTexts> {
+        let is_of_package = |file: &str| self.units(ws, file).is_some_and(|units| units.package.as_deref() == Some(package));
+        let files = self.files.iter().filter(|(file, of)| of.conditions.iter().any(|one| setting.changes(one, is_set)) && is_of_package(file));
+        self.texts.of((package, flags, setting), files.map(|(file, _)| file), is_set, now)
+    }
 }
 
 pub(super) fn stamp(file: &str) -> Option<Stamp> {
     let meta = std::fs::metadata(file).ok()?;
     Some((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()))
-}
-
-/// The names that `text` calls macros with which put a condition around them that does not hold: `cfg_windows! { mod pipe; }`.
-fn names_in_calls(text: &str, macros: &Macros, is_set: &dyn Fn(&Flag) -> bool) -> HashSet<String> {
-    let is_off = |conditions: &BTreeSet<Condition>| !conditions.iter().all(|one| Setting::default().holds(one, is_set));
-    let off: Vec<&str> = macros.iter().filter(|(_, conditions)| is_off(conditions)).map(|(name, _)| name.as_str()).filter(|name| text.contains(*name)).collect();
-    if off.is_empty() {
-        return HashSet::new();
-    }
-    let tree = ridx_syntax::parse(text);
-    let calls = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == SyntaxKind::MacroCall);
-    calls.filter(|&call| macro_of(&tree, call).is_some_and(|name| off.contains(&name))).flat_map(|call| names_in(tree.text(call))).collect()
-}
-
-fn names_in(text: &str) -> impl Iterator<Item = String> + '_ {
-    raw_names::tokens(text).map(|name| raw_names::of_token(&text[name]).to_string())
-}
-
-/// What the `mod` lines of a crate tell of one of its files.
-#[derive(Default)]
-struct Module<'l> {
-    /// The conditions of those that lead to it from the root.
-    conditions: BTreeSet<Condition>,
-    /// The other files that lines beside its own declare as a module of the same name.
-    others: Vec<&'l PathBuf>,
-}
-
-/// The files of a crate with what is known of each. `lines`: the line that declares it. `is_plain`: whether a file has no such line behind a condition.
-fn modules_of<'l>(lines: &'l BTreeMap<PathBuf, Line>, macros: &Macros, is_plain: impl Fn(&PathBuf) -> bool) -> Vec<(&'l PathBuf, Module<'l>)> {
-    let mut declared: BTreeMap<&PathBuf, Vec<(&PathBuf, usize)>> = BTreeMap::new();
-    for (file, line) in lines {
-        if let Some((by, at)) = line {
-            declared.entry(by).or_default().push((file, *at));
-        }
-    }
-    let mut own: HashMap<&PathBuf, Module<'l>> = HashMap::new();
-    for (by, files) in declared.into_iter().filter(|(by, _)| !is_plain(by)) {
-        let text = std::fs::read_to_string(by).unwrap_or_default();
-        if !text.contains("cfg") && !macros.keys().any(|name| text.contains(name.as_str())) {
-            continue;
-        }
-        let tree = ridx_syntax::parse(&text);
-        // The name with those of the modules around it: `mod a { mod sys; }` is no other `mod b { mod sys; }`.
-        let path = |at: usize| {
-            let around = tree.ancestors(tree.covering(at)).filter_map(|node| tree.child(node, SyntaxKind::Name).filter(|_| tree.kind(node) == SyntaxKind::Module));
-            let own = raw_names::token_at(&text, at).map(|name| raw_names::of_token(&text[name]));
-            own.into_iter().chain(around.map(|name| raw_names::of_token(tree.text(name)))).collect::<Vec<_>>()
-        };
-        for &(file, at) in &files {
-            let others = files.iter().filter(|&&(other, of)| other != file && path(of) == path(at)).map(|(other, _)| *other).collect();
-            own.insert(file, Module { conditions: conditions_around(&tree, at, macros), others });
-        }
-    }
-    let all = |file: &PathBuf| {
-        let (mut found, mut next, mut seen) = (BTreeSet::new(), Some(file), HashSet::new());
-        while let Some(file) = next.filter(|file| seen.insert(*file)) {
-            found.extend(own.get(file).into_iter().flat_map(|module| &module.conditions).cloned());
-            next = lines.get(file).and_then(|line| line.as_ref()).map(|(by, _)| by);
-        }
-        found
-    };
-    lines.keys().map(|file| (file, Module { conditions: all(file), others: own.get(file).map(|module| module.others.clone()).unwrap_or_default() })).collect()
 }

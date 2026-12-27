@@ -11,6 +11,8 @@
 //! Which macros each module of a crate sees without a path. A `macro_rules!` is seen by what the text has below it, in the modules
 //! declared there too, and a `#[macro_use]` module leaves its own to what is below the module.
 
+use std::sync::Arc;
+
 use super::db::{FileId, GlobalDefId, ModuleId};
 use super::def_collect::CollectedCrate;
 use super::mod_tree::{ModuleTree, MOD_FLAG_MACRO_USE};
@@ -28,8 +30,13 @@ struct Walk<'a> {
     /// What each module declares.
     in_order: Vec<Vec<Declared>>,
     collected: &'a CollectedCrate,
-    seen: Vec<Vec<(LocalItemId, GlobalDefId)>>,
+    seen: Vec<Seen>,
+    /// What the last module sees. Most see the same as the one before.
+    last: Seen,
 }
+
+/// The macros that a module sees by their place, those of the modules around it among them.
+pub(super) type Seen = Arc<[(LocalItemId, GlobalDefId)]>;
 
 impl CollectedCrate {
     /// What the modules declare whose text is in none of `files`.
@@ -46,8 +53,8 @@ impl CollectedCrate {
         if in_order.is_empty() {
             return;
         }
-        let seen = vec![Vec::new(); in_order.len()];
-        let mut walk = Walk { tree, in_order, collected: self, seen };
+        let last: Seen = Arc::from([]);
+        let mut walk = Walk { tree, seen: vec![Arc::clone(&last); in_order.len()], in_order, collected: self, last };
         walk.enter(ModuleId::ROOT, &mut Vec::new());
         self.textual_macros = walk.seen;
     }
@@ -74,6 +81,9 @@ impl Walk<'_> {
                 }
             }
         }
-        self.seen[module.0 as usize].clone_from(above);
+        if *self.last != **above {
+            self.last = above.as_slice().into();
+        }
+        self.seen[module.0 as usize] = Arc::clone(&self.last);
     }
 }

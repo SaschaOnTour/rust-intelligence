@@ -168,7 +168,7 @@ impl ExtScopeCache {
             let sub = self.glob_scope(db, g_def);
             let cloned: Vec<(IdentKey, PerNs)> = sub.entries.iter().map(|(k, &v)| (k.clone(), v)).collect();
             for (name, pns) in cloned {
-                entries.entry(name).or_insert(PerNs::EMPTY).merge_glob(pns);
+                entries.entry(name).or_insert(PerNs::EMPTY).merge_glob(pns.by_glob(VisKind::Public, ModuleId::NONE));
             }
         }
 

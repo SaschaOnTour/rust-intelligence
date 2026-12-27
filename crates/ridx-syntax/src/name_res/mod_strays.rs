@@ -83,6 +83,7 @@ impl Builder<'_, '_> {
             self.scratch_dir.clear();
             self.scratch_dir.push_str(place);
             let module = self.alloc_module(parent, file, of_parent.file, u32::MAX, 0, 0, &own_name, VisKind::Private, flags);
+            self.tree.strays.push(file);
             self.in_flight_files.push(file);
             self.scan_container(module, file, st, st.root(), &mut MacroEnv::new(), 0);
             self.in_flight_files.pop();

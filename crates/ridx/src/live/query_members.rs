@@ -24,7 +24,8 @@ use super::query::Cand;
 use super::query_dot::{canon_head, deepest_node_at, emit_step_fields};
 use super::query_infer::FnKey;
 use super::query_loc::{def_signature_detail, resolve_def_location, write_def_name};
-use super::query_state::{crate_now, LiveEngine};
+use super::query_state::LiveEngine;
+use super::unit_maps::crate_now;
 use super::v5_db::RidxV5ItemDb;
 use super::visibility::is_def_visible_from;
 

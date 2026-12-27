@@ -17,20 +17,27 @@ use std::sync::Arc;
 use super::db::{CrateId, FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, NsMask, VisKind};
 use super::def_collect::CollectedCrate;
 use super::def_map::{extern_crate_binding, finalize_in_scope_trait_tables, local_mod_binding, CrateDefMap, ModuleScope, UseDiag};
-use super::def_path::{apply_glob_use, resolve_segments, resolve_use_leaf};
+use super::def_path::resolve_segments;
 use super::ext_scope::{indexed_use_to_per_ns, ExtScopeCache};
 use super::ident_key::IdentKey;
+use super::import_rounds::{ImportRounds, Known};
 use super::mod_tree::ModuleTree;
 use super::per_ns::{compute_vis_mod, BindingOrigin, LocalItemId, PerNs, ResolvedBinding};
 use super::snapshot_seed::{add_macros_of_crates, seed_textual_macros};
 use super::use_tree::{FlatUseKind, PathAnchor};
 
-pub(super) const MAX_FIXED_POINT_ROUNDS: usize = 64;
-
 pub(super) struct ImportSolver;
 
 impl ImportSolver {
-    pub(super) fn solve(db: &dyn ItemDb, mod_tree: &ModuleTree, collected: CollectedCrate, dirty_files: &[FileId], ext_cache: &mut ExtScopeCache) -> CrateDefMap {
+    /// `known`: see [`CrateDefMap::from_collected_beside`].
+    pub(super) fn solve(
+        db: &dyn ItemDb,
+        mod_tree: &ModuleTree,
+        collected: CollectedCrate,
+        dirty_files: &[FileId],
+        ext_cache: &mut ExtScopeCache,
+        known: Option<Known<'_>>,
+    ) -> CrateDefMap {
         let mod_count = mod_tree.modules.len();
         let mut scopes: Vec<ModuleScope> = collected.mod_index_defs.iter().map(|&index_def| ModuleScope { index_def, ..ModuleScope::default() }).collect();
 
@@ -146,7 +153,7 @@ impl ImportSolver {
             krate: mod_tree.krate,
             edition: mod_tree.edition,
             prelude_mod,
-            prelude,
+            prelude: prelude.into(),
             prelude_traits: Arc::from([]),
             prelude_traits_sorted: Arc::from([]),
             extern_prelude,
@@ -164,9 +171,9 @@ impl ImportSolver {
             diagnostics,
         };
 
-        run_use_fixed_point(&mut map, db, mod_tree, ext_cache, MAX_FIXED_POINT_ROUNDS);
+        ImportRounds::new(db, mod_tree, ext_cache).run(&mut map, 0..use_count, known);
         if seed_index_fallback_uses(&mut map, db, mod_tree, dirty_files, ext_cache) {
-            run_use_fixed_point(&mut map, db, mod_tree, ext_cache, 4);
+            ImportRounds::new(db, mod_tree, ext_cache).run(&mut map, 0..use_count, None);
         }
 
         for uidx in 0..use_count {
@@ -189,51 +196,6 @@ impl ImportSolver {
         segments: &[&str],
     ) -> PerNs {
         resolve_segments(map, db, mod_tree, ext_cache, from_mod, anchor, segments, false)
-    }
-}
-
-pub(super) fn run_use_fixed_point(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &ModuleTree, ext_cache: &mut ExtScopeCache, max_rounds: usize) {
-    let use_count = map.uses.uses.len();
-    for _round in 0..max_rounds {
-        let mut changed = false;
-        for uidx in 0..use_count {
-            let u = map.uses.uses[uidx];
-            match u.kind {
-                FlatUseKind::Named | FlatUseKind::Underscore => {
-                    let resolved = resolve_use_leaf(map, db, mod_tree, ext_cache, &u);
-                    if resolved.is_empty() || map.resolved_uses[uidx] == resolved {
-                        continue;
-                    }
-                    map.resolved_uses[uidx] = resolved;
-                    changed = true;
-                    if u.kind == FlatUseKind::Underscore {
-                        if let Some(tb) = resolved.types.filter(|b| b.kind == ItemKind::Trait) {
-                            let list = &mut map.scopes[u.module.0 as usize].unnamed_traits;
-                            if !list.iter().any(|x| x.same_target(tb)) {
-                                list.push(tb);
-                            }
-                        }
-                    } else {
-                        let bind = map.uses.bind_name(&u);
-                        let rebound = resolved.rebind(u.vis, u.vis_mod, BindingOrigin::Explicit);
-                        let entries = &mut map.scopes[u.module.0 as usize].entries;
-                        if let Some(slot) = entries.get_mut(bind) {
-                            slot.merge_explicit(rebound);
-                        } else {
-                            let mut slot = PerNs::EMPTY;
-                            slot.merge_explicit(rebound);
-                            entries.insert(IdentKey::new(bind), slot);
-                        }
-                    }
-                }
-                FlatUseKind::Glob => {
-                    changed |= apply_glob_use(map, db, mod_tree, ext_cache, uidx);
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
     }
 }
 
@@ -265,6 +227,11 @@ pub(super) fn seed_index_fallback_defs_for_mod<'a>(
         if d.name.is_empty() || (file_dirty && db.def_file(d.id) == mod_file) {
             continue;
         }
+        // The root has the macros that others export, those too whose module was read again and has them no more.
+        let is_read_again = |module: ModuleId| dirty_files.contains(&mod_tree.module(module).file);
+        if d.kind == ItemKind::Macro && !dirty_files.is_empty() && mod_tree.modules_for_file(db.def_file(d.id)).any(is_read_again) {
+            continue;
+        }
         let (_, vmod) = compute_vis_mod(mod_tree, mod_id, d.vis, None);
         let b = ResolvedBinding {
             def: d.id,
@@ -278,7 +245,9 @@ pub(super) fn seed_index_fallback_defs_for_mod<'a>(
             ambiguous: false,
         };
         if d.is_by_place {
-            scope.by_place.entry(IdentKey::new(d.name)).or_insert(b);
+            if !scope.by_place.contains_key(d.name) {
+                scope.by_place.insert(IdentKey::new(d.name), b);
+            }
             continue;
         }
         let fb = PerNs::from_binding(b, d.kind.ns_mask(d.has_value_ctor));
@@ -348,7 +317,7 @@ fn seed_index_fallback_uses(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &M
         }
         for (gdef, gvis, gvmod) in &glob_targets {
             let ext_s = ext_cache.glob_scope(db, *gdef);
-            let pairs: Vec<(IdentKey, PerNs)> = ext_s.entries.iter().map(|(k, &v)| (k.clone(), v.rebind(*gvis, *gvmod, BindingOrigin::Glob))).collect();
+            let pairs: Vec<(IdentKey, PerNs)> = ext_s.entries.iter().map(|(k, &v)| (k.clone(), v.rebind(*gvis, *gvmod, BindingOrigin::IndexedGlob))).collect();
             for (k, pns) in pairs {
                 any_changed |= map.scopes[midx].entries.entry(k).or_insert(PerNs::EMPTY).merge_glob(pns);
             }

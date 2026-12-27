@@ -321,7 +321,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     }
                 }
 
-                super::rename_unindexed::expand_unindexed_cargo_target_edits(ws, &loc_refs, target_name, new_name, conv, &mut changes_map)
+                super::rename_unindexed::expand_unindexed_cargo_target_edits(ws, &loc_refs, target_name, new_name, (overlay_mgr, conv), &mut changes_map)
                     .map_err(|r| LspError::request_failed(r.message()))?;
             }
         }

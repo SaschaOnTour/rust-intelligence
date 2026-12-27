@@ -14,6 +14,7 @@
 use super::db::{FileId, GlobalDefId, ItemKind, ModuleId, VisKind};
 use super::db_impls::{ImplTargetKey, LocalImplId};
 use super::per_ns::LocalItemId;
+use super::splice_tree::ItemCall;
 use super::use_tree::PathAnchor;
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
@@ -121,6 +122,7 @@ pub struct LocalImplArena {
     pub(super) raw_trait_supers: Vec<RawTraitSuper>,
     pub(super) local_trait_supers: Vec<(LocalItemId, GlobalDefId)>,
     pub(super) type_aliases: Vec<LocalTypeAlias>,
+    pub(super) calls: Vec<ItemCall>,
 }
 
 impl LocalImplArena {

@@ -76,6 +76,7 @@ impl CorpusSourceDb {
             Some(indexed) => {
                 let id = self.upsert_canonical_file(abs, canon, indexed);
                 self.files[id.0 as usize].set_on_disk(on_disk);
+                self.changes += 1;
                 id
             }
             None => self.upsert_canonical_file(abs, canon, on_disk),
@@ -89,12 +90,18 @@ impl CorpusSourceDb {
         let path = self.path_of(file);
         let known = &mut self.files[file.0 as usize];
         let now = stamp(&path);
-        if now.is_none() || now == known.stamp {
+        if now == known.stamp {
+            return;
+        }
+        if now.is_none() {
+            known.stamp = None;
+            self.changes += 1;
             return;
         }
         if let Ok(text) = fs::read_to_string(&path) {
             known.stamp = now;
             known.set_on_disk(text);
+            self.changes += 1;
         }
     }
 }
@@ -146,7 +153,7 @@ impl LiveEngine {
             if !canon.starts_with(root) || open.contains(&canon) || units.is_some_and(|units| units.iter().all(|&(unit, _)| unit != r_idx)) {
                 continue;
             }
-            let parsed = self.changed(file, &text);
+            let parsed = self.changed_text(file, &text);
             if let Some(newer) = &mut self.src.files[file.0 as usize].newer {
                 newer.has_indexed_items = Some(parsed.has_indexed_items);
             }
@@ -160,6 +167,7 @@ impl LiveDb {
     /// The file `path` changed on disk, or an editor that had it open closed it.
     pub fn file_changed(&mut self, path: &Path) {
         let Some(engine) = self.engine.as_mut() else { return };
+        engine.settings.clear();
         let canon = canonicalize_cached(path);
         let known = engine.src.by_abs.get(path).or_else(|| engine.src.by_abs.get(&*canon)).copied();
         let units = engine.state.units_by_file.get(path).or_else(|| engine.state.units_by_file.get(&*canon));

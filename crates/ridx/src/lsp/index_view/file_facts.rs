@@ -11,7 +11,8 @@
 //! What the text of each file of a workspace tells of itself: its conditions, its `mod` lines and the macros that it calls. That is kept while the file
 //! has the text, so after an index run only the files that changed are read.
 
-use super::conditions::{conditions_in, conditions_of_macros, Condition, Macros};
+use super::bound_names::{bound_in, BoundNames};
+use super::conditions::{conditions_in, conditions_of_macros, refused_in, Condition, Macros};
 use crate::lsp::editing::declared_files::{named_in, Named};
 use crate::lsp::in_threads::in_threads;
 use ridx_format::is_source_of;
@@ -24,14 +25,19 @@ pub(super) struct Facts {
     pub conditions: BTreeSet<Condition>,
     /// The conditions that its macros put around what they are called with.
     pub macros: Macros,
+    /// The conditions that a `compile_error!` is behind.
+    pub refused: Vec<BTreeSet<Condition>>,
     pub named: Arc<Named>,
+    /// The names that its code declares and imports behind conditions. None of a file without any.
+    pub bound: Option<Arc<BoundNames>>,
     /// The names in front of a `!`, with those of the macros that it calls.
     calls: HashSet<String>,
 }
 
 impl Facts {
     fn of(hash: u64, text: &str) -> Self {
-        Self { hash, conditions: conditions_in(text), macros: conditions_of_macros(text), named: Arc::new(named_in(text)), calls: calls_in(text) }
+        let bound = text.contains("cfg").then(|| Arc::new(bound_in(text)));
+        Self { hash, conditions: conditions_in(text), macros: conditions_of_macros(text), refused: refused_in(text), named: Arc::new(named_in(text)), bound, calls: calls_in(text) }
     }
 
     pub fn has_call_of(&self, macros: &Macros) -> bool {

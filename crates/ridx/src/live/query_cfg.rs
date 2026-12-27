@@ -16,6 +16,7 @@ use std::path::Path;
 use ridx_syntax::name_res::{eval_attr_bracket_tokens, eval_inner_attrs, eval_outer_attrs, parts_with_attributes, CrateId, EffectiveAttrs, ItemDb};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, Token, TokenKind as T};
 
+use super::cfg_branches::{branches, Branch};
 use super::v5_db::RidxV5ItemDb;
 
 /// Whether the attributes in a node of `kind` are about the parts that they stand in front of, and not about all of it.
@@ -31,12 +32,22 @@ pub(crate) fn inside_call<'t>(st: &SyntaxTree<'t>, call: NodeId) -> Option<(usiz
     inside.contains("cfg").then_some((brackets.start + 1, inside))
 }
 
-/// Whether `attribute`, all tokens of one, leaves nothing out.
-fn is_enabled(st: &SyntaxTree<'_>, attribute: &[Token], db: &dyn ItemDb, krate: CrateId) -> bool {
+/// Whether the code of `branch`, one of a call with `inside`, is there.
+fn is_taken(inside: &str, branch: &Branch, db: &dyn ItemDb, krate: CrateId) -> bool {
+    let holds = |attribute: &Range<usize>| {
+        let attribute = &inside[attribute.clone()];
+        let tokens = ridx_syntax::lex(attribute);
+        is_enabled(attribute, &tokens, db, krate)
+    };
+    branch.own.as_ref().is_none_or(holds) && !branch.before.iter().any(holds)
+}
+
+/// Whether `attribute`, all tokens of one in `src`, leaves nothing out.
+fn is_enabled(src: &str, attribute: &[Token], db: &dyn ItemDb, krate: CrateId) -> bool {
     let Some(open) = attribute.iter().position(|t| t.kind == T::LBracket) else { return true };
     let close = attribute.iter().rposition(|t| t.kind == T::RBracket).filter(|&c| c > open).unwrap_or(attribute.len());
     let mut eff = EffectiveAttrs::default();
-    eval_attr_bracket_tokens(st.src, &attribute[open + 1..close], db, krate, &mut eff);
+    eval_attr_bracket_tokens(src, &attribute[open + 1..close], db, krate, &mut eff);
     eff.enabled
 }
 
@@ -58,12 +69,20 @@ fn check_node_cfg_at(st: &SyntaxTree<'_>, nid: NodeId, b: usize, db: &dyn ItemDb
     // The fields and variants of a type are no nodes.
     let is_there = |part: &Range<usize>| part.start <= b && b <= part.end;
     let parts = parts_with_attributes(st, nid).into_iter().filter(|part| is_there(&part.range()));
-    if !parts.flat_map(|part| part.attributes).all(|attribute| is_enabled(st, attribute, db, krate)) {
+    if !parts.flat_map(|part| part.attributes).all(|attribute| is_enabled(st.src, attribute, db, krate)) {
         return false;
     }
     if let Some((start, inside)) = inside_call(st, nid).filter(|(start, inside)| *start <= b && b <= start + inside.len()) {
-        let inside = ridx_syntax::parse(inside);
-        if !check_node_cfg_at(&inside, inside.root(), b - start, db, krate) {
+        let (at, all) = (b - start, branches(inside));
+        let is_compiled = |code: &str, at: usize| {
+            let code = ridx_syntax::parse(code);
+            check_node_cfg_at(&code, code.root(), at, db, krate)
+        };
+        let is_there = match all.iter().find(|branch| branch.code.start <= at && at <= branch.code.end) {
+            Some(branch) => is_taken(inside, branch, db, krate) && is_compiled(&inside[branch.code.clone()], at - branch.code.start),
+            None => !all.is_empty() || is_compiled(inside, at),
+        };
+        if !is_there {
             return false;
         }
     }
@@ -85,7 +104,7 @@ fn check_node_cfg_at(st: &SyntaxTree<'_>, nid: NodeId, b: usize, db: &dyn ItemDb
             break;
         }
         if b <= cr.end {
-            if !pattrs[..plen].iter().all(|&pa| is_enabled(st, st.tokens_of(pa), db, krate)) {
+            if !pattrs[..plen].iter().all(|&pa| is_enabled(st.src, st.tokens_of(pa), db, krate)) {
                 return false;
             }
             if !check_node_cfg_at(st, ch, b, db, krate) {
@@ -125,7 +144,14 @@ fn parts_with_cfg(st: &SyntaxTree<'_>) -> Vec<(Range<usize>, usize)> {
     let of_types = types.flat_map(|item| parts_with_attributes(st, item)).filter(|part| part.has_cfg(st.src));
     parts.extend(of_types.map(|part| (part.range(), part.start())));
     for (start, inside) in st.descendants(st.root()).filter_map(|node| inside_call(st, node)) {
-        parts.extend(parts_with_cfg(&ridx_syntax::parse(inside)).into_iter().map(|(part, at)| (start + part.start..start + part.end, start + at)));
+        let mut add =
+            |start: usize, code: &str| parts.extend(parts_with_cfg(&ridx_syntax::parse(code)).into_iter().map(|(part, at)| (start + part.start..start + part.end, start + at)));
+        let all = branches(inside);
+        if all.is_empty() {
+            add(start, inside);
+        }
+        all.iter().for_each(|branch| add(start + branch.code.start, &inside[branch.code.clone()]));
+        parts.extend(all.into_iter().map(|branch| (start + branch.code.start..start + branch.code.end, start + branch.code.start)));
     }
     parts
 }

@@ -15,8 +15,9 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use ridx_format::{canonicalize_cached, DefKind, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex};
 use ridx_syntax::name_res::FileId;
 
 use crate::overlay::OverlayManager;
@@ -59,11 +60,6 @@ pub struct LiveLocation {
     pub live: bool,
 }
 
-/// The paths that a file is asked for with: as it is called, and without links.
-fn names_of(file: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    [file.to_path_buf(), canonicalize_cached(file)].into_iter().chain(file.canonicalize().ok())
-}
-
 /// Inferred type at cursor formatted in rustc/RA style together with component type definitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveTy {
@@ -100,7 +96,8 @@ pub struct Cand {
 pub struct LiveDb {
     ws_stamp: Option<(u64, u64, usize)>,
     pub(super) engine: Option<LiveEngine>,
-    pub(super) manual_overlays: HashMap<PathBuf, String>,
+    /// The texts that files have in the setting that the engine is in.
+    pub(super) manual_overlays: HashMap<PathBuf, Arc<String>>,
     /// The last dot completion, under the file, offset, unit, maps of new items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
     dot_memo: Option<(DotKey, DotCompletion)>,
@@ -132,6 +129,7 @@ impl LiveDb {
     pub fn invalidate(&mut self) {
         self.ws_stamp = None;
         self.engine = None;
+        self.manual_overlays.clear();
         self.dot_memo = None;
     }
 
@@ -142,17 +140,6 @@ impl LiveDb {
             self.ws_stamp = Some(stamp);
         }
         self.engine.get_or_insert_with(|| LiveEngine::new(ws))
-    }
-
-    /// Takes `text` for the one of `file`, whatever that has in the editor or on disk, until [`Self::clear_file_overlay`].
-    pub fn set_file_overlay(&mut self, file: impl AsRef<Path>, text: &str) {
-        self.manual_overlays.extend(names_of(file.as_ref()).map(|name| (name, text.to_string())));
-    }
-
-    pub fn clear_file_overlay(&mut self, file: impl AsRef<Path>) {
-        // The file can have been made, and asked for by another path, in between.
-        let names: Vec<PathBuf> = names_of(file.as_ref()).collect();
-        self.manual_overlays.retain(|name, _| !names.contains(name) && !names.contains(&canonicalize_cached(name)));
     }
 
     /// Returns the inferred type of the expression, local variable, pattern, or type annotation at `byte_offset`.
@@ -175,7 +162,7 @@ impl LiveDb {
         r_idx: usize,
         fid: ridx_syntax::name_res::FileId,
         canon: &Path,
-        manual: &HashMap<PathBuf, String>,
+        manual: &HashMap<PathBuf, Arc<String>>,
         overlays: Option<&OverlayManager>,
         byte_offset: u32,
     ) -> Option<LiveTy> {

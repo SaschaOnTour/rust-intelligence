@@ -23,7 +23,7 @@ use super::v5_db::RidxV5ItemDb;
 use super::v5_refs::{LiveStateRef, SourceStore};
 
 /// How many texts can lead from one to the next in a question. Two `type`s of two files that stand for each other never end.
-const MAX_HOPS: u8 = 8;
+pub(super) const MAX_HOPS: u8 = 8;
 
 /// A crate as it is now: its snapshot, the tree of its modules where that is another one, and the map of its items.
 pub(super) type CrateNow<'a> = (&'a CrateSnapshot, Option<&'a ModuleTree>, &'a CrateDefMap);
@@ -32,11 +32,23 @@ pub(super) type CrateNow<'a> = (&'a CrateSnapshot, Option<&'a ModuleTree>, &'a C
 pub(crate) struct ChangedText {
     pub parsed: Arc<CachedParsed>,
     declared: OnceLock<Declarations>,
+    /// Whether it is asked about the items too that the index knows as they are there.
+    is_whole: bool,
 }
 
 impl ChangedText {
     pub fn new(parsed: Arc<CachedParsed>) -> Self {
-        Self { parsed, declared: OnceLock::new() }
+        Self { parsed, declared: OnceLock::new(), is_whole: false }
+    }
+
+    pub fn whole(parsed: Arc<CachedParsed>) -> Self {
+        Self { is_whole: true, ..Self::new(parsed) }
+    }
+
+    /// The text, for one who takes the same one in another way in its place.
+    pub fn parsed_mut(&mut self) -> &mut Arc<CachedParsed> {
+        self.declared = OnceLock::new();
+        &mut self.parsed
     }
 }
 
@@ -62,8 +74,8 @@ impl RidxV5ItemDb<'_> {
     }
 
     fn declared<'a>(&'a self, text: &'a ChangedText) -> Option<&'a Declarations> {
-        let (snapshot, new_mod_tree, map) = self.within?;
-        let read = || Declarations::read(text.parsed.tree(), snapshot, new_mod_tree, map, &self.from(&text.parsed), text.parsed.file);
+        let now = self.within?;
+        let read = || Declarations::read(text.parsed.tree(), now, &self.from(&text.parsed), text.parsed.file, text.is_whole);
         Some(text.declared.get_or_init(read))
     }
 

@@ -70,15 +70,16 @@ fn fn_at(tree: &SyntaxTree<'_>, offset: usize) -> Option<(NodeId, NodeId)> {
 }
 
 /// The edits wrapping the return type of the function at byte `offset` of `doc` and the values it returns, as byte
-/// ranges with their new text; `called` says whether anything but its own name names the function elsewhere.
-pub(crate) fn wrap_edits(doc: &str, offset: usize, wrap: Wrap, edition_2018: bool, called: &dyn Fn(usize, &str) -> bool) -> Option<Vec<(Range<usize>, String)>> {
+/// ranges with their new text; `called` says whether anything but its own name names the function elsewhere, and `has_core`
+/// whether `::core` is the crate in the package. Both take long to find out: they are asked last.
+pub(crate) fn wrap_edits(doc: &str, offset: usize, wrap: Wrap, has_core: &dyn Fn() -> bool, called: &dyn Fn(usize, &str) -> bool) -> Option<Vec<(Range<usize>, String)>> {
     let tree = ridx_syntax::parse(doc);
     let (f, name) = fn_at(&tree, offset)?;
     // `::core` is the crate from 2018 on, beside a module `core` too, unless the file names a crate in the extern prelude
     // itself (`extern crate self as r#core`: review of 03933e37).
     let toks: Vec<_> = tree.tokens.iter().filter(|t| !t.is_trivia()).collect();
     let extern_crate = toks.windows(2).any(|w| w[0].text(doc) == "extern" && w[1].text(doc) == "crate");
-    if !edition_2018 || extern_crate {
+    if extern_crate {
         return None;
     }
     // An attribute may change what the function is or must return (`#[test]`, a proc macro), and `main` must return
@@ -129,10 +130,8 @@ pub(crate) fn wrap_edits(doc: &str, offset: usize, wrap: Wrap, edition_2018: boo
     }
     edits.sort_by_key(|(r, _)| r.start);
     // A return inside the tail (`if c { return x } y`) is in the tail's text already: wrap the tail's parts instead.
-    if edits.windows(2).any(|w| w[0].0.end > w[1].0.start) {
-        return None;
-    }
-    Some(edits)
+    let is_nested = edits.windows(2).any(|w| w[0].0.end > w[1].0.start);
+    (!is_nested && has_core()).then_some(edits)
 }
 
 /// The `Wrap return type in Option` and `in Result` actions at the cursor of an empty `range`, with their edits.
@@ -169,7 +168,6 @@ pub fn wrap_return_actions(doc: &str, uri: &str, range: &Value, doc_version: Opt
     };
     // Both actions wrap the same function, and to know its callers every edge of the index may have to be read.
     let known = std::cell::OnceCell::new();
-    let called = |name_start: usize, name: &str| *known.get_or_init(|| is_called(name_start, name));
     // `::core` is the sysroot crate only where no crate root of the package names another `core` (`extern crate self as
     // r#core` in `lib.rs` holds for its modules too: review of b854363f): no `extern crate` in any of them.
     let extern_crate = |text: &str| {
@@ -185,9 +183,15 @@ pub fn wrap_return_actions(doc: &str, uri: &str, range: &Value, doc_version: Opt
             .and_then(|k| ov.get(&k).map(|o| o.text.clone()))
             .or_else(|| std::fs::read_to_string(r).ok())
     };
-    let roots_plain = super::cargo_meta::target_roots(&canonical).is_some_and(|roots| roots.iter().all(|r| root_text(r).is_some_and(|t| !extern_crate(&t))));
+    let is_plain = |root: &std::path::PathBuf| root_text(root).is_some_and(|text| !extern_crate(&text));
+    let is_known = std::cell::OnceCell::new();
+    let has_core = || *is_known.get_or_init(|| edition_2018(&canonical) && super::cargo_meta::target_roots(&canonical).is_some_and(|roots| roots.iter().all(is_plain)));
+    // Where Cargo's answer is known already and rules both out, no edge is read.
+    let is_out = std::cell::OnceCell::new();
+    let is_ruled_out = || *is_out.get_or_init(|| super::cargo_meta::is_kept(&canonical) && !has_core());
+    let called = |name_start: usize, name: &str| is_ruled_out() || *known.get_or_init(|| is_called(name_start, name));
     for (wrap, title) in [(Wrap::Option, "Wrap return type in Option"), (Wrap::Result, "Wrap return type in Result")] {
-        let Some(edits) = wrap_edits(doc, offset, wrap, roots_plain && edition_2018(&canonical), &called) else { continue };
+        let Some(edits) = wrap_edits(doc, offset, wrap, &has_core, &called) else { continue };
         let edits: Vec<Value> = edits
             .into_iter()
             .map(|(r, text)| {

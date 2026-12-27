@@ -11,15 +11,17 @@
 //! Pre-indexed `WorkspaceIndex` (`v5` `.ridx`) adapter state (`RidxV5ItemDb`) mapping
 //! compiler shards, `TyArena` definitions/types, and `ImplEntry` tables onto `ItemDb`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use ridx_format::{DefKind, TyArenaView, TyDefId, TyKindView, UseOwner, WherePredKind, WorkspaceIndex};
 use ridx_syntax::name_res::{eval_outer_attrs, CrateId, FileId, GlobalDefId, ImplTargetKey, IndexedImpl};
 use ridx_syntax::{parse, SyntaxKind as K};
 
+use super::asked::Asked;
 use super::changed_texts::{ChangedText, CrateNow};
 use super::meta::{CorpusSourceDb, ReaderMeta};
+use super::settings::FlagsThere;
 use super::v5_lazy::{AtomicDefCell, LiveStateRef, SourceStore};
 use super::v5_shard::ShardTables;
 use super::v5_ty_inst::slice_flat_group;
@@ -60,8 +62,10 @@ pub struct LiveState {
     pub names_itself: Option<usize>,
     /// The unit of the library that each file is a source of, for the files that were asked about.
     pub(super) library_of: HashMap<std::path::PathBuf, Option<usize>>,
-    /// The crates that a question led to and that were not read yet (see [`super::asked`]).
-    pub(super) asked: Mutex<BTreeSet<usize>>,
+    /// What a question led to and that was not read yet.
+    pub(super) asked: Asked,
+    /// The flags of the [setting](super::settings) that the engine is in.
+    pub(super) there: Option<Arc<FlagsThere>>,
     /// The texts of files with new items that the map of their crate has the places of.
     pub(crate) changed_texts: BTreeMap<(CrateId, FileId), ChangedText>,
 }

@@ -269,11 +269,11 @@ fn normalize_ty_rec(
                     return normalize_ty_rec(table, db, local_defs, st, file_res, owner, p, depth + 1);
                 }
             }
-            if let Some(p) = db.project_trait_assoc(trait_def, assoc_def, norm_self, norm_args.as_slice(), &mut table.arena, &mut table.vars) {
-                return normalize_ty_rec(table, db, local_defs, st, file_res, owner, p, depth + 1);
-            }
-            if let Some(p) = local_defs.project_trait_assoc(trait_def, assoc_def, norm_self, norm_args.as_slice(), st, file_res, db, table) {
-                return normalize_ty_rec(table, db, local_defs, st, file_res, owner, p, depth + 1);
+            let known = db.project_trait_assoc(trait_def, assoc_def, norm_self, norm_args.as_slice(), &mut table.arena, &mut table.vars);
+            if let Some(p) = known.or_else(|| local_defs.project_trait_assoc(trait_def, assoc_def, norm_self, norm_args.as_slice(), st, file_res, db, table)) {
+                // `type Future = S::Future;` in an `impl` for all `S` leads to itself where nothing tells which trait has that `Future`.
+                let is_itself = table.is_projection(p, (trait_def, assoc_def), norm_self, norm_args.as_slice());
+                return if is_itself { p } else { normalize_ty_rec(table, db, local_defs, st, file_res, owner, p, depth + 1) };
             }
             if !trait_def.is_some() {
                 if let InferTyKind::Slice(elem) = table.arena.kind(norm_self) {

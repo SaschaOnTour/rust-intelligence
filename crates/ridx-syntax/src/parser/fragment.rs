@@ -187,6 +187,9 @@ fn tt(p: &mut Parser<'_>) {
 fn meta(p: &mut Parser<'_>) {
     if p.at(T::Unsafe) && p.nth_at(1, T::LParen) {
         p.bump();
+    } else if matches!(p.current(), Some(T::Star | T::Underscore)) {
+        // `#[cfg(*)]` holds and `#[cfg(_)]` does not: a text has these in another configuration.
+        return p.bump();
     } else {
         types::path(p, types::PathMode::Expr);
     }
@@ -246,6 +249,8 @@ mod tests {
             ("meta", "derive(Clone, Copy), x", "derive(Clone, Copy)"),
             ("meta", "doc = concat!(\"a\", \"b\"), x", "doc = concat!(\"a\", \"b\")"),
             ("meta", "cfg::attr", "cfg::attr"),
+            ("meta", "* , x", "*"),
+            ("meta", "_", "_"),
             ("vis", "pub(in crate::a) x", "pub(in crate::a)"),
             ("vis", "pub (u8, u8)", "pub"),
             ("vis", "x", ""),

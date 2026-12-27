@@ -13,20 +13,28 @@
 //! its answer are taken to the text of now, and the uses in text that is new are added.
 
 mod alternatives;
+mod asked_there;
+mod bound_names;
 mod calls;
 mod closed;
+mod conditional_texts;
 mod conditions;
+mod features;
 mod file_facts;
+mod flags;
 mod found;
 mod given;
 mod givers;
 mod implementations;
+mod in_calls;
 mod in_library;
 mod in_macros;
+mod is_target;
 mod left_out;
 mod look;
 mod macro_bodies;
 mod matched;
+mod module_lines;
 mod moved_items;
 mod names_left_out;
 mod new_symbols;
@@ -115,7 +123,7 @@ struct Answer {
 fn edited(mr: &MultiRootWorkspace, ov: &OverlayManager) -> Files {
     let texts = |file: String| {
         let document = ov.get(&file).filter(|document| document.is_dirty())?;
-        let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.resolved_reader_file_ids(&file).is_empty());
+        let is_indexed = mr.find_workspace_for_path(Path::new(&file)).is_some_and(|ws| !ws.resolved_reader_file_ids(&file).is_empty() && !ws.is_only_read(&file));
         let moved = if is_indexed {
             // The source of a dependency is indexed as it is on disk.
             let indexed = document.compiled_text.clone().or_else(|| document.disk_text.clone().filter(|_| document.unhashed_source))?;

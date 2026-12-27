@@ -17,15 +17,14 @@ use std::sync::Arc;
 use super::db::{FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, VisKind};
 use super::def_collect::CollectedCrate;
 use super::def_map::{finalize_module_trait_table, CrateDefMap, ModuleScope, UseDiag};
-use super::def_solver::{run_use_fixed_point, seed_index_fallback_defs_for_mod, ImportSolver, MAX_FIXED_POINT_ROUNDS};
+use super::def_solver::{seed_index_fallback_defs_for_mod, ImportSolver};
 use super::dirty_splice::SplicedCrate;
 use super::ext_scope::{indexed_use_to_per_ns, ExtScopeCache};
 use super::ident_key::IdentKey;
+use super::import_rounds::ImportRounds;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{compute_vis_mod, BindingOrigin, LocalItemId, PerNs, ResolvedBinding};
-use super::snapshot_seed::{
-    global_invariants_hold, run_use_fixed_point_with_clean_ext, run_use_range_fixed_point, seed_explicit_items, seed_extern_crates, seed_mod_children, seed_textual_macros,
-};
+use super::snapshot_seed::{global_invariants_hold, seed_explicit_items, seed_extern_crates, seed_mod_children, seed_textual_macros};
 use super::use_tree::FlatUseKind;
 use crate::sema_fn::norm_ident;
 
@@ -50,7 +49,7 @@ impl CleanSolverBase {
             .mod_index_defs
             .iter()
             .enumerate()
-            .map(|(m, &index_def)| ModuleScope { index_def, entries: HashMap::with_capacity(clean_map.scopes[m].entries.len().saturating_add(4)), ..ModuleScope::default() })
+            .map(|(m, &index_def)| ModuleScope { index_def, entries: HashMap::with_capacity(clean_map.scopes[m].entries.len().saturating_add(4)).into(), ..ModuleScope::default() })
             .collect();
 
         for idx in 0..mod_count {
@@ -141,11 +140,11 @@ impl CleanSolverBase {
     ) -> CrateDefMap {
         let mod_count = mod_tree.modules.len();
         if mod_count == 0 {
-            return ImportSolver::solve(db, mod_tree, spliced.collected, dirty_files, ext_cache);
+            return ImportSolver::solve(db, mod_tree, spliced.collected, dirty_files, ext_cache, None);
         }
         let dirty_mod_mask: Vec<bool> = (0..mod_count).map(|m| dirty_files.contains(&mod_tree.modules[m].file)).collect();
         if !global_invariants_hold(clean_collected, &spliced.collected, dirty_files, &dirty_mod_mask) {
-            return ImportSolver::solve(db, mod_tree, spliced.collected, dirty_files, ext_cache);
+            return ImportSolver::solve(db, mod_tree, spliced.collected, dirty_files, ext_cache, None);
         }
 
         if let Some(fast_map) = self.try_solve_local_delta(db, mod_tree, clean_map, &spliced, dirty_files, &dirty_mod_mask, ext_cache) {
@@ -178,7 +177,7 @@ impl CleanSolverBase {
             }
             scopes[midx] = ModuleScope {
                 index_def: spliced.collected.mod_index_defs[midx],
-                entries: HashMap::with_capacity(clean_map.scopes[midx].entries.len().saturating_add(8)),
+                entries: HashMap::with_capacity(clean_map.scopes[midx].entries.len().saturating_add(8)).into(),
                 ..ModuleScope::default()
             };
             seed_mod_children(mod_tree, midx, &mut scopes);
@@ -214,14 +213,14 @@ impl CleanSolverBase {
             resolved_uses,
             dirty_files: dirty_files.to_vec(),
             indexed_clean: false,
-            mod_tree: Arc::new(mod_tree.clone()),
+            mod_tree: Arc::clone(&clean_map.mod_tree),
             macro_bodies,
             local_impls: spliced.collected.local_impls.clone(),
             local_alias_targets: HashMap::new(),
             diagnostics: Vec::new(),
         };
 
-        run_use_range_fixed_point(&mut map, db, mod_tree, ext_cache, clean_use_count..total_uses, MAX_FIXED_POINT_ROUNDS);
+        ImportRounds::new(db, mod_tree, ext_cache).run(&mut map, clean_use_count..total_uses, None);
 
         for (midx, &is_dirty) in dirty_mod_mask.iter().enumerate() {
             if !is_dirty {
@@ -290,7 +289,7 @@ impl CleanSolverBase {
             }
             scopes[midx] = ModuleScope {
                 index_def: spliced.collected.mod_index_defs[midx],
-                entries: HashMap::with_capacity(clean_map.scopes[midx].entries.len().saturating_add(8)),
+                entries: HashMap::with_capacity(clean_map.scopes[midx].entries.len().saturating_add(8)).into(),
                 ..ModuleScope::default()
             };
             seed_mod_children(mod_tree, midx, &mut scopes);
@@ -322,16 +321,16 @@ impl CleanSolverBase {
             resolved_uses: vec![PerNs::EMPTY; use_count],
             dirty_files: dirty_files.to_vec(),
             indexed_clean: false,
-            mod_tree: Arc::new(mod_tree.clone()),
+            mod_tree: Arc::clone(&clean_map.mod_tree),
             macro_bodies,
             local_impls: spliced.collected.local_impls,
             local_alias_targets: HashMap::new(),
             diagnostics: Vec::new(),
         };
 
-        run_use_fixed_point_with_clean_ext(&mut map, db, mod_tree, ext_cache, clean_map, &spliced.clean_use_map, MAX_FIXED_POINT_ROUNDS);
+        ImportRounds::new(db, mod_tree, ext_cache).run(&mut map, 0..use_count, Some((clean_map, &spliced.clean_use_map)));
         if self.apply_cached_fallback_uses(&mut map, db, dirty_mod_mask, ext_cache) {
-            run_use_fixed_point(&mut map, db, mod_tree, ext_cache, 4);
+            ImportRounds::new(db, mod_tree, ext_cache).run(&mut map, 0..use_count, None);
         }
 
         for uidx in 0..use_count {
@@ -379,7 +378,7 @@ impl CleanSolverBase {
             for &(gdef, gvis, gvmod) in &fbu.globs {
                 let ext_s = ext_cache.glob_scope(db, gdef);
                 for (k, &v) in &ext_s.entries {
-                    any_changed |= map.scopes[midx].entries.entry(k.clone()).or_insert(PerNs::EMPTY).merge_glob(v.rebind(gvis, gvmod, BindingOrigin::Glob));
+                    any_changed |= map.scopes[midx].entries.entry(k.clone()).or_insert(PerNs::EMPTY).merge_glob(v.rebind(gvis, gvmod, BindingOrigin::IndexedGlob));
                 }
             }
         }

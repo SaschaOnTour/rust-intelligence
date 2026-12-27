@@ -21,15 +21,6 @@ use super::per_ns::{compute_vis_mod, is_binding_visible, BindingOrigin, LocalIte
 use crate::sema_fn::norm_ident;
 
 #[inline]
-pub(super) fn indexed_vis_mod(tree: &ModuleTree, mod_id: ModuleId, vis: VisKind) -> (VisKind, ModuleId) {
-    if vis == VisKind::Restricted {
-        (VisKind::Crate, ModuleId::ROOT)
-    } else {
-        compute_vis_mod(tree, mod_id, vis, None)
-    }
-}
-
-#[inline]
 fn idx_binding(def: GlobalDefId, vis_mod: ModuleId, kind: ItemKind, vis: VisKind) -> ResolvedBinding {
     ResolvedBinding { def, local: LocalItemId::NONE, local_mod: ModuleId::NONE, vis_mod, kind, vis, origin: BindingOrigin::Explicit, prim_ty: 0, ambiguous: false }
 }
@@ -66,7 +57,7 @@ pub(super) fn populate_mod_items<'a>(
         if d.name.is_empty() || matches!(d.kind, ItemKind::Mod | ItemKind::Use | ItemKind::Impl | ItemKind::Field) {
             continue;
         }
-        let (v, vmod) = indexed_vis_mod(mod_tree, mod_id, d.vis);
+        let (v, vmod) = compute_vis_mod(mod_tree, mod_id, d.vis, None);
         let rb = idx_binding(d.id, vmod, d.kind, v);
         let (scope, name) = (&mut b.scopes[midx], IdentKey::new(norm_ident(d.name)));
         if d.is_by_place {
@@ -81,7 +72,7 @@ pub(super) fn populate_mod_items<'a>(
         if u.is_prelude || (skip_private && u.vis == VisKind::Private) || (only_private && u.vis != VisKind::Private) {
             continue;
         }
-        let (uvis, vmod) = indexed_vis_mod(mod_tree, mod_id, u.vis);
+        let (uvis, vmod) = compute_vis_mod(mod_tree, mod_id, u.vis, None);
         if u.is_glob {
             if u.type_def.is_some() && u.type_def != mdef {
                 b.globs.push((midx, u.type_def, uvis, vmod));

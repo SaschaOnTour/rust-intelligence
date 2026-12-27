@@ -23,8 +23,8 @@ use super::ext_scope::ExtScopeCache;
 use super::ident_key::IdentKey;
 use super::impl_collect::LocalImplArena;
 use super::mod_tree::{ModChild, ModuleData, ModuleTree};
-use super::per_ns::{is_descendant_or_eq, BindingOrigin, PerNs};
-use super::snapshot_indexed_pop::{expand_indexed_globs, indexed_vis_mod, populate_mod_items, ModPopBufs};
+use super::per_ns::{compute_vis_mod, is_descendant_or_eq, BindingOrigin, PerNs};
+use super::snapshot_indexed_pop::{expand_indexed_globs, populate_mod_items, ModPopBufs};
 use super::snapshot_seed::add_macros_of_crates;
 use super::use_tree::UseArena;
 use crate::sema_fn::norm_ident;
@@ -127,7 +127,8 @@ impl CrateSnapshot {
             }
         }
 
-        let mod_tree = ModuleTree { krate, edition, no_std: false, no_core: false, modules, children, file_to_modules: Vec::new(), strings, diagnostics: Vec::new() };
+        let mod_tree =
+            ModuleTree { krate, edition, no_std: false, no_core: false, modules, children, file_to_modules: Vec::new(), strings, diagnostics: Vec::new(), strays: Vec::new() };
         let mut scopes: Vec<ModuleScope> = mod_index_defs.iter().map(|&index_def| ModuleScope { index_def, ..ModuleScope::default() }).collect();
 
         let mut extern_prelude: HashMap<IdentKey, (CrateId, GlobalDefId)> = HashMap::new();
@@ -158,7 +159,7 @@ impl CrateSnapshot {
             let mod_id = ModuleId(midx as u32);
             for edge in mod_tree.children(mod_id) {
                 let cname = IdentKey::new(mod_tree.child_name(edge));
-                let (v, vmod) = indexed_vis_mod(&mod_tree, mod_id, edge.vis);
+                let (v, vmod) = compute_vis_mod(&mod_tree, mod_id, edge.vis, None);
                 let cdef = scopes[edge.child.0 as usize].index_def;
                 scopes[midx].entries.entry(cname).or_insert(PerNs::EMPTY).merge_explicit(local_mod_binding(edge.child, cdef, v, vmod));
             }
@@ -173,12 +174,12 @@ impl CrateSnapshot {
             krate,
             edition,
             prelude_mod,
-            prelude,
+            prelude: prelude.into(),
             prelude_traits: Arc::clone(&empty_traits),
             prelude_traits_sorted: empty_traits,
             extern_prelude,
             items: Vec::new(),
-            item_strings: String::new(),
+            item_strings: Default::default(),
             uses: UseArena::default(),
             scopes,
             resolved_uses: Vec::new(),

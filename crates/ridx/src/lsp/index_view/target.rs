@@ -11,17 +11,22 @@
 //! What a question about a name is about: an item of the index, or what new text declares. Of that the text tells the kind, the struct that a
 //! field is in, and the trait that an `impl` has an item of.
 
-use super::places::Place;
+use super::in_calls::code_around;
+use super::places::{byte_of, Place};
 use super::typed::{file_of, name_of, Texts};
 use super::{byte_at, byte_of_place};
 use crate::live::LiveLocation;
 use crate::lsp::editing::shorthand::Shorthands;
 use crate::lsp::navigation::declared::{field_of, is_module_of_file, item_of_trait, kind_at, part_at, trait_of, OfTrait};
 use crate::lsp::navigation::live_db_for;
+use crate::lsp::position_converter::Moved;
 use ridx_format::workspace::navigation::Items;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition};
 use std::borrow::Cow;
 use std::collections::HashSet;
+
+/// Why a module is not renamed that new text declares.
+pub(super) const NO_FILE: &str = "the file of the module is not indexed yet";
 
 /// What a name stands for: a definition of the index, or the place where new text declares it.
 pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
@@ -37,6 +42,8 @@ pub(super) enum Target<'a> {
 /// Something that new text declares.
 pub(super) struct New<'a> {
     pub place: LiveLocation,
+    /// Of a module with a file of its own the other places: the line that leads to the file, or the files that the line leads to.
+    pub also: Vec<LiveLocation>,
     /// `Local` for a variable, also where it is not known.
     pub kind: DefKind,
     /// The struct or the variant that a field is in.
@@ -47,11 +54,20 @@ pub(super) struct New<'a> {
     pub refusal: Option<&'static str>,
 }
 
+impl New<'_> {
+    /// Whether it is declared at `start` of `moved`, the file `file`.
+    pub fn is_at(&self, file: &str, moved: &Moved, start: Place) -> bool {
+        let col = |line: &str| line[..byte_of(line, start.1)].chars().count() as u32 + 1;
+        let is_at = |place: &LiveLocation| place.line == start.0 + 1 && moved.now.lines().nth(start.0 as usize).is_some_and(|line| col(line) == place.col);
+        std::iter::once(&self.place).chain(&self.also).any(|place| place.file.to_str() == Some(file) && is_at(place))
+    }
+}
+
 impl<'a> Texts<'a> {
     /// What the name at byte `at` of `text`, the file `file`, declares, or stands for. Where it declares something it stands for that, whatever
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
-        let named = || self.declaration(file, at).or_else(|| self.target_at(file, text, at));
+        let named = || self.item_there((file, text, at), false);
         let by_text = || named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at));
         self.declared_in_library(file, text, at).map(Ok).or_else(by_text)
     }
@@ -87,8 +103,14 @@ impl<'a> Texts<'a> {
 
     /// The same for a rename: of an implementation it is about the item of the trait.
     pub fn renamed_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
-        let renamed = || Some(self.or_of_trait(self.declaration(file, at).or_else(|| self.target_at(file, text, at))?));
+        let renamed = || self.item_there((file, text, at), true);
         renamed().or_else(|| self.if_compiled((file, text, at), renamed)).or_else(|| Some(self.or_of_trait(self.named_through(file, text, at)?)))
+    }
+
+    /// What the name is by the texts as they are, in a [configuration](super::left_out::Configuration) too.
+    pub fn item_there(&self, (file, text, at): (&str, &str, usize), is_rename: bool) -> Option<Item<'a>> {
+        let item = self.declaration(file, at).or_else(|| self.target_at(file, text, at))?;
+        Some(if is_rename { self.or_of_trait(item) } else { item })
     }
 
     /// The item of the trait that `item` is the implementation of, or `item`.
@@ -129,18 +151,22 @@ impl<'a> Texts<'a> {
     pub fn new_at(&self, place: LiveLocation) -> New<'a> {
         let file = name_of(&place.file);
         let text = self.text_now(&file).unwrap_or_default();
-        let (tree, at) = (ridx_syntax::parse(&text), byte_of_place(&text, &place));
+        let at = byte_of_place(&text, &place);
+        let (start, code) = code_around(&text, at);
+        let (tree, at) = (ridx_syntax::parse(code), at - start);
         if let Some((kind, of)) = part_at(&tree, at) {
-            let of = if kind == DefKind::Field { self.declaration(&file, of) } else { None };
-            return New { place, kind, of, is_of_trait: false, refusal: None };
+            let of = if kind == DefKind::Field { self.declaration(&file, start + of) } else { None };
+            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None };
         }
-        let (kind, of_trait) = (kind_at(&tree, at).unwrap_or(DefKind::Local), trait_of(&tree, at));
+        // No name is at the start of a file: that is the module.
+        let is_file = (place.line, place.col) == (1, 1);
+        let (kind, of_trait) = (kind_at(&tree, at).unwrap_or(if is_file { DefKind::Mod } else { DefKind::Local }), trait_of(&tree, at));
         let refusal = match of_trait {
             Some(OfTrait::Implements(_)) => Some("the trait that it implements an item of is not known"),
-            _ if is_module_of_file(&tree, at) => Some("the file of the module is not indexed yet"),
+            _ if is_file || is_module_of_file(&tree, at) => Some(NO_FILE),
             _ => None,
         };
-        New { place, kind, of: None, is_of_trait: of_trait.is_some(), refusal }
+        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal }
     }
 
     /// The text that `file` has now.

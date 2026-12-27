@@ -49,7 +49,11 @@ impl LiveEngine {
     /// was not read yet without names.
     pub(super) fn renew_snapshot(&mut self, ws: &WorkspaceIndex, r_idx: usize, fallback_fid: FileId) {
         self.snapshots.remove(&r_idx);
+        // The maps that rest on it.
+        drop(self.lift_map(r_idx));
         self.aside.remove(&r_idx);
+        self.settings.forget_unit(r_idx);
+        self.together.maps.remove(&r_idx);
         self.ensure_snapshot(ws, r_idx, fallback_fid);
     }
 
@@ -57,6 +61,10 @@ impl LiveEngine {
         if self.snapshots.contains_key(&r_idx) {
             return;
         }
+        self.as_compiled(|engine| engine.make_snapshot(ws, r_idx, fallback_fid));
+    }
+
+    fn make_snapshot(&mut self, ws: &WorkspaceIndex, r_idx: usize, fallback_fid: FileId) {
         let krate = CrateId(r_idx as u32);
         let has_v5 = !ws.readers()[r_idx].fn_sigs().is_empty();
         if !has_v5 {
@@ -111,7 +119,7 @@ impl LiveEngine {
         ws: &WorkspaceIndex,
         abs: &Path,
         canon: &Path,
-        manual: &HashMap<PathBuf, String>,
+        manual: &HashMap<PathBuf, Arc<String>>,
         overlays: Option<&OverlayManager>,
         clean_hint: Option<&str>,
     ) -> Option<FileId> {
@@ -158,13 +166,25 @@ impl LiveEngine {
         if let Some(known) = self.changed.get(&fid).filter(|known| *known.src == text) {
             return Arc::clone(known);
         }
-        let indexed = self.indexed(fid, None);
-        let mut parsed = CachedParsed::edited(text.to_string(), &indexed).beside(&indexed);
-        if !parsed.has_indexed_items {
-            // The map of the unit has the items of this text.
-            parsed.places = Places::same(text.len());
+        let text = self.settings.shared.text(text);
+        self.changed_text(fid, &text)
+    }
+
+    /// The same of a text that others have too.
+    pub(super) fn changed_text(&mut self, fid: FileId, text: &Arc<String>) -> Arc<CachedParsed> {
+        if let Some(known) = self.changed.get(&fid).filter(|known| known.src == *text) {
+            return Arc::clone(known);
         }
-        let parsed = Arc::new(parsed);
+        let known = if self.together.is_setting { self.settings.shared.parsed(fid, text) } else { None };
+        let parsed = Arc::new(known.unwrap_or_else(|| {
+            let indexed = self.indexed(fid, None);
+            let mut parsed = CachedParsed::edited(Arc::clone(text), &indexed).beside(&indexed);
+            if !parsed.has_indexed_items {
+                // The map of the unit has the items of this text.
+                parsed.places = Arc::new(Places::same(text.len()));
+            }
+            parsed
+        }));
         self.forget_fns(|key| key.file == fid && key.text != AS_INDEXED);
         self.changed.insert(fid, Arc::clone(&parsed));
         self.keep_few_files(fid);
@@ -174,7 +194,7 @@ impl LiveEngine {
     /// `current` with another text, for a question about what is not written yet.
     pub(super) fn another_text(&mut self, current: &CachedParsed, text: String) -> Arc<CachedParsed> {
         let indexed = self.indexed(current.file, None);
-        Arc::new(CachedParsed::edited(text, if current.has_indexed_items { &indexed } else { current }).beside(&indexed))
+        Arc::new(CachedParsed::edited(Arc::new(text), if current.has_indexed_items { &indexed } else { current }).beside(&indexed))
     }
 
     /// The trees of all files that were ever asked about would stay for the whole session: past the bound that of `fid` does,
@@ -184,7 +204,7 @@ impl LiveEngine {
             self.indexed.retain(|&file, _| file == fid);
             self.forget_fns(|key| key.file != fid && key.text == AS_INDEXED);
         }
-        if self.changed.len() > MAX_PARSED_FILES {
+        if self.changed.len() > MAX_PARSED_FILES && !self.together.is_setting {
             self.changed.retain(|&file, text| file == fid || !text.has_indexed_items);
         }
     }
@@ -194,7 +214,7 @@ impl LiveEngine {
         &mut self,
         ws: &WorkspaceIndex,
         r_idx: usize,
-        manual: &HashMap<PathBuf, String>,
+        manual: &HashMap<PathBuf, Arc<String>>,
         overlays: Option<&OverlayManager>,
     ) -> Vec<Arc<CachedParsed>> {
         self.find_changed_files(ws, r_idx);

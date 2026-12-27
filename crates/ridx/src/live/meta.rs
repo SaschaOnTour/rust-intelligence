@@ -104,6 +104,8 @@ pub struct CorpusSourceDb {
     pub ws_root: PathBuf,
     pub canon_root: PathBuf,
     pub files: Vec<CorpusFile>,
+    /// Goes up when a file has another text on disk than before.
+    pub(super) changes: u64,
     pub(crate) by_rel: HashMap<String, FileId>,
     pub(crate) by_abs: HashMap<PathBuf, FileId>,
 }

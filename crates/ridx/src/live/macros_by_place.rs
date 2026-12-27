@@ -21,8 +21,9 @@ use ridx_syntax::name_res::{eval_inner_attrs, eval_outer_attrs, CrateId, Effecti
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 
+use super::item_places::place;
 use super::parsed::CachedParsed;
-use super::query_name::{place, NameTarget};
+use super::query_name::NameTarget;
 use super::query_scope::ScopeName;
 use super::query_state::LiveEngine;
 use super::v5_db::RidxV5ItemDb;

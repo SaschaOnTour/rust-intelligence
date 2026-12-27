@@ -69,7 +69,7 @@ fn with_texts(sample: &Sample, snapshot: &CrateSnapshot, texts: &[(FileId, &str)
     }
     let trees: Vec<_> = texts.iter().map(|&(file, text)| (file, parse(text))).collect();
     let (new_tree, map) = snapshot.with_dirty_files(&sample.db, &overlay, overlay.dirty_files(), |asked| trees.iter().find(|(file, _)| *file == asked).map(|(_, tree)| tree));
-    let tree = new_tree.unwrap_or_else(|| snapshot.mod_tree.clone());
+    let tree = new_tree.map_or_else(|| snapshot.mod_tree.clone(), |tree| ModuleTree::clone(&tree));
     // The same as when all is read anew.
     let full_tree = ModuleTree::build(&sample.db, &overlay, sample.krate, sample.lib);
     let full = CrateDefMap::build_cached(&sample.db, &overlay, &full_tree, overlay.dirty_files(), |_| None);
@@ -227,4 +227,31 @@ fn macros_of_a_crate_are_seen_everywhere_by_its_macro_use() {
         let (_, map) = snapshot.with_dirty_files(&db, &overlay, overlay.dirty_files(), |_| Some(&parsed));
         assert_eq!(map.prelude.contains_key("first"), is_seen, "{old} to {new}");
     }
+}
+
+#[test]
+fn a_macro_puts_a_path_in_front_of_a_name() {
+    let text = "mod raw { pub fn bind(port: u16) {} }
+fn bind(port: u16) {}
+macro_rules! call { ($name:ident ($($arg:expr),*)) => { crate::raw::$name($($arg),*) }; }
+macro_rules! plain { ($name:ident ($($arg:expr),*)) => { $name($($arg),*) }; }
+macro_rules! both { ($name:ident) => { raw::$name(1); $name(2) }; }
+macro_rules! field { ($of:expr, $name:ident) => { $of.$name }; }
+macro_rules! outer { ($made:expr) => { $made }; }
+fn known() { raw::bind(1); bind(2); }
+fn calls(of: Of) { call!(bind(3)); plain!(bind(4)); both!(bind); field!(of, bind); outer!(call!(bind(5))); call!(gone(6)); }
+";
+    let mut sources = MemSourceDb::new();
+    let lib = sources.add_file("src/lib.rs", text);
+    let mut db = MemItemDb::new();
+    let krate = db.add_crate("app", Edition::Edition2021);
+    let tree = ModuleTree::build(&db, &sources, krate, lib);
+    let found = CrateDefMap::build(&db, &sources, &tree).resolve_file_paths(&db, &sources, &tree, lib);
+    let target = |mark: &str| found.ref_at_offset((text.find(mark).unwrap_or_else(|| panic!("no {mark}")) + mark.len()) as u32).map(|found| found.target);
+    let (in_raw, own) = (target("known() { raw::"), target("raw::bind(1); "));
+    assert!(in_raw.is_some() && own.is_some() && in_raw != own);
+    assert_eq!(["{ call!(", "outer!(call!("].map(target), [in_raw; 2]);
+    // With the name alone in one place of the body it is the one around the call.
+    assert_eq!(["; plain!(", "; both!("].map(target), [own; 2]);
+    assert_eq!(["field!(of, ", "; call!("].map(target), [None; 2]);
 }

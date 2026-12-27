@@ -113,7 +113,7 @@ pub(super) fn query_use_start(ws: &WorkspaceIndex, engine: &LiveEngine, r_idx: u
     let found = dm.scope(mod_tree.unwrap_or(&snap.mod_tree).compiled_module_around(&db, st, fid, at)?).get(name).types?;
     let wins = match found.origin {
         BindingOrigin::Explicit => true,
-        BindingOrigin::Glob => !dm.extern_prelude.contains_key(name),
+        BindingOrigin::Glob | BindingOrigin::IndexedGlob => !dm.extern_prelude.contains_key(name),
         _ => false,
     };
     wins.then(|| declared(&db, dm, canon, parsed, st, found.def, found.local)).flatten()

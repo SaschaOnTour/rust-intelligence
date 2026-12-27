@@ -9,7 +9,8 @@
  */
 
 //! What the types of the live engine are made of. An item that a text of the crate has in another form than the index is asked for
-//! there (see [`super::changed_texts`]), all others in the index.
+//! there (see [`super::changed_texts`]), all others in the index. Where that leads to what the crate does not have, the declaration is
+//! [read again](super::read_anew).
 
 use ridx_syntax::name_res::{GlobalDefId, ImplTargetKey};
 use ridx_syntax::ty_infer::{CtorShapeKind, InferTyArena, InferTyId, MethodCand, StdMacroTy, TraitAssocFnMeta, TyDefDb, TyLangItem, UnionFindTable, WhereObligation};
@@ -18,15 +19,34 @@ use super::v5_db::RidxV5ItemDb;
 
 impl TyDefDb for RidxV5ItemDb<'_> {
     fn fn_sig(&self, def: GlobalDefId, arena: &mut InferTyArena, inputs: &mut Vec<InferTyId>) -> Option<(u16, InferTyId)> {
-        self.in_text_of(def, |text| text.fn_sig(def, arena, inputs)).or_else(|| self.v5_fn_sig(def, arena, inputs))
+        if let Some(known) = self.in_text_of(def, |text| text.fn_sig(def, arena, inputs)) {
+            return Some(known);
+        }
+        let known = self.v5_fn_sig(def, arena, inputs)?;
+        if !self.leads_away(inputs, arena) && !self.leads_away(&[known.1], arena) {
+            return Some(known);
+        }
+        self.read_anew(def, |text| text.fn_sig(def, arena, inputs)).or_else(|| self.v5_fn_sig(def, arena, inputs))
     }
 
     fn def_ty(&self, def: GlobalDefId, arena: &mut InferTyArena) -> Option<(u16, CtorShapeKind, InferTyId)> {
-        self.in_text_of(def, |text| text.def_ty(def, arena)).or_else(|| self.v5_def_ty(def, arena))
+        if let Some(known) = self.in_text_of(def, |text| text.def_ty(def, arena)) {
+            return Some(known);
+        }
+        let known = self.v5_def_ty(def, arena)?;
+        let anew = if self.leads_away(&[known.2], arena) { self.read_anew(def, |text| text.def_ty(def, arena)) } else { None };
+        anew.or(Some(known))
     }
 
     fn ctor_tuple_fields(&self, def: GlobalDefId, arena: &mut InferTyArena, fields: &mut Vec<InferTyId>) -> Option<u16> {
-        self.in_text_of(def, |text| text.ctor_tuple_fields(def, arena, fields)).or_else(|| self.v5_ctor_tuple_fields(def, arena, fields))
+        if let Some(known) = self.in_text_of(def, |text| text.ctor_tuple_fields(def, arena, fields)) {
+            return Some(known);
+        }
+        let known = self.v5_ctor_tuple_fields(def, arena, fields)?;
+        if !self.leads_away(fields, arena) {
+            return Some(known);
+        }
+        self.read_anew(def, |text| text.ctor_tuple_fields(def, arena, fields)).or_else(|| self.v5_ctor_tuple_fields(def, arena, fields))
     }
 
     fn field_ty(&self, owner: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(u16, InferTyId)> {
@@ -34,7 +54,13 @@ impl TyDefDb for RidxV5ItemDb<'_> {
     }
 
     fn field_ty_and_def(&self, owner: GlobalDefId, name: &str, arena: &mut InferTyArena) -> Option<(u16, InferTyId, GlobalDefId)> {
-        self.in_text_of(owner, |text| text.field_ty_and_def(owner, name, arena)).or_else(|| self.v5_field_ty_and_def(owner, name, arena))
+        if let Some(known) = self.in_text_of(owner, |text| text.field_ty_and_def(owner, name, arena)) {
+            return Some(known);
+        }
+        let (generics, ty, field) = self.v5_field_ty_and_def(owner, name, arena)?;
+        let anew = if self.leads_away(&[ty], arena) { self.read_anew(owner, |text| text.field_ty_and_def(owner, name, arena)) } else { None };
+        // It is the same field.
+        Some((generics, anew.map_or(ty, |(_, ty, _)| ty), field))
     }
 
     fn lang_item(&self, item: TyLangItem) -> Option<GlobalDefId> {

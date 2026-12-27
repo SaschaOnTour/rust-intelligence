@@ -13,7 +13,7 @@
 use super::givers::{place_in, text_of};
 use super::look::Look;
 use super::places::{byte_of, byte_of_col, character_of, Place};
-use super::target::{New, Target};
+use super::target::{Item, Target};
 use super::through_crates::Through;
 use super::Files;
 use crate::live::{LiveLocation, NameTarget};
@@ -37,6 +37,8 @@ pub(super) enum Same {
     /// Where it is declared.
     Declared,
     No,
+    /// An item that no configuration can have in place of the target.
+    Never,
     Unknown,
 }
 
@@ -128,7 +130,7 @@ impl<'a> Texts<'a> {
     }
 
     /// What the index has where the name at `start` of the text of now was, and the line and column of that, from 1.
-    fn before(&self, file: &str, moved: &Moved, start: Place) -> Option<(ResolvedDefinition<'a>, (u32, u32))> {
+    pub fn before(&self, file: &str, moved: &Moved, start: Place) -> Option<(ResolvedDefinition<'a>, (u32, u32))> {
         // Of a file that it does not have the index would tell another item of the name.
         let (start, _) = if moved.is_unindexed { None } else { moved.name_before(start) }?;
         let line = moved.indexed.lines().nth(start.0 as usize)?;
@@ -199,6 +201,11 @@ pub(super) struct Uses<'a> {
 impl Uses<'_> {
     /// Whether the code of `file` can name the target: it is in the crate of that, or in one that uses the crate.
     pub fn can_be_in(&self, file: &str) -> bool {
+        self.can_be_in_one(file, &self.texts.ws.reader_indices_for_file(file))
+    }
+
+    /// The same of a file that `here` are the units of.
+    pub fn can_be_in_one(&self, file: &str, here: &[usize]) -> bool {
         let ws = self.texts.ws;
         let (of, crates) = match self.target {
             Target::Indexed(def, ..) => (file_of(def), is_item(def.kind).then(|| def.reader_idx.into_iter().collect())),
@@ -209,11 +216,18 @@ impl Uses<'_> {
             }
         };
         let (Some(crates), false) = (crates, of == file) else { return of == file };
-        let here: Vec<usize> = ws.reader_indices_for_file(file);
         let name = |reader: &usize| ws.readers()[*reader].crate_name();
         let is_seen =
-            |of: &usize| matches!(name(of), "core" | "alloc" | "std" | "proc_macro") || here.iter().any(|reader| name(reader) == name(of)) || ws.is_reader_in_dep_graph(&here, *of);
+            |of: &usize| matches!(name(of), "core" | "alloc" | "std" | "proc_macro") || here.iter().any(|reader| name(reader) == name(of)) || ws.is_reader_in_dep_graph(here, *of);
         here.is_empty() || crates.is_empty() || crates.iter().any(is_seen)
+    }
+
+    /// Whether code of the units `here` can name the target by another unit of its crate: the library that they use is not the one with its tests.
+    pub fn is_in_library_of(&self, here: &[usize]) -> bool {
+        let (ws, Target::Indexed(def, ..)) = (self.texts.ws, self.target) else { return false };
+        let Some(own) = def.reader_idx.filter(|_| is_item(def.kind)) else { return false };
+        let of = |unit: usize| (ws.readers()[unit].crate_name(), ws.source_root_at(unit));
+        (0..ws.readers().len()).filter(|&unit| of(unit) == of(own)).any(|unit| ws.is_reader_in_dep_graph(here, unit))
     }
 
     /// The places of `moved`, the file `file`, on lines that are new or changed and have the name: with what it is there. Of a file that the index
@@ -232,6 +246,20 @@ impl Uses<'_> {
     /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
     /// characters from 1: with what the name is there.
     pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
+        let mut told = self.told_or_never(file, moved, is_asked, conv, &mut |_, _| {});
+        told.iter_mut().filter(|(_, same)| *same == Same::Never).for_each(|(_, same)| *same = Same::No);
+        told
+    }
+
+    /// The same, with those apart that are [never](Same::Never) the target. `seen`: gets the items that the names were found to stand for.
+    pub fn told_or_never(
+        &self,
+        file: &str,
+        moved: &Moved,
+        is_asked: impl Fn(u32, u32) -> bool,
+        conv: &mut PositionConverter,
+        seen: &mut dyn FnMut((Place, Place), &Item<'_>),
+    ) -> Told {
         let Some((found, tree, macros)) = self.names(moved, is_asked) else { return Vec::new() };
         let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
         let field_of = |at: usize| moved.shorthands().struct_in_macro(at).filter(|_| self.is_kind(&[DefKind::Field]));
@@ -265,119 +293,41 @@ impl Uses<'_> {
             Some(through.get_or_init(|| Through::new(self.texts, file, Parsed::new(text), beside)))
         };
         let mut told = |span: (Place, Place), look: Look| {
+            // A macro can be called with the whole item.
+            let is_own = matches!(self.target, Target::New(new) if new.is_at(file, moved, span.0));
             let target = match look {
                 Look::Captured(_) => in_strings.next().flatten(),
                 Look::PartOf(at) => at.and_then(|_| owners.next()?),
                 _ => name(&look).and_then(|_| targets.next()?),
             };
+            let mut is_it = |target: Item<'_>, conv: &mut PositionConverter| {
+                seen(span, &target);
+                self.is_target_or_never(target, conv)
+            };
             match look {
+                _ if is_own => Same::Declared,
                 Look::Known(same) => same,
                 Look::Name(at) => match target {
-                    Some(target) => self.is_target(target, conv),
+                    Some(target) => is_it(target, conv),
                     None => match through().and_then(|through| through.item(at)) {
-                        Some(target) => self.is_target(target, conv),
+                        Some(target) => is_it(target, conv),
                         None => self.unknown(file, &moved.now, at, in_macro(at).is_some()),
                     },
                 },
-                Look::Captured(_) => target.map_or(Same::Unknown, |target| self.is_target(target, conv)),
-                Look::IfKnown(_) => target.map_or(Same::No, |target| self.is_target(target, conv)),
+                Look::Captured(_) => target.map_or(Same::Unknown, |target| is_it(target, conv)),
+                Look::IfKnown(_) => target.map_or(Same::No, |target| is_it(target, conv)),
                 Look::Pattern(at) => match target {
-                    Some(target) => self.is_target(target, conv),
+                    Some(target) => is_it(target, conv),
                     None => self.declares(file, moved, (span, at), conv),
                 },
                 Look::Member(at) => {
                     let member = self.texts.member(file, at).or_else(|| through()?.member(at));
-                    member.map_or(Same::Unknown, |target| self.is_target(target, conv))
+                    member.map_or(Same::Unknown, |target| is_it(target, conv))
                 }
                 Look::PartOf(_) => target.map_or(Same::Unknown, |owner| self.is_part_of(owner)),
                 Look::Declared(at) => self.declares(file, moved, (span, at), conv),
             }
         };
         looks.into_iter().map(|(span, look)| (span, told(span, look))).collect()
-    }
-
-    pub fn is_target(&self, found: Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> Same {
-        // What implements an item of a trait is found with that.
-        let is_member = self.is_kind(&[DefKind::AssocFn, DefKind::AssocConst, DefKind::AssocTy]);
-        let is_new = matches!(self.target, Target::New(new) if new.is_of_trait);
-        let of_trait = || match &found {
-            Err(place) => self.texts.of_trait(place),
-            // The index has the implementation, and does not know the item of the trait.
-            Ok(def) if is_new => self.texts.of_trait(&self.texts.place_now(def)?),
-            Ok(_) => None,
-        };
-        Same::from(self.is_itself(&found, conv) || is_member && self.is_of_trait() && of_trait().is_some_and(|item| self.is_itself(&item, conv)))
-    }
-
-    fn is_itself(&self, found: &Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> bool {
-        match (found, self.target) {
-            (Ok(def), Target::Indexed(target, places, items)) => {
-                self.is_item(def, target) || places.contains(&place_of(def, conv)) || items.as_ref().is_some_and(|items| items.has_definition(self.texts.ws, def))
-            }
-            (Err(place), Target::New(new)) => *place == new.place,
-            _ => false,
-        }
-    }
-
-    fn is_item(&self, def: &ResolvedDefinition<'_>, target: &ResolvedDefinition<'_>) -> bool {
-        // `Point(1, 2)` names the struct too.
-        let kind = |def: &ResolvedDefinition<'_>| match def.kind {
-            DefKind::StructCtor => DefKind::Struct,
-            DefKind::VariantCtor => DefKind::Variant,
-            kind => kind,
-        };
-        kind(def) == kind(target) && self.texts.ws.full_path(def) == self.texts.ws.full_path(target)
-    }
-
-    pub fn is_kind(&self, kinds: &[DefKind]) -> bool {
-        match self.target {
-            Target::Indexed(target, ..) => kinds.contains(&target.kind),
-            Target::New(new) => kinds.contains(&new.kind),
-        }
-    }
-
-    /// Whether the name declared at `span` of `file`, at the byte `at`, is the one of the target: there, or on the line that its line became.
-    fn declares(&self, file: &str, moved: &Moved, (span, at): ((Place, Place), usize), conv: &mut PositionConverter) -> Same {
-        let is_there = match self.target {
-            Target::New(New { place: new, .. }) => {
-                let col = |line: &str| line[..byte_of(line, span.0 .1)].chars().count() as u32 + 1;
-                let is_there = new.line == span.0 .0 + 1 && moved.now.lines().nth(span.0 .0 as usize).is_some_and(|line| col(line) == new.col);
-                new.file.to_str() == Some(file) && is_there
-            }
-            Target::Indexed(_, places, _) => places.iter().any(|(of, start)| of == file && moved.line_now(start.0).is_none() && moved.name_now(*start) == Some(span)),
-        };
-        let declared = || self.texts.declared(file, &moved.now, at).or_else(|| self.texts.declaration(file, at));
-        let declared = declared();
-        // What an `impl` has for an item of a trait is a use of that.
-        let of_trait = declared.as_ref().filter(|_| self.is_of_trait()).and_then(|item| self.texts.ws.find_trait_item_declaration(item.as_ref().ok()?));
-        match declared {
-            _ if of_trait.is_some_and(|of| self.is_itself(&Ok(of), conv)) => Same::Yes,
-            _ if is_there => Same::Declared,
-            Some(item) if self.is_itself(&item, conv) => Same::Declared,
-            item => item.map_or(Same::No, |item| self.is_target(item, conv)),
-        }
-    }
-
-    /// Whether the target is a part of `owner`: a field of a struct, a type of a trait.
-    fn is_part_of(&self, owner: Result<ResolvedDefinition<'_>, LiveLocation>) -> Same {
-        let (target, owner) = match (self.target, owner) {
-            (Target::Indexed(target, ..), Ok(owner)) => (target, owner),
-            (Target::New(New { of: Some(Ok(of)), .. }), Ok(owner)) => return Same::from(self.is_item(&owner, of)),
-            (Target::New(New { of: Some(Err(of)), .. }), Err(owner)) => return Same::from(owner == *of),
-            _ => return Same::No,
-        };
-        // In a function of `List<T>` a struct has the path `List<T>::made::Of`, and its field `List::<T>::made::Of::size`.
-        let path = |def: &ResolvedDefinition<'_>| self.texts.ws.full_path(def).replace("::<", "<");
-        Same::from(path(target).rsplit_once("::").is_some_and(|(of, _)| of == path(&owner)))
-    }
-}
-
-impl From<bool> for Same {
-    fn from(is_same: bool) -> Self {
-        if is_same {
-            Same::Yes
-        } else {
-            Same::No
-        }
     }
 }

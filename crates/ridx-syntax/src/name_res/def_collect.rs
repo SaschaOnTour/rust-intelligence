@@ -14,11 +14,12 @@
 use super::attr::eval_outer_attrs;
 use super::db::{CrateId, FileId, GlobalDefId, IndexedDef, ItemDb, ItemKind, ModuleId, SourceDb, VisKind};
 use super::impl_collect::LocalImplArena;
-use super::macros_in_order::Declared;
+use super::macros_in_order::{Declared, Seen};
 use super::mbe_expand::MAX_MBE_DEPTH;
 use super::mbe_parse::MacroRulesDef;
 use super::mod_tree::{ModuleTree, MOD_FLAG_MACRO_USE};
 use super::per_ns::LocalItemId;
+use super::shared::Strings;
 use super::use_tree::UseArena;
 use crate::parser::parse;
 use crate::sema_fn::norm_ident;
@@ -49,16 +50,24 @@ pub struct LocalItemData {
     pub span_end: u32,
 }
 
+impl LocalItemData {
+    /// Leaves the number of an item that is not there any more.
+    pub(super) fn leave(&mut self) {
+        (self.file, self.module, self.index_def, self.parent_enum) = (FileId::NONE, ModuleId::NONE, GlobalDefId::NONE, LocalItemId::NONE);
+        (self.var_len, self.macro_export) = (0, false);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct CollectedCrate {
     pub mod_index_defs: Vec<GlobalDefId>,
     pub items: Vec<LocalItemData>,
-    pub strings: String,
+    pub strings: Strings,
     pub uses: UseArena,
     /// The macros and the modules that the modules declare.
     pub declared: Vec<(ModuleId, Declared)>,
-    /// The macros that each module sees by their place, those of the modules around it among them.
-    pub textual_macros: Vec<Vec<(LocalItemId, GlobalDefId)>>,
+    /// The macros that each module sees by their place.
+    pub textual_macros: Vec<Seen>,
     pub macro_bodies: Vec<(LocalItemId, u32, u32)>,
     pub local_impls: LocalImplArena,
     pub scan_all_impls: bool,
@@ -84,47 +93,36 @@ pub(super) fn collect_crate_items<'t>(
         ci.is_empty()
     };
 
-    let mut coll = Collector {
-        db,
-        sources,
-        krate: mod_tree.krate,
-        mod_tree,
-        dirty_files,
+    let out = CollectedCrate {
+        mod_index_defs,
+        items: Vec::with_capacity(mod_count * 8),
+        strings: Strings::default(),
+        uses: UseArena::with_capacity(mod_count * 4),
+        declared: Vec::new(),
+        textual_macros: Vec::new(),
+        macro_bodies: Vec::new(),
+        local_impls: LocalImplArena::default(),
         scan_all_impls,
-        call: None,
-        out: CollectedCrate {
-            mod_index_defs,
-            items: Vec::with_capacity(mod_count * 8),
-            strings: String::with_capacity(mod_count * 64),
-            uses: UseArena::with_capacity(mod_count * 4),
-            declared: Vec::new(),
-            textual_macros: Vec::new(),
-            macro_bodies: Vec::new(),
-            local_impls: LocalImplArena::default(),
-            scan_all_impls,
-            next_overlay_seq: 0,
-        },
-        macro_defs: Vec::new(),
-        in_flight_includes: Vec::new(),
-        scratch_idx_defs: Vec::new(),
-        scratch_var_defs: Vec::new(),
-        scratch_toks: Vec::with_capacity(64),
-        scratch_prefix: Vec::with_capacity(16),
+        next_overlay_seq: 0,
     };
+    let mut coll = Collector::new(db, sources, mod_tree, dirty_files, out);
 
     let mut macro_env = MacroScopeVec::new();
     coll.walk_module(ModuleId::ROOT, &mut get_tree, None, &mut macro_env);
     assign_overlay_item_ids(&mut coll.out);
     coll.out.find_macros_in_order(mod_tree);
+    coll.out.strings.share();
     coll.out
 }
 
 impl CollectedCrate {
-    /// Takes the places from the items of `file` from the number `items` on, and from its members from `members` on: a macro
-    /// made them, they are nowhere in its text.
-    pub(super) fn forget_places(&mut self, file: FileId, items: usize, members: usize) {
-        self.items[items..].iter_mut().filter(|it| it.file == file).for_each(|it| (it.span_start, it.span_end) = (0, 0));
-        self.local_impls.forget_places(file, members);
+    /// Gives the items of `file` from the number `items` on, and its members from `members` on, their places in its text. A macro made them, and `place_of`
+    /// tells where the call has the bytes of a name. One that it does not have is nowhere in the text.
+    pub(super) fn take_to_places(&mut self, file: FileId, (items, members): (usize, usize), place_of: &dyn Fn(u32, u32) -> Option<(u32, u32)>) {
+        for it in self.items[items..].iter_mut().filter(|it| it.file == file) {
+            (it.span_start, it.span_end) = place_of(it.span_start, it.span_end).filter(|_| it.span_start < it.span_end).unwrap_or_default();
+        }
+        self.local_impls.take_to_places(file, members, place_of);
     }
 }
 
@@ -139,7 +137,7 @@ pub(super) fn assign_overlay_item_ids(out: &mut CollectedCrate) {
     out.next_overlay_seq = seq;
 }
 
-fn match_module_index_defs(db: &dyn ItemDb, tree: &ModuleTree) -> Vec<GlobalDefId> {
+pub(super) fn match_module_index_defs(db: &dyn ItemDb, tree: &ModuleTree) -> Vec<GlobalDefId> {
     let n = tree.modules.len();
     let mut out = vec![GlobalDefId::NONE; n];
     if n == 0 {
@@ -187,11 +185,29 @@ pub(super) struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
+    /// One that adds what it collects to `out`.
+    pub(super) fn new(db: &'a dyn ItemDb, sources: &'a dyn SourceDb, mod_tree: &'a ModuleTree, dirty_files: &'a [FileId], out: CollectedCrate) -> Self {
+        Self {
+            db,
+            sources,
+            krate: mod_tree.krate,
+            mod_tree,
+            dirty_files,
+            scan_all_impls: out.scan_all_impls,
+            call: None,
+            out,
+            macro_defs: Vec::new(),
+            in_flight_includes: Vec::new(),
+            scratch_idx_defs: Vec::new(),
+            scratch_var_defs: Vec::new(),
+            scratch_toks: Vec::with_capacity(64),
+            scratch_prefix: Vec::with_capacity(16),
+        }
+    }
+
     #[inline]
     pub(super) fn push_str(&mut self, s: &str) -> (u32, u32) {
-        let start = self.out.strings.len() as u32;
-        self.out.strings.push_str(s);
-        (start, self.out.strings.len() as u32)
+        self.out.strings.add(s)
     }
 
     fn walk_module<'t>(
@@ -215,26 +231,7 @@ impl<'a> Collector<'a> {
             local_tree = parse(self.sources.file_text(m.file));
             &local_tree
         };
-        let mod_def = self.out.mod_index_defs[mod_id.0 as usize];
-        self.scratch_idx_defs.clear();
-        if mod_def.is_some() {
-            self.db.module_defs(mod_def, &mut self.scratch_idx_defs);
-        }
-        let item_mark = self.out.items.len();
-        if m.is_inline() {
-            if m.inline_node != u32::MAX {
-                if let Some(il) = st.child(NodeId(m.inline_node), K::ItemList) {
-                    self.scan_items(mod_id, m.file, st, il, macro_env, 0);
-                }
-            }
-        } else {
-            self.scan_items(mod_id, m.file, st, st.root(), macro_env, 0);
-        }
-
-        if mod_def.is_some() {
-            let start_mark = if m.is_inline() && m.inline_node == u32::MAX { 0 } else { item_mark };
-            self.supplement_indexed_defs(mod_id, m.file, start_mark);
-        }
+        self.read_module(mod_id, st, macro_env, 0);
 
         let child_len = self.mod_tree.children(mod_id).len();
         for cidx in 0..child_len {
@@ -244,6 +241,25 @@ impl<'a> Collector<'a> {
             if (self.mod_tree.module(child_id).flags & MOD_FLAG_MACRO_USE) == 0 {
                 macro_env.truncate(env_mark);
             }
+        }
+    }
+
+    /// Collects what `mod_id` itself has from `st`, the text that it is in. `known`: how many items were there before the first module was read.
+    pub(super) fn read_module(&mut self, mod_id: ModuleId, st: &SyntaxTree<'_>, macro_env: &mut MacroScopeVec, known: usize) {
+        let (m, mod_def) = (*self.mod_tree.module(mod_id), self.out.mod_index_defs[mod_id.0 as usize]);
+        self.scratch_idx_defs.clear();
+        if mod_def.is_some() {
+            self.db.module_defs(mod_def, &mut self.scratch_idx_defs);
+        }
+        let item_mark = self.out.items.len();
+        // What a macro made of a module was collected with the call.
+        let is_made = m.is_inline() && m.inline_node == u32::MAX;
+        let items = if m.is_inline() { (!is_made).then(|| st.child(NodeId(m.inline_node), K::ItemList)).flatten() } else { Some(st.root()) };
+        if let Some(items) = items {
+            self.scan_items(mod_id, m.file, st, items, macro_env, 0);
+        }
+        if mod_def.is_some() {
+            self.supplement_indexed_defs(mod_id, m.file, if is_made { known } else { item_mark });
         }
     }
 

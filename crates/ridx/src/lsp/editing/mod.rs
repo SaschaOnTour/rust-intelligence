@@ -100,6 +100,7 @@ pub mod format;
 mod format_indent;
 pub mod ident;
 pub mod linked;
+pub(in crate::lsp) mod manifest_strings;
 pub mod organize;
 pub mod prepare_rename;
 pub(crate) mod public_path;

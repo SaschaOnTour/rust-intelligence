@@ -149,7 +149,7 @@ fn sources(ws: &WorkspaceIndex) -> Vec<(String, u64)> {
     }
     let named = in_threads(&Vec::from_iter(files), |(root, file)| {
         let name = name_of(&join_resolving_overlap(root, Path::new(file)));
-        ws.source_hash_for_file(&name).map(|hash| (name, hash))
+        ws.compiled_hash(&name).map(|hash| (name, hash))
     });
     named.into_iter().flatten().collect::<BTreeMap<_, _>>().into_iter().collect()
 }
@@ -163,7 +163,9 @@ fn new_targets(ws: &WorkspaceIndex, known: &[(String, u64)], conv: &mut Position
     let packages: BTreeSet<&Path> = own.filter_map(|unit| ws.source_root_at(unit)).collect();
     let inside = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
     let all = packages.into_iter().flat_map(|package| TARGETS.map(|folder| package.join(folder))).flat_map(inside);
-    let files = all.map(|path| if path.extension().is_some() { path } else { path.join("main.rs") });
+    // Cargo leaves out what starts with a dot.
+    let is_seen = |path: &PathBuf| !path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+    let files = all.filter(is_seen).map(|path| if path.extension().is_some() { path } else { path.join("main.rs") });
     let mut is_new = |file: &PathBuf| {
         let name = name_of(file);
         known.binary_search_by(|(file, _)| file.as_str().cmp(&name)).is_err() && file.is_file() && conv.recorded(ws, &name).is_none()

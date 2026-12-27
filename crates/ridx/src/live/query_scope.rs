@@ -104,7 +104,7 @@ pub(super) fn query_names_in_scope(
         scope.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         for (name, found) in scope {
             for (namespace, binding) in [found.types, found.values, found.macros].into_iter().enumerate() {
-                let Some(binding) = binding.filter(|b| matches!(b.origin, BindingOrigin::Glob | BindingOrigin::Explicit)) else { continue };
+                let Some(binding) = binding.filter(|b| b.origin >= BindingOrigin::IndexedGlob) else { continue };
                 let kind = map_item_kind_to_def_kind(binding.kind);
                 if place != NameAt::Code && !matches!(kind, DefKind::Mod | DefKind::Enum) {
                     continue;
@@ -121,7 +121,7 @@ pub(super) fn query_names_in_scope(
                 let Some(target) = declared(&db, dm, canon, parsed, st, def, binding.local) else { continue };
                 // A struct and its constructor are one item.
                 if !names.found.iter().rev().take_while(|known| known.name == name).any(|known| known.target == target) {
-                    names.found.push(ScopeName { name: name.clone(), kind, target, is_from_glob: binding.origin == BindingOrigin::Glob });
+                    names.found.push(ScopeName { name: name.clone(), kind, target, is_from_glob: binding.origin != BindingOrigin::Explicit });
                 }
             }
         }

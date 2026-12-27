@@ -104,6 +104,8 @@ pub struct ModuleTree {
     pub(super) file_to_modules: Vec<(FileId, ModuleId)>,
     pub(super) strings: String,
     pub diagnostics: Vec<ModDiag>,
+    /// The files that no `mod` leads to, and that it has because of [`SourceDb::strays`].
+    pub strays: Vec<FileId>,
 }
 
 impl ModuleTree {

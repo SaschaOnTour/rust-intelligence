@@ -11,15 +11,20 @@
 //! Live compiler-free name resolution and type inference adapter over `WorkspaceIndex` (`v5` `.ridx` mmap shards).
 
 mod asked;
+mod cfg_branches;
 mod changed_texts;
 mod disk_text;
+mod item_places;
 mod kept;
 mod left_out;
 mod libraries;
 mod macros_by_place;
 pub mod meta;
+mod mod_lines;
+mod module_items;
 mod new_files;
 mod other_crate;
+mod parent_files;
 mod parsed;
 mod path_members;
 mod places;
@@ -42,9 +47,14 @@ mod query_state;
 mod query_state_files;
 mod query_ty_fmt;
 mod query_unit;
+mod read_anew;
+mod setting_maps;
+mod setting_texts;
+mod settings;
 mod ty_db;
 mod ty_fmt;
 mod types_now;
+mod unit_maps;
 pub mod v5_db;
 pub mod v5_db_queries;
 pub mod v5_impl_bounds;
@@ -68,6 +78,7 @@ mod query_edit_tests;
 #[cfg(test)]
 mod query_tests;
 
+pub(crate) use cfg_branches::{branches, Branch};
 pub(crate) use libraries::closest_folder;
 pub use meta::{load_reader_metas, CorpusFile, CorpusSourceDb, LineIndex, ReaderMeta};
 pub use query::{Cand, DotCompletion, LiveDb, LiveLocation, LiveTy};
@@ -79,6 +90,7 @@ pub use query_path::{BehindPath, PathName};
 pub(crate) use query_postfix::{place_of, with_operators};
 pub use query_postfix::{Place, PostfixFacts, TryEnum};
 pub use query_scope::{NameAt, ScopeName};
+pub use settings::{FlagsThere, SettingTexts};
 pub use types_now::{OldCode, TypeNow};
 pub use v5_db::{LiveState, RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 pub use v5_lazy::PoolStr;

@@ -164,10 +164,8 @@ fn add_conditional(text: &str, (base, macros): (usize, &Macros), lists: &mut Vec
             }
             let own = tree.children(part).take_while(|&own| tree.kind(own) == K::Attr).any(|own| is_cfg(&tree, own));
             let called = items_in(&tree, part, macros);
-            if let Some((start, text)) = called {
-                add_conditional(text, (base + start, macros), lists);
-            }
-            if std::mem::take(&mut before) || own || called.is_some() {
+            called.iter().for_each(|(start, text)| add_conditional(text, (base + start, macros), lists));
+            if std::mem::take(&mut before) || own || !called.is_empty() {
                 parts.extend(given(&tree, part, (base, macros)));
             }
         }
@@ -217,7 +215,7 @@ fn given(tree: &SyntaxTree<'_>, item: NodeId, (base, macros): (usize, &Macros)) 
             let inside = inside(&format!("mod {}", own.key));
             std::iter::once(own).chain(inside).collect()
         }
-        K::MacroCall => items_in(tree, item, macros).map_or_else(Vec::new, |(start, text)| all_given(text, (base + start, macros))),
+        K::MacroCall => items_in(tree, item, macros).into_iter().flat_map(|(start, text)| all_given(text, (base + start, macros))).collect(),
         K::ExprStmt | K::LetStmt => Vec::new(),
         _ => tree.child(item, K::Name).map(|name| named(tree.range(name))).into_iter().collect(),
     }

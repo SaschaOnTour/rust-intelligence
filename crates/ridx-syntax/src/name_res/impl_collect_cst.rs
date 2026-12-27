@@ -16,7 +16,7 @@ use super::db::{CrateId, FileId, GlobalDefId, ItemDb, ItemKind, ModuleId, Source
 use super::db_impls::{ImplTargetKey, LocalImplId};
 use super::def_collect::MacroScopeVec;
 use super::impl_collect::{LocalAssocItem, LocalImplArena, LocalImplData};
-use super::mbe_expand::MAX_MBE_DEPTH;
+use super::mbe_expand::{map_span_range, ExpandedSpanMap, MAX_MBE_DEPTH};
 use super::mbe_parse::MacroRulesDef;
 use super::mod_macro_scope::has_scope_item_kw;
 use super::mod_tree::ModuleTree;
@@ -123,7 +123,9 @@ impl LocalImplArena {
                 K::Const => ItemKind::AssocConst,
                 K::TypeAlias => ItemKind::AssocTy,
                 K::MacroCall if mbe_depth < MAX_MBE_DEPTH => {
-                    if let Some((exp, next_file)) = expand_assoc_macro(st, ch, mod_tree, mod_id, file, db, sources, krate, macro_defs, macro_env) {
+                    self.note_call(mod_id, st, ch, macro_env);
+                    let mut spans = Vec::new();
+                    if let Some((exp, next_file)) = expand_assoc_macro(st, ch, mod_tree, mod_id, file, db, sources, krate, macro_defs, macro_env, &mut spans) {
                         let (exp_st, made) = (parse(&exp), self.assoc_items.len());
                         self.collect_assoc_list(
                             &exp_st,
@@ -142,7 +144,7 @@ impl LocalImplArena {
                             mbe_depth + 1,
                         );
                         if next_file == file {
-                            self.forget_places(file, made);
+                            self.take_to_places(file, made, &|start, end| map_span_range(&spans, start, end));
                         }
                     }
                     continue;
@@ -183,9 +185,12 @@ impl LocalImplArena {
 }
 
 impl LocalImplArena {
-    /// Takes the places from the members of `file` from the number `first` on: a macro made them, they are nowhere in its text.
-    pub(super) fn forget_places(&mut self, file: FileId, first: usize) {
-        self.assoc_items[first..].iter_mut().filter(|m| m.file == file).for_each(|m| (m.span_start, m.span_end) = (0, 0));
+    /// Gives the members of `file` from the number `first` on their places in its text: `place_of` tells where that has the bytes of a name. A macro made
+    /// them, and one whose name is not in the call is nowhere in the text.
+    pub(super) fn take_to_places(&mut self, file: FileId, first: usize, place_of: &dyn Fn(u32, u32) -> Option<(u32, u32)>) {
+        for of in self.assoc_items[first..].iter_mut().filter(|of| of.file == file) {
+            (of.span_start, of.span_end) = place_of(of.span_start, of.span_end).filter(|_| of.span_start < of.span_end).unwrap_or_default();
+        }
     }
 }
 
@@ -207,6 +212,7 @@ fn expand_assoc_macro(
     krate: CrateId,
     macro_defs: &mut [(String, String, Option<MacroRulesDef>)],
     macro_env: &MacroScopeVec,
+    spans: &mut Vec<ExpandedSpanMap>,
 ) -> Option<(String, FileId)> {
     let (path_node, tt_node) = (st.child(call_node, K::Path)?, st.child(call_node, K::TokenTree)?);
     let raw_call = st.text(path_node).trim();
@@ -236,6 +242,7 @@ fn expand_assoc_macro(
     }
     let tt = st.text(tt_node);
     let inner = if tt.len() >= 2 { &tt[1..tt.len() - 1] } else { tt };
+    let inside = st.range(tt_node).start as u32 + 1;
     if !eval_outer_attrs(st, call_node, db, krate).enabled {
         return None;
     }
@@ -249,9 +256,9 @@ fn expand_assoc_macro(
             if cache.is_none() {
                 *cache = MacroRulesDef::parse_body(body);
             }
-            cache.as_ref()?.expand(inner, "crate")
+            cache.as_ref()?.expand_with_spans(inner, inside, "crate", spans)
         }
-        None => super::cfg_select::items_of_call(db, krate, mod_tree.crate_path(mod_id), raw_call, inner),
+        None => super::cfg_select::items_of_call(db, krate, mod_tree.crate_path(mod_id), raw_call, (inner, inside), spans),
     };
     expanded.map(|items| (items, file))
 }

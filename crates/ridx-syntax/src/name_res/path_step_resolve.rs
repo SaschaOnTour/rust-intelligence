@@ -174,17 +174,19 @@ impl<'a, 's> FileResolver<'a, 's> {
                 return Some((own, trait_def));
             }
         }
-        if target != ImplTargetKey::Unknown {
-            if let Some(hit) = self.resolve_on_type_target(target, seg, ns) {
-                return Some(hit);
-            }
+        // A type behind `Self` is one of the trait that the `impl` is of, whatever other traits the type has.
+        let of_impl = if is_self && ns.contains(NsMask::TYPE) { self.resolve_on_trait_of_impl(target, trait_def, seg, NsMask::TYPE) } else { None };
+        let of_type = if of_impl.is_none() && target != ImplTargetKey::Unknown { self.resolve_on_type_target(target, seg, ns) } else { None };
+        of_impl.or(of_type).or_else(|| self.resolve_on_trait_of_impl(target, trait_def, seg, ns))
+    }
+
+    /// What `seg` is in an `impl` of the trait `trait_def` for `target`.
+    fn resolve_on_trait_of_impl(&mut self, target: ImplTargetKey, trait_def: GlobalDefId, seg: &str, ns: NsMask) -> Option<(ResTarget, GlobalDefId)> {
+        if !trait_def.is_some() {
+            return None;
         }
-        if trait_def.is_some() {
-            if let Some(a) = self.map.resolve_trait_impl_assoc_cached(self.db, self.ext_cache, target, trait_def, seg, ns) {
-                return Some((ResTarget::Def { def: a.def, local: LocalItemId::NONE, kind: a.kind }, trait_def));
-            }
-        }
-        None
+        let item = self.map.resolve_trait_impl_assoc_cached(self.db, self.ext_cache, target, trait_def, seg, ns)?;
+        Some((ResTarget::Def { def: item.def, local: LocalItemId::NONE, kind: item.kind }, trait_def))
     }
 
     /// The member `name` that the `impl` around the path has itself.

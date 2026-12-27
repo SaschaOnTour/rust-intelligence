@@ -56,11 +56,11 @@ impl Known {
 }
 
 impl LocalCstDefs {
-    /// Reads the items of `st` that the index does not know as they are there, but not those in the bodies of functions.
-    pub(super) fn index_declarations(&mut self, st: &SyntaxTree<'_>, map: &CrateDefMap, item_db: &dyn ItemDb, file: FileId) {
+    /// Reads the items of `st` that the index does not know as they are there, or all of them, but not those in the bodies of functions.
+    pub(super) fn index_declarations(&mut self, st: &SyntaxTree<'_>, map: &CrateDefMap, item_db: &dyn ItemDb, file: FileId, is_whole: bool) {
         self.clear();
         self.file_krate = map.krate;
-        let known = Known::of_file(Some(map), Some(item_db), file);
+        let known = if is_whole { Known::None } else { Known::of_file(Some(map), Some(item_db), file) };
         self.scan_container(st, st.root(), None, Some(map), Some(item_db), file, known, Some((u32::MAX, u32::MAX)));
         self.finish_scan();
     }

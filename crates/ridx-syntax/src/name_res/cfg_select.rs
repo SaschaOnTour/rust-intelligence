@@ -13,6 +13,7 @@
 
 use super::cfg::eval_cfg_tokens;
 use super::db::{CrateId, ItemDb};
+use super::mbe_expand::ExpandedSpanMap;
 use super::mbe_parse::{take_delimited, MacroRulesDef};
 use super::mod_macro_scope::has_scope_item_kw;
 use crate::lexer::lex;
@@ -35,15 +36,18 @@ pub fn is_cfg_select(path: &str) -> bool {
     matches!(parts[..], ["cfg_select"] | ["core" | "std", "cfg_select"])
 }
 
-/// The items that the call `path!(inner)` in the module `module_path` of `krate` stands for. `None` also for a macro that makes none.
-pub(super) fn items_of_call(db: &dyn ItemDb, krate: CrateId, module_path: &str, path: &str, inner: &str) -> Option<String> {
+/// The items that the call `path!(inner)` in the module `module_path` of `krate` stands for. `None` also for a macro that makes none. `inner` starts at the
+/// byte `at` of the text, and `spans` gets where parts of it are in the items.
+pub(super) fn items_of_call(db: &dyn ItemDb, krate: CrateId, module_path: &str, path: &str, (inner, at): (&str, u32), spans: &mut Vec<ExpandedSpanMap>) -> Option<String> {
     let Some((body, dollar_crate)) = macro_of(db, krate, module_path, path) else {
-        return chosen_arm(path, inner, db, krate).map(str::to_string);
+        let arm = chosen_arm(path, inner, db, krate)?;
+        spans.push(ExpandedSpanMap { exp_start: 0, exp_end: arm.len() as u32, orig_start: at + (arm.as_ptr() as usize - inner.as_ptr() as usize) as u32 });
+        return Some(arm.to_string());
     };
     if !has_scope_item_kw(inner) && !has_scope_item_kw(body) && !body.contains('!') {
         return None;
     }
-    MacroRulesDef::of_body(body)?.expand(inner, dollar_crate)
+    MacroRulesDef::of_body(body)?.expand_with_spans(inner, at, dollar_crate, spans)
 }
 
 /// What is in the first arm of `cfg_select! { unix => { … } _ => { … } }` whose condition holds. `None` for another macro.

@@ -62,26 +62,33 @@ pub use {
     dispatch::*, editing::*, error::*, handlers::*, hierarchy::*, intelligence::*, lifecycle::*, navigation::*, params::*, presentation::*, protocol::*, symbols::*, workspace::*,
 };
 
-use ridx_format::WorkspaceIndex;
+use ridx_format::{canonicalize_cached, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Takes the text the index compiled as the base of each open buffer it describes: what was typed since is mapped onto
 /// it.
 pub(crate) fn rebase_open_buffers(ws: &WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) {
-    overlay_mgr.mark_recorded(|file| ws.source_hash_for_file(file).is_some());
-    overlay_mgr.rebase_on_index(|file| ws.units_agree_on_source(file).then(|| ws.source_hash_for_file(file)).flatten());
+    overlay_mgr.mark_recorded(|file| ws.compiled_hash(file).is_some());
+    overlay_mgr.rebase_on_index(|file| ws.units_agree_on_source(file).then(|| ws.compiled_hash(file)).flatten());
     for file in overlay_mgr.open_file_paths() {
+        // The index had it before: the line that declares it is gone, or behind a condition now.
+        let is_gone = || ws.compiled_hash(&file).is_none() && ws.workspace_root().is_some_and(|root| canonicalize_cached(Path::new(&file)).starts_with(canonicalize_cached(root)));
+        if overlay_mgr.get(&file).is_some_and(|open| !open.unhashed_source) && is_gone() {
+            if let Some(open) = overlay_mgr.get_mut(&file) {
+                (open.compiled_text, open.unhashed_source) = (None, true);
+            }
+        }
         rebase_new_file(ws, &file, overlay_mgr);
     }
 }
 
 /// Takes the empty text as the base of the open buffer `file` when the index does not have it yet, as a module that is being written.
 pub(crate) fn rebase_new_file(ws: &WorkspaceIndex, file: &str, overlay_mgr: &mut crate::overlay::OverlayManager) {
-    if ws.source_hash_for_file(file).is_some() || overlay_mgr.get(file).is_none_or(|document| document.compiled_text.is_some()) {
+    if ws.compiled_hash(file).is_some() || overlay_mgr.get(file).is_none_or(|document| document.compiled_text.is_some()) {
         return;
     }
     if is_new_file(ws, file, overlay_mgr) {

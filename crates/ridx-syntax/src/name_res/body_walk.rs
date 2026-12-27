@@ -39,6 +39,8 @@ pub(super) struct FileResolver<'a, 's> {
     pub only_declarations: bool,
     /// In the body of a macro: the variables declared there.
     pub(super) in_macro_rules: Option<super::macro_rules_walk::Variables>,
+    /// The names in calls that a macro puts something in front of.
+    pub(super) pasted: super::pasted_paths::Pasted<'a>,
 }
 
 impl<'a, 's> FileResolver<'a, 's> {
@@ -54,7 +56,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         ribs: RibStack,
     ) -> Self {
         let cur_mod = mod_tree.modules_for_file(file).next().unwrap_or(ModuleId::ROOT);
-        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None, only_declarations: false, in_macro_rules: None }
+        Self { map, db, mod_tree, ext_cache, file, cur_mod, st, out, ribs, target_range: None, only_declarations: false, in_macro_rules: None, pasted: Default::default() }
     }
 
     #[inline]
@@ -182,9 +184,7 @@ impl<'a, 's> FileResolver<'a, 's> {
                 continue;
             }
             if !saw_crate {
-                if tok.kind == T::Crate {
-                    saw_crate = true;
-                }
+                saw_crate = tok.kind == T::Crate;
                 continue;
             }
             match tok.kind {

@@ -23,6 +23,8 @@ use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::{NodeId, SyntaxTree};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// The head of an `impl` of the text that says what the associated type asked for is.
 struct ImplHead {
@@ -33,6 +35,18 @@ struct ImplHead {
     /// The `type Name = …;` and what it is there.
     assoc: NodeId,
     value: NodeId,
+}
+
+/// A number for the associated type `name` of `self_ty` by the trait `of`, which is called `called`, with what is known of them now.
+fn number_of((of, called, name): (GlobalDefId, &str, &str), self_ty: InferTyId, args: &[InferTyId], table: &mut InferenceTable) -> u64 {
+    let mut number = DefaultHasher::new();
+    (of, called, name).hash(&mut number);
+    for &ty in std::iter::once(&self_ty).chain(args) {
+        // What is not known is another variable each time.
+        let known = Some(table.shallow_resolve(ty)).filter(|&known| !matches!(table.arena.kind(known), InferTyKind::Infer(_)));
+        known.hash(&mut number);
+    }
+    number.finish()
 }
 
 impl LocalCstDefs {
@@ -137,9 +151,16 @@ impl LocalCstDefs {
         if depth > 10 || table.nested_impls >= MAX_NESTED_IMPLS {
             return None;
         }
+        // The bounds of an `impl` can ask for the type that it is looked into for: `type Future = S::Future;` with `S::Future: Send`.
+        let (asked, nested) = (number_of((trait_def, fallback_trait_name, assoc_name), self_ty, args, table), table.nested_impls as usize);
+        if table.projecting[..nested].contains(&asked) {
+            return None;
+        }
+        table.projecting[nested] = asked;
         table.nested_impls += 1;
         let found = self.project_by_impls(trait_def, fallback_trait_name, assoc_name, self_ty, args, st, file_res, db, table, depth);
         table.nested_impls -= 1;
+        table.projecting[nested] = 0;
         found
     }
 

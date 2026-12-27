@@ -19,7 +19,9 @@ fn package(dir: &Path, name: &str) {
 /// Review of 8c5b025d: a TOML literal string is read as a basic one; a pattern's every wildcard level is listed.
 #[test]
 fn test_member_patterns_in_either_quote_are_listed_to_their_depth() {
-    assert_eq!(quoted("members = ['a/*', \"b\\\"c\"]"), vec!["a/*".to_string(), "b\"c".to_string()]);
+    // The apostrophe made one pattern of all that follows, and each request listed the folders of the whole workspace for it.
+    let text = "[workspace]\nmembers = [\n  # All of the project's crates\n  'a/*', \"b\",\n]\nexclude = [\"c?\"]\n[package]\ninclude = [\"**/*.rs\"] # it's\n";
+    assert_eq!(patterns(text), ["a/*", "c?"]);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = ['groups/*/members/*']\nresolver = \"2\"\n").unwrap();
@@ -42,6 +44,17 @@ fn test_the_layout_sees_a_member_added_since_the_last_lookup() {
     package(&root.join("groups/g1/members/new"), "new");
     let second = layout(&file).unwrap().unwrap();
     assert_eq!(second.packages.len(), 2, "{:?}", second.packages);
+}
+
+/// A manifest that Cargo cannot read is being written.
+#[test]
+fn the_edition_of_an_unfinished_manifest_is_that_of_its_line() {
+    let of = |text: &str| edition_line(text);
+    assert_eq!(of("[package]\nname = \"a\"\nauthors = [\nedition = \"2021\"\n").as_deref(), Some("2021"));
+    let described = "[package]\nname = \"a\"\ndescription = \"\"\"\n[package]\nedition = \"2015\"\n\"\"\"\nauthors = [\nedition = '2024'\n[lib]\nedition = \"2018\"\n";
+    assert_eq!(of(described).as_deref(), Some("2024"));
+    assert_eq!(of("readme = '''\n[package]\nedition = \"2015\"\n'''\n[package]\nname = \"a\"\n"), None);
+    assert_eq!(of("[package]\nname = \"a\"\nedition.workspace = true\n"), None);
 }
 
 /// Issue #17 (review of d938bb64): a target is named as the manifest declares it, not by where its root lies or by

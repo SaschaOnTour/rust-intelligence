@@ -23,11 +23,12 @@ use ridx_syntax::ty_infer::lang_ops::unwrap_await_ty;
 use ridx_syntax::ty_infer::{fields_in_text, InferTyArena, InferTyId, InferTyKind, LocalCstDefs};
 use ridx_syntax::{NodeId, SyntaxTree};
 
+use super::item_places::place;
 use super::query::Cand;
 use super::query_loc::resolve_def_location;
-use super::query_name::place;
 use super::query_postfix::PostfixFacts;
-use super::query_state::{crate_now, CachedParsed, LiveEngine};
+use super::query_state::{CachedParsed, LiveEngine};
+use super::unit_maps::crate_now;
 use super::v5_db::RidxV5ItemDb;
 use super::v5_ty_inst::clone_reader_ty;
 use super::visibility::is_visible_from;

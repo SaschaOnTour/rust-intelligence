@@ -17,6 +17,7 @@ use super::*;
 use crate::raw_names::{columns, path_start, places, plain, token_at};
 use crate::workspace::cursor_path::{is_ident_byte, is_in_string_or_comment, strip_generics_and_refs};
 use crate::workspace::cursor_path_assoc::{scan_enclosing_impl_or_trait_headers, scan_type_param_bounds};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 fn trait_name_matches(candidate: &str, raw_parent: &str, local_trait: &str, global_trait: &str, trait_short: &str, std_cands: &[String]) -> bool {
@@ -235,13 +236,20 @@ impl WorkspaceIndex {
             let source_root = self.source_roots.get(r_idx).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
             let unit_key = self.unit_keys.get(r_idx).and_then(|u| u.as_deref());
             let lines: Vec<&str> = content.lines().collect();
+            // Of `Self::In` in compiled code the index tells which trait has that `In`. The text tells of the others.
+            let (known_in, own_path) = (self.resolved_reader_file_ids(file), self.full_path(def));
+            let is_of_another = |line: u32, col: u32| {
+                let known = self.named_at(&known_in, (line, col), item_name);
+                let is_other = |(kind, path): &(DefKind, Cow<'_, str>)| *kind == DefKind::AssocTy && *path != own_path && super::qualified_path::extract_impl_trait(path).is_none();
+                !known.is_empty() && known.iter().all(is_other)
+            };
 
             for (l_idx, &line) in lines.iter().enumerate() {
                 let line_1based = (l_idx + 1) as u32;
                 for place in places(line, item_name).filter(|place| line[..place.start].ends_with("::") && !is_in_string_or_comment(&lines, l_idx, place.start)) {
                     let b_pos = place.start - 2;
                     let (col_1based, end_col) = columns(line, &place);
-                    if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) {
+                    if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) || is_of_another(line_1based, col_1based) {
                         continue;
                     }
                     let mut matches_target = false;
@@ -312,7 +320,7 @@ impl WorkspaceIndex {
                             continue;
                         }
                         let (col_1based, end_col) = columns(line, &place);
-                        if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) {
+                        if seen_locs.contains(&(file.to_string(), line_1based, col_1based)) || is_of_another(line_1based, col_1based) {
                             continue;
                         }
                         if let Some(tr) = find_enclosing_angle_trait(&lines, l_idx, id_start) {

@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ridx_format::{canonicalize_cached, item_path, join_resolving_overlap, DefKind};
 use ridx_syntax::name_res::{CrateDefMap, CrateId, GlobalDefId, ItemKind as IK};
@@ -22,9 +23,9 @@ use ridx_syntax::{NodeId, SyntaxKind as K};
 
 use crate::overlay::OverlayManager;
 
+use super::item_places::{item_numbered, place_of_number};
 use super::parsed::CachedParsed;
 use super::query::LiveLocation;
-use super::query_name::{item_numbered, place_of_number};
 use super::v5_db::{RidxV5ItemDb, CRATE_ROOT_DEF_IDX, IMPL_SYNTH_BIT, PROC_MACRO_SYNTH_BIT, TY_DEF_SYNTH_BIT};
 
 pub(crate) fn write_def_name(
@@ -291,9 +292,9 @@ pub(crate) fn map_item_kind_to_def_kind(k: IK) -> DefKind {
     }
 }
 
-pub(crate) fn lookup_live_text(abs: &Path, canon: &Path, manual: &HashMap<PathBuf, String>, overlays: Option<&OverlayManager>) -> Option<String> {
+pub(crate) fn lookup_live_text(abs: &Path, canon: &Path, manual: &HashMap<PathBuf, Arc<String>>, overlays: Option<&OverlayManager>) -> Option<String> {
     if let Some(t) = manual.get(canon).or_else(|| manual.get(abs)) {
-        return Some(t.clone());
+        return Some(t.to_string());
     }
     let ov = overlays?;
     if let Some(s) = canon.to_str().and_then(|s| ov.get(s)).or_else(|| abs.to_str().and_then(|s| ov.get(s))) {

@@ -220,7 +220,7 @@ pub fn expand_unindexed_cargo_target_edits(
     loc_refs: &LocationReferences<'_>,
     target_name: &str,
     new_name: &str,
-    conv: &mut PositionConverter,
+    (now, conv): (&crate::overlay::OverlayManager, &mut PositionConverter),
     changes_map: &mut HashMap<String, Vec<Value>>,
 ) -> Result<(), RenameRefusal> {
     if !can_be_imported_by_other_targets(ws, loc_refs.target_reader_idx, loc_refs.target_kind, loc_refs.target_path, target_name) {
@@ -241,6 +241,14 @@ pub fn expand_unindexed_cargo_target_edits(
             continue;
         }
         let Some(ut_str) = ut.path.to_str() else { continue };
+        // It was read when the index was loaded. The uses in another text of now are found there.
+        let is_as_read = match now.get(ut_str) {
+            Some(open) => open.text == ut.content,
+            None => std::fs::read_to_string(ut_str).is_ok_and(|text| text == ut.content),
+        };
+        if !is_as_read {
+            continue;
+        }
         let type_imported = matches!(loc_refs.target_kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Trait | DefKind::TyAlias)
             && !local_type_shadowed(ut, target_name)
             && is_symbol_imported(ws, &cache, ut, target_name, &def_crate);

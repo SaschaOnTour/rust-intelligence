@@ -24,8 +24,9 @@ use super::query_cursor::{
 };
 use super::query_infer::FnKey;
 use super::query_loc::collect_ty_def_locs;
-use super::query_state::{crate_now, CachedParsed, LiveEngine};
+use super::query_state::{CachedParsed, LiveEngine};
 use super::ty_fmt::TyFmt;
+use super::unit_maps::crate_now;
 use super::v5_db::RidxV5ItemDb;
 
 pub(crate) trait TyReader {

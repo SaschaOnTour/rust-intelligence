@@ -238,12 +238,13 @@ impl IndexView {
             let is_new = || !files.is_empty() && (is_declared_at(&text, byte) || matches!(texts.target_at(&asked.file, &text, byte), Some(Err(_))));
             // In code that is left out also what the index has.
             let is_unread = is_left_out || files.get(&asked.file).is_some_and(|moved| moved.is_unindexed);
-            let named = if is_unread { texts.named_at(&asked.file, &text, start) } else { None };
+            let can_be = |item: &Item<'_>| item.as_ref().map_or_else(|place| texts.new_at(place.clone()).refusal.is_none(), |_| true);
+            let there = || texts.named_at(&asked.file, &text, start).filter(can_be).or_else(|| self.renamed_left_out((&asked, &text, start), &texts).filter(can_be));
+            let named = is_unread.then(there).flatten();
             if named.as_ref().is_some_and(|item| is_external(ws, item)) {
                 return Err(external_symbol(raw_names::of_token(&line[name])));
             }
-            let can_be = |item: Item<'_>| item.map_or_else(|place| texts.new_at(place).refusal.is_none(), |_| true);
-            if is_keyword(&line[name.clone()]) || is_indexed || !(is_new() || named.is_some_and(can_be)) {
+            if is_keyword(&line[name.clone()]) || is_indexed || !(is_new() || named.is_some()) {
                 return known;
             }
         }

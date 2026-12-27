@@ -24,6 +24,7 @@ use super::impl_collect::LocalImplArena;
 use super::impl_resolve::resolve_local_impls_and_assocs;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{is_binding_visible, BindingOrigin, LocalItemId, PerNs, PrimTy, ResolvedBinding};
+use super::shared::{Shared, Strings};
 use super::use_tree::{PathAnchor, UseArena};
 use crate::sema_fn::norm_ident;
 use crate::tree::SyntaxTree;
@@ -32,10 +33,10 @@ use crate::tree::SyntaxTree;
 #[derive(Clone, Debug)]
 pub struct ModuleScope {
     pub index_def: GlobalDefId,
-    pub entries: HashMap<IdentKey, PerNs>,
+    pub entries: Shared<HashMap<IdentKey, PerNs>>,
     /// The `macro_rules!` that the code of the module sees by their place in the text. No path leads to them: `entries` has those
     /// that are exported, or named by a `use`, as well.
-    pub by_place: HashMap<IdentKey, ResolvedBinding>,
+    pub by_place: Shared<HashMap<IdentKey, ResolvedBinding>>,
     /// Anonymous trait imports (`use Trait as _;`) visible for method lookup in this module.
     pub unnamed_traits: Vec<ResolvedBinding>,
     /// Precomputed in-order visible trait `GlobalDefId`s (`unnamed_traits` + `entries`).
@@ -52,8 +53,8 @@ impl Default for ModuleScope {
         let empty: Arc<[GlobalDefId]> = Arc::from([]);
         Self {
             index_def: GlobalDefId::NONE,
-            entries: HashMap::new(),
-            by_place: HashMap::new(),
+            entries: Shared::default(),
+            by_place: Shared::default(),
             unnamed_traits: Vec::new(),
             visible_traits: Arc::clone(&empty),
             visible_traits_sorted: empty,
@@ -89,13 +90,13 @@ pub struct CrateDefMap {
     pub krate: CrateId,
     pub edition: Edition,
     pub prelude_mod: Option<GlobalDefId>,
-    pub prelude: HashMap<IdentKey, PerNs>,
+    pub prelude: Shared<HashMap<IdentKey, PerNs>>,
     pub(super) prelude_traits: Arc<[GlobalDefId]>,
     pub(super) prelude_traits_sorted: Arc<[GlobalDefId]>,
     /// Crate-wide extern crate prelude (`name -> (CrateId, root GlobalDefId)`).
     pub extern_prelude: HashMap<IdentKey, (CrateId, GlobalDefId)>,
     pub items: Vec<LocalItemData>,
-    pub(super) item_strings: String,
+    pub(super) item_strings: Strings,
     pub uses: UseArena,
     pub scopes: Vec<ModuleScope>,
     /// Per-`FlatUse` resolved `PerNs` (`resolved_uses[i]` corresponds to `uses.uses[i]`).
@@ -130,9 +131,21 @@ impl CrateDefMap {
     }
 
     pub(super) fn from_collected(db: &dyn ItemDb, mod_tree: &ModuleTree, collected: CollectedCrate, dirty_files: &[FileId], ext_cache: &mut ExtScopeCache) -> Self {
+        Self::from_collected_beside(db, mod_tree, collected, dirty_files, ext_cache, None)
+    }
+
+    /// The same with `known`, another map of the crate and the numbers that the first imports have there: what these take from other crates is the same.
+    pub(super) fn from_collected_beside(
+        db: &dyn ItemDb,
+        mod_tree: &ModuleTree,
+        collected: CollectedCrate,
+        dirty_files: &[FileId],
+        ext_cache: &mut ExtScopeCache,
+        known: Option<(&Self, &[u32])>,
+    ) -> Self {
         let next_seq = collected.next_overlay_seq;
         let has_local_impls = !collected.local_impls.impls.is_empty() || !collected.local_impls.trait_assocs.is_empty() || !collected.local_impls.type_aliases.is_empty();
-        let mut map = ImportSolver::solve(db, mod_tree, collected, dirty_files, ext_cache);
+        let mut map = ImportSolver::solve(db, mod_tree, collected, dirty_files, ext_cache, known);
         if has_local_impls {
             resolve_local_impls_and_assocs(&mut map, db, mod_tree, ext_cache, next_seq);
         }

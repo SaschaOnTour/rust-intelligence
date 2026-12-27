@@ -23,8 +23,9 @@ use super::changed_texts::ChangedText;
 use super::disk_text::Newer;
 use super::query::{LiveDb, LiveTy};
 use super::query_infer::enclosing_fn;
-use super::query_state::{CachedDirtyCrate, LiveEngine};
+use super::query_state::LiveEngine;
 use super::query_ty_fmt::query_type_at;
+use super::unit_maps::CachedDirtyCrate;
 use crate::overlay::OverlayManager;
 
 /// Code that an edit left alone: an expression by its bytes in the text of now and in the indexed one, or a name by empty ranges

@@ -32,7 +32,7 @@ fn is_type_def_gid(db: &RidxV5ItemDb<'_>, dm: &CrateDefMap, raw_def: GlobalDefId
         return false;
     }
     if raw_def.krate == CrateId::LOCAL_OVERLAY {
-        return super::query_name::item_numbered(dm, raw_def).is_some_and(|it| {
+        return super::item_places::item_numbered(dm, raw_def).is_some_and(|it| {
             if is_param_zero {
                 it.kind == IK::Trait
             } else {

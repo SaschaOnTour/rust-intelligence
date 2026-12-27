@@ -133,7 +133,7 @@ impl Default for LocalItemId {
     }
 }
 
-/// Precedence tier of a binding inside a module scope (`Explicit > Glob > ExternPrelude > Prelude > Builtin`).
+/// Precedence tier of a binding inside a module scope (`Explicit > Glob > IndexedGlob > ExternPrelude > Prelude > Builtin`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BindingOrigin {
@@ -141,8 +141,10 @@ pub enum BindingOrigin {
     Builtin = 0,
     Prelude = 1,
     ExternPrelude = 2,
-    Glob = 3,
-    Explicit = 4,
+    /// Only a `use …::*` that the index has brings it. It can be one of the configuration that was compiled, so that what the text shows goes first.
+    IndexedGlob = 3,
+    Glob = 4,
+    Explicit = 5,
 }
 
 /// Compact `Copy` resolution of one namespace slot (`TYPE`, `VALUE`, or `MACRO`).
@@ -173,13 +175,19 @@ impl ResolvedBinding {
         if self.prim_ty != 0 || other.prim_ty != 0 {
             return self.prim_ty == other.prim_ty;
         }
-        if self.local_mod.is_some() || other.local_mod.is_some() {
+        // What comes from the index has no number of a module.
+        if self.local_mod.is_some() && other.local_mod.is_some() {
             return self.local_mod.0 == other.local_mod.0;
         }
         if self.def.is_some() && other.def.is_some() {
             return self.def.krate.0 == other.def.krate.0 && self.def.index == other.def.index;
         }
         self.local.is_some() && self.local.0 == other.local.0
+    }
+
+    /// Whether this is seen farther than in `vis_mod`, where one module can see both. Then one of the two is around the other, and has the lower number.
+    const fn is_wider_than(self, vis_mod: ModuleId) -> bool {
+        vis_mod.is_some() && (!self.vis_mod.is_some() || self.vis_mod.0 < vis_mod.0)
     }
 
     #[inline]
@@ -230,6 +238,16 @@ impl PerNs {
         }
     }
 
+    /// What a module has of this by a `use …::*` that `vis` says who sees. A name is seen no farther than where it comes from.
+    pub(super) fn by_glob(self, vis: VisKind, vis_mod: ModuleId) -> Self {
+        let taken = |of: ResolvedBinding| {
+            let origin = if of.origin == BindingOrigin::IndexedGlob { of.origin } else { BindingOrigin::Glob };
+            let (vis, vis_mod) = if of.is_wider_than(vis_mod) { (vis, vis_mod) } else { (of.vis, of.vis_mod) };
+            of.rebind(vis, vis_mod, origin)
+        };
+        Self { types: self.types.map(taken), values: self.values.map(taken), macros: self.macros.map(taken) }
+    }
+
     /// Merges an explicit binding (`Explicit` overrides `Glob`/`Prelude`; returns `true` if `self` changed).
     pub fn merge_explicit(&mut self, incoming: Self) -> bool {
         let mut changed = false;
@@ -239,7 +257,7 @@ impl PerNs {
         changed
     }
 
-    /// Merges a glob-imported binding (`Explicit` wins; distinct `Glob` targets mark `ambiguous = true`).
+    /// Merges a glob-imported binding, one of [`Self::by_glob`] (`Explicit` wins; distinct `Glob` targets mark `ambiguous = true`).
     pub fn merge_glob(&mut self, incoming: Self) -> bool {
         let mut changed = false;
         changed |= merge_slot_glob(&mut self.types, incoming.types);
@@ -279,24 +297,28 @@ fn merge_slot_explicit(slot: &mut Option<ResolvedBinding>, inc: Option<ResolvedB
 }
 
 fn merge_slot_glob(slot: &mut Option<ResolvedBinding>, inc: Option<ResolvedBinding>) -> bool {
-    let Some(mut b) = inc else { return false };
+    let Some(b) = inc else { return false };
     if b.ambiguous {
         return false;
     }
-    b.origin = BindingOrigin::Glob;
     match *slot {
         None => {
             *slot = Some(b);
             true
         }
-        Some(cur) if cur.origin < BindingOrigin::Glob => {
+        Some(cur) if cur.origin < b.origin => {
             *slot = Some(b);
             true
         }
-        Some(cur) if cur.origin > BindingOrigin::Glob => false,
+        Some(cur) if cur.origin > b.origin => false,
         Some(mut cur) => {
             if cur.same_target(b) {
-                false
+                // It is seen wherever one of the imports hands it on.
+                let is_wider = b.is_wider_than(cur.vis_mod);
+                if is_wider {
+                    *slot = Some(ResolvedBinding { vis: b.vis, vis_mod: b.vis_mod, ..cur });
+                }
+                is_wider
             } else if !cur.ambiguous {
                 cur.ambiguous = true;
                 *slot = Some(cur);
@@ -342,7 +364,8 @@ pub fn compute_vis_mod(tree: &ModuleTree, cur_mod: ModuleId, vis: VisKind, in_pa
             (VisKind::Super, if p.is_some() { p } else { ModuleId::ROOT })
         }
         VisKind::Restricted => {
-            let Some(raw) = in_path else { return (VisKind::Private, cur_mod) };
+            // The index does not tell the path, nor does the tree of a module. Code that compiles sees the item all the same.
+            let Some(raw) = in_path else { return (VisKind::Crate, ModuleId::ROOT) };
             let mut m = cur_mod;
             let mut first = true;
             for seg in raw.split("::").map(str::trim).filter(|s| !s.is_empty()) {

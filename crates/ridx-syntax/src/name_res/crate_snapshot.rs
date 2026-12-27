@@ -13,6 +13,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::attr::{eval_inner_attrs, eval_outer_attrs, EffectiveAttrs};
 use super::db::{CrateId, FileId, ItemDb, ModuleId, SourceDb};
@@ -23,7 +24,9 @@ use super::impl_resolve::resolve_local_impls_and_assocs;
 use super::mod_fingerprint::{file_mod_fingerprint, mod_trees_structurally_equal};
 use super::mod_tree::{ModuleTree, MOD_FLAG_INLINE, MOD_FLAG_NO_IMPLICIT_PRELUDE};
 use super::path_res::FileNameRes;
+use super::shared::Tables;
 use super::snapshot_incremental::CleanSolverBase;
+use crate::owned_tree::OwnedTree;
 use crate::parser::parse;
 use crate::sema_fn::norm_ident;
 use crate::syntax_kind::SyntaxKind as K;
@@ -33,6 +36,36 @@ struct DirtySnapshotBase {
     clean_collected: CollectedCrate,
     clean_file_mod_hashes: HashMap<FileId, u64>,
     clean_solver_base: CleanSolverBase,
+    /// The files with a `mod` line or a macro, up to [`MOST_TREES`] bytes of them. The others have nothing for the tree of modules but their place.
+    trees: HashMap<FileId, OwnedTree>,
+    plain: SyntaxTree<'static>,
+}
+
+/// How many bytes the files have whose trees are kept.
+const MOST_TREES: usize = 4 << 20;
+
+impl DirtySnapshotBase {
+    fn new(
+        db: &dyn ItemDb,
+        sources: &dyn SourceDb,
+        mod_tree: &ModuleTree,
+        clean_collected: CollectedCrate,
+        hashes: HashMap<FileId, u64>,
+        clean_solver_base: CleanSolverBase,
+    ) -> Self {
+        let plain = parse("");
+        let of_plain = file_mod_fingerprint(&plain, db, mod_tree.krate);
+        let (mut trees, mut size) = (HashMap::new(), 0);
+        // A small crate is read at once.
+        for (&file, _) in hashes.iter().filter(|(_, hash)| hashes.len() >= 16 && **hash != of_plain) {
+            let text = sources.file_text(file);
+            size += text.len();
+            if size <= MOST_TREES {
+                trees.insert(file, OwnedTree::new(Arc::new(text.to_string()), parse));
+            }
+        }
+        Self { clean_collected, clean_file_mod_hashes: hashes, clean_solver_base, trees, plain }
+    }
 }
 
 /// Pre-built clean crate snapshot accelerating single-file / dirty-files overlay updates
@@ -43,12 +76,14 @@ pub struct CrateSnapshot {
     pub(super) indexed_only: bool,
     dirty_base: Option<DirtySnapshotBase>,
     pub(super) ext_cache: RefCell<ExtScopeCache>,
+    /// The names of modules in the maps with other items.
+    tables: RefCell<Tables>,
 }
 
 impl CrateSnapshot {
     #[inline]
     pub(super) fn from_parts(mod_tree: ModuleTree, clean_def_map: CrateDefMap, ext_cache: ExtScopeCache) -> Self {
-        Self { mod_tree, clean_def_map, indexed_only: true, dirty_base: None, ext_cache: RefCell::new(ext_cache) }
+        Self { mod_tree, clean_def_map, indexed_only: true, dirty_base: None, ext_cache: RefCell::new(ext_cache), tables: RefCell::default() }
     }
 
     pub fn build_from_index_with_cache(db: &dyn ItemDb, krate: CrateId, ext_cache: ExtScopeCache) -> Option<Self> {
@@ -106,13 +141,8 @@ impl CrateSnapshot {
         let clean_file_mod_hashes = compute_mod_hashes(&mod_tree, db, sources, |fid| trees.get(&fid));
         drop(trees);
         let clean_solver_base = CleanSolverBase::build(db, &mod_tree, &clean_collected, &clean_def_map);
-        Self {
-            mod_tree,
-            clean_def_map,
-            indexed_only: false,
-            dirty_base: Some(DirtySnapshotBase { clean_collected, clean_file_mod_hashes, clean_solver_base }),
-            ext_cache: RefCell::new(ext_cache),
-        }
+        let base = DirtySnapshotBase::new(db, sources, &mod_tree, clean_collected, clean_file_mod_hashes, clean_solver_base);
+        Self { mod_tree, clean_def_map, indexed_only: false, dirty_base: Some(base), ext_cache: RefCell::new(ext_cache), tables: RefCell::default() }
     }
 
     /// Builds a clean snapshot (`mod_tree` + `clean_def_map`) parsing each reached `.rs` file once,
@@ -123,7 +153,7 @@ impl CrateSnapshot {
         let clean_collected = collect_crate_items(db, sources, &mod_tree, &[], |fid| trees.get(&fid));
         drop(trees);
         let clean_def_map = CrateDefMap::from_collected(db, &mod_tree, clean_collected, &[], &mut ext_cache);
-        Self { mod_tree, clean_def_map, indexed_only: false, dirty_base: None, ext_cache: RefCell::new(ext_cache) }
+        Self { mod_tree, clean_def_map, indexed_only: false, dirty_base: None, ext_cache: RefCell::new(ext_cache), tables: RefCell::default() }
     }
 
     /// Ensures the incremental dirty-overlay base tables are populated before calling [`Self::with_dirty_files`].
@@ -141,7 +171,7 @@ impl CrateSnapshot {
         let clean_file_mod_hashes = compute_mod_hashes(&self.mod_tree, db, clean_sources, |fid| trees.get(&fid));
         drop(trees);
         let clean_solver_base = CleanSolverBase::build(db, &self.mod_tree, &clean_collected, &self.clean_def_map);
-        self.dirty_base = Some(DirtySnapshotBase { clean_collected, clean_file_mod_hashes, clean_solver_base });
+        self.dirty_base = Some(DirtySnapshotBase::new(db, clean_sources, &self.mod_tree, clean_collected, clean_file_mod_hashes, clean_solver_base));
     }
 
     /// Same as [`Self::build_clean`], borrowing caller-cached [`SyntaxTree`]s when available.
@@ -158,25 +188,21 @@ impl CrateSnapshot {
         let clean_def_map = CrateDefMap::from_collected(db, &mod_tree, clean_collected.clone(), &[], &mut ext_cache);
         let clean_file_mod_hashes = compute_mod_hashes(&mod_tree, db, sources, &mut get_tree);
         let clean_solver_base = CleanSolverBase::build(db, &mod_tree, &clean_collected, &clean_def_map);
-        Self {
-            mod_tree,
-            clean_def_map,
-            indexed_only: false,
-            dirty_base: Some(DirtySnapshotBase { clean_collected, clean_file_mod_hashes, clean_solver_base }),
-            ext_cache: RefCell::new(ext_cache),
-        }
+        let base = DirtySnapshotBase::new(db, sources, &mod_tree, clean_collected, clean_file_mod_hashes, clean_solver_base);
+        Self { mod_tree, clean_def_map, indexed_only: false, dirty_base: Some(base), ext_cache: RefCell::new(ext_cache), tables: RefCell::default() }
     }
 
     /// Incrementally merges `dirty_files` from `overlay_sources` over the cached clean crate state.
     /// Returns `(Some(new_mod_tree), def_map)` only when a dirty edit altered `mod` declarations;
     /// returns `(None, def_map)` on the fast path (`self.mod_tree` remains valid as-is).
+    /// The map has the names of the modules, and not the imports that they came from (`uses`, `resolved_uses`, `diagnostics`).
     pub fn with_dirty_files<'t>(
         &self,
         db: &dyn ItemDb,
         overlay_sources: &dyn SourceDb,
         dirty_files: &[FileId],
         mut get_tree: impl FnMut(FileId) -> Option<&'t SyntaxTree<'t>>,
-    ) -> (Option<ModuleTree>, CrateDefMap) {
+    ) -> (Option<Arc<ModuleTree>>, CrateDefMap) {
         if dirty_files.is_empty() {
             let mut ext_c = self.ext_cache.borrow_mut();
             if let Some(base) = &self.dirty_base {
@@ -192,16 +218,26 @@ impl CrateSnapshot {
             let mut ext_c = self.ext_cache.borrow_mut();
             let dm = CrateDefMap::from_collected(db, &new_mt, coll, dirty_files, &mut ext_c);
             let changed = !mod_trees_structurally_equal(&self.mod_tree, &new_mt);
-            return (changed.then_some(new_mt), dm);
+            return (changed.then(|| Arc::clone(&dm.mod_tree)), dm);
         };
-        if Self::mod_structure_maybe_changed(&self.mod_tree, &base.clean_file_mod_hashes, db, overlay_sources, dirty_files, &mut get_tree) {
+        // What an included file declares is in a module of another file, which is to be read again. Of an `include!` that a macro makes the tree does not know.
+        let is_of_other = |&(file, module): &(FileId, ModuleId)| self.mod_tree.module(module).file != file && dirty_files.contains(&file);
+        let is_unknown = |file: &FileId| !self.mod_tree.file_to_modules.iter().any(|(known, _)| known == file);
+        let is_included = self.mod_tree.file_to_modules.iter().any(is_of_other) || base.clean_collected.local_impls.has_include() && dirty_files.iter().any(is_unknown);
+        if is_included || Self::mod_structure_maybe_changed(&self.mod_tree, &base.clean_file_mod_hashes, db, overlay_sources, dirty_files, &mut get_tree) {
             let root_file = self.mod_tree.module(ModuleId::ROOT).file;
-            let new_mt = ModuleTree::build_cached(db, overlay_sources, self.mod_tree.krate, root_file, &mut get_tree);
-            if !mod_trees_structurally_equal(&self.mod_tree, &new_mt) {
-                let coll = collect_crate_items(db, overlay_sources, &new_mt, dirty_files, &mut get_tree);
+            let of_plain = Some(file_mod_fingerprint(&base.plain, db, self.mod_tree.krate));
+            let plain = |file: FileId| (base.clean_file_mod_hashes.get(&file).copied() == of_plain).then_some(&base.plain);
+            let clean = |file: FileId| Some(file).filter(|file| !dirty_files.contains(file)).and_then(|file| base.trees.get(&file).map(OwnedTree::tree).or_else(|| plain(file)));
+            let new_mt = ModuleTree::build_cached(db, overlay_sources, self.mod_tree.krate, root_file, |file| get_tree(file).or_else(|| clean(file)));
+            if is_included || !mod_trees_structurally_equal(&self.mod_tree, &new_mt) {
+                let new_mt = new_mt.numbered_as(&self.mod_tree);
+                let clean = |file: FileId| Some(file).filter(|file| !dirty_files.contains(file)).and_then(|file| base.trees.get(&file).map(OwnedTree::tree));
+                let tree_of = |file| get_tree(file).or_else(|| clean(file));
+                let (coll, clean_use_map) = base.clean_collected.splice_tree(db, overlay_sources, (&self.mod_tree, &new_mt), dirty_files, tree_of);
                 let mut ext_c = self.ext_cache.borrow_mut();
-                let dm = CrateDefMap::from_collected(db, &new_mt, coll, dirty_files, &mut ext_c);
-                return (Some(new_mt), dm);
+                let dm = self.finish(CrateDefMap::from_collected_beside(db, &new_mt, coll, dirty_files, &mut ext_c, Some((&self.clean_def_map, &clean_use_map))));
+                return (Some(Arc::clone(&dm.mod_tree)), dm);
             }
         }
 
@@ -210,7 +246,19 @@ impl CrateSnapshot {
         let mut ext_c = self.ext_cache.borrow_mut();
         let mut map = base.clean_solver_base.solve_dirty(db, &self.mod_tree, &base.clean_collected, &self.clean_def_map, spliced, dirty_files, &mut ext_c);
         resolve_local_impls_and_assocs(&mut map, db, &self.mod_tree, &mut ext_c, next_seq);
-        (None, map)
+        drop(ext_c);
+        (None, self.finish(map))
+    }
+
+    /// `map`, one with other items, without what it has in common with the other maps of the crate.
+    fn finish(&self, mut map: CrateDefMap) -> CrateDefMap {
+        map.forget_imports();
+        let mut tables = self.tables.borrow_mut();
+        map.share_names(&self.clean_def_map, &mut tables);
+        if tables.len() > 4096 {
+            tables.retain(|_, table| table.strong_count() > 0);
+        }
+        map
     }
 
     /// Resolves the paths of `target_fn` and of what is around it in `st`, a file whose items are those on disk, against the

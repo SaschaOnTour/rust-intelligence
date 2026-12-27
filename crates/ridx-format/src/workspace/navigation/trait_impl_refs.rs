@@ -258,9 +258,8 @@ impl WorkspaceIndex {
                         continue;
                     }
                     let impl_path = reader.get_str(impl_def.path_offset());
-                    if let Some(impl_trait) =
-                        super::qualified_path::extract_impl_trait(impl_path).or_else(|| super::decl_lookup::find_enclosing_impl_trait_for_entry(reader, impl_def))
-                    {
+                    let of_impl = super::qualified_path::extract_impl_trait(impl_path).or_else(|| super::decl_lookup::find_enclosing_impl_trait_for_entry(reader, impl_def));
+                    if let Some(impl_trait) = of_impl {
                         if !is_one_of(reader, strip_generics(impl_trait), &std_cands) {
                             continue;
                         }
@@ -269,7 +268,8 @@ impl WorkspaceIndex {
                     }
                     let span = impl_def.span();
                     let file = reader.get_file(span.file_id());
-                    if multi_same_name
+                    if of_impl.is_none()
+                        && multi_same_name
                         && file != def.file
                         && defs.iter().any(|d| DefKind::from(d.kind) == DefKind::Trait && d.span().file_id() == span.file_id() && reader.get_str(d.name_offset()) == local_short)
                     {
@@ -321,12 +321,6 @@ impl WorkspaceIndex {
                 }
                 let span = impl_def.span();
                 let file = reader.get_file(span.file_id());
-                if multi_same_name
-                    && file != def.file
-                    && defs.iter().any(|d| DefKind::from(d.kind) == DefKind::Trait && d.span().file_id() == span.file_id() && reader.get_str(d.name_offset()) == local_short)
-                {
-                    continue;
-                }
                 if for_rename && def.kind == DefKind::AssocTy {
                     assoc_files.push((i, span.file_id()));
                 }

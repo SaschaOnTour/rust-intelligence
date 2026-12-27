@@ -11,11 +11,15 @@
 //! Multi-segment path walker and glob expander across local modules, external indexed crates,
 //! enums, preludes, and builtin primitives.
 
+use std::collections::HashMap;
+
 use super::db::{GlobalDefId, ItemDb, ItemKind, ModuleId, NsMask, VisKind};
 use super::def_map::{extern_crate_binding, local_mod_binding, CrateDefMap};
 use super::ext_scope::ExtScopeCache;
+use super::ident_key::IdentKey;
 use super::mod_tree::ModuleTree;
 use super::per_ns::{BindingOrigin, LocalItemId, PerNs, PrimTy, ResolvedBinding};
+use super::shared::Shared;
 use super::use_tree::{FlatUse, PathAnchor};
 use crate::sema_fn::norm_ident;
 
@@ -178,9 +182,17 @@ fn lookup_in_container(map: &CrateDefMap, db: &dyn ItemDb, mod_tree: &ModuleTree
     }
 }
 
-pub(super) fn apply_glob_use(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &ModuleTree, ext_cache: &mut ExtScopeCache, uidx: usize) -> bool {
+/// Gives the module of the import `uidx`, a `use …::*` of `target_pns`, the names that this one brings now, without those that `waits` holds for. Returns
+/// whether it has more of them than before.
+pub(super) fn apply_glob_use(
+    map: &mut CrateDefMap,
+    db: &dyn ItemDb,
+    mod_tree: &ModuleTree,
+    ext_cache: &mut ExtScopeCache,
+    (uidx, target_pns): (usize, PerNs),
+    waits: &mut dyn FnMut(&IdentKey) -> bool,
+) -> bool {
     let u = map.uses.uses[uidx];
-    let target_pns = resolve_use_leaf(map, db, mod_tree, ext_cache, &u);
     let Some(container) = binding_to_container(target_pns.types) else {
         return false;
     };
@@ -193,16 +205,17 @@ pub(super) fn apply_glob_use(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &
     let dst_idx = u.module.0 as usize;
     let mut changed = false;
 
-    let merge_entry = |dst: &mut std::collections::HashMap<super::ident_key::IdentKey, PerNs>, name: &str, pns: PerNs| -> bool {
-        let rebound = pns.rebind(u.vis, u.vis_mod, BindingOrigin::Glob);
-        if let Some(slot) = dst.get_mut(name) {
-            slot.merge_glob(rebound)
-        } else {
-            let mut slot = PerNs::EMPTY;
-            let ch = slot.merge_glob(rebound);
-            dst.insert(super::ident_key::IdentKey::new(name), slot);
-            ch
+    let mut merge_entry = |dst: &mut Shared<HashMap<IdentKey, PerNs>>, name: &IdentKey, pns: PerNs| -> bool {
+        let known = dst.get(name).copied();
+        let mut slot = known.unwrap_or(PerNs::EMPTY);
+        if !slot.merge_glob(pns.by_glob(u.vis, u.vis_mod)) || waits(name) {
+            return false;
         }
+        match dst.get_mut(name).filter(|_| known.is_some()) {
+            Some(known) => *known = slot,
+            None => _ = dst.insert(name.clone(), slot),
+        }
+        true
     };
 
     match container {
@@ -223,9 +236,11 @@ pub(super) fn apply_glob_use(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &
             }
         }
         Container::ExtMod(mdef) => {
-            let ext_sc = ext_cache.module_scope(db, mdef);
-            let dst = &mut map.scopes[dst_idx].entries;
-            for (k, &pns) in &ext_sc.entries {
+            let (ext, dst) = (&ext_cache.module_scope(db, mdef).entries, &mut map.scopes[dst_idx].entries);
+            if ext.len() / 4 > dst.len() {
+                return take_all(dst, ext, &|pns| pns.by_glob(u.vis, u.vis_mod), waits);
+            }
+            for (k, &pns) in ext {
                 changed |= merge_entry(dst, k, pns);
             }
         }
@@ -255,11 +270,32 @@ pub(super) fn apply_glob_use(map: &mut CrateDefMap, db: &dyn ItemDb, mod_tree: &
                     ambiguous: false,
                 };
                 let pns = PerNs::from_binding(b, ItemKind::Variant.ns_mask(vit.has_value_ctor));
-                changed |= merge_entry(dst, vname, pns);
+                changed |= merge_entry(dst, &IdentKey::new(vname), pns);
             }
         }
     }
     changed
+}
+
+/// Adds the names of `ext`, many more than `names` has, each as `taken` gives it. A copy of the table takes a small part of the time that adding one after the
+/// other does. Returns whether there is something new.
+fn take_all(names: &mut Shared<HashMap<IdentKey, PerNs>>, ext: &HashMap<IdentKey, PerNs>, taken: &dyn Fn(PerNs) -> PerNs, waits: &mut dyn FnMut(&IdentKey) -> bool) -> bool {
+    let mut all = ext.clone();
+    all.retain(|name, pns| {
+        let brought = taken(std::mem::replace(pns, PerNs::EMPTY));
+        pns.merge_glob(brought) && !waits(name)
+    });
+    let mut is_changed = false;
+    for (name, known) in names.iter() {
+        let mut slot = *known;
+        is_changed |= all.get(name).is_some_and(|&brought| slot.merge_glob(brought));
+        all.insert(name.clone(), slot);
+    }
+    is_changed |= all.len() > names.len();
+    if is_changed {
+        *names = all.into();
+    }
+    is_changed
 }
 
 pub(super) fn step_super(tree: &ModuleTree, mut cur: ModuleId, count: u16) -> ModuleId {
@@ -284,9 +320,9 @@ pub(super) fn apply_glob_to_entries(
     rib: &mut super::body_ribs::BlockItemRib,
 ) {
     let super::body_ribs::BlockItemRib { entries: dst, enum_variants: block_enum_vars, .. } = rib;
-    let put = |dst: &mut std::collections::HashMap<super::ident_key::IdentKey, PerNs>, name: &str, pns: PerNs| {
-        let rebound = pns.rebind(VisKind::Private, from_mod, BindingOrigin::Glob);
-        dst.entry(super::ident_key::IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_glob(rebound);
+    let put = |dst: &mut HashMap<IdentKey, PerNs>, name: &str, pns: PerNs| {
+        let rebound = pns.by_glob(VisKind::Private, from_mod);
+        dst.entry(IdentKey::new(name)).or_insert(PerNs::EMPTY).merge_glob(rebound);
     };
     if let Some(tb) = target_type.filter(|b| b.kind == ItemKind::Enum) {
         if block_enum_vars.iter().any(|(edef, ..)| *edef == tb.def) {

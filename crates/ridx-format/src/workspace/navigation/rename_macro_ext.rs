@@ -16,6 +16,64 @@ use crate::raw_names::{columns, places};
 use crate::workspace::TargetKind;
 use std::collections::HashSet;
 
+/// How many lines the header of an `impl` can have.
+const HEADER: usize = 12;
+
+/// The `impl`s in the text of a procedural macro that declare an item: `impl #generics #path::SystemParam for #name { type Item = …; }`.
+struct QuotedImpls<'t> {
+    lines: &'t [&'t str],
+    /// The traits that these are of.
+    declare_it: HashSet<String>,
+}
+
+impl<'t> QuotedImpls<'t> {
+    fn with(lines: &'t [&'t str], item: &str) -> Self {
+        let code = |line: usize| lines[line].split("//").next().unwrap_or_default();
+        let declares = |line: &str| places(line, item).any(|place| line[..place.start].trim_end().ends_with("type"));
+        let declare_it = (0..lines.len()).filter(|&line| declares(code(line))).filter_map(|line| trait_around(lines, line)).collect();
+        Self { lines, declare_it }
+    }
+
+    /// Whether the item behind `before` in a line, given by its number, is one of another trait than `of`.
+    fn is_of_another(&self, (before, line): (&str, usize), of: &str) -> bool {
+        let around = trait_around(self.lines, line).filter(|around| around != of);
+        // Behind `Self::` it can be an item of a trait above that of the `impl`, which has none of its own then.
+        around.is_some_and(|around| before.ends_with("type") || before.ends_with("fn") || before.ends_with("Self::") && self.declare_it.contains(&around))
+    }
+}
+
+/// The name of the trait in the header of the `impl` around the line with the number `line`: `impl #generics #path::SystemParam<#a> for #name #where {`.
+fn trait_around(lines: &[&str], line: usize) -> Option<String> {
+    let above = opened_around(lines, line)?;
+    let is_impl = |number: &usize| lines[*number].trim_start().trim_start_matches("unsafe ").starts_with("impl");
+    let is_of_header = |number: &usize| *number == above || !lines[*number].contains(['}', ';']);
+    let Some(start) = (0..=above).rev().take(HEADER).take_while(is_of_header).find(is_impl) else { return trait_around(lines, above) };
+    let header = lines[start..=above].join(" ");
+    let (before, _) = header.split_once(" for ")?;
+    // Without its arguments, which can have paths of their own.
+    let mut depth = 0i32;
+    let mut name = String::new();
+    for c in before.chars().rev() {
+        depth += i32::from(c == '>') - i32::from(c == '<');
+        name.extend(Some(c).filter(|c| depth == 0 && *c != '<'));
+    }
+    let name: String = name.chars().rev().collect();
+    let name = name.split_whitespace().last()?.rsplit("::").next()?.to_string();
+    name.starts_with(char::is_uppercase).then_some(name)
+}
+
+/// The number of the line with the brace that opens the block around the line with the number `line`.
+fn opened_around(lines: &[&str], line: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    (0..line).rev().find(|&number| {
+        let code = lines[number].split("//").next().unwrap_or_default();
+        code.bytes().rev().any(|b| {
+            depth += i32::from(b == b'}') - i32::from(b == b'{');
+            depth < 0
+        })
+    })
+}
+
 impl WorkspaceIndex {
     pub(super) fn expand_trait_proc_macro_refs<'a>(
         &'a self,
@@ -64,7 +122,9 @@ impl WorkspaceIndex {
                 if !pmf.content.contains("quote") || !pmf.content.contains(trait_short) || !pmf.content.contains(item_name) {
                     continue;
                 }
-                for (l_idx, ln) in pmf.content.lines().enumerate() {
+                let lines: Vec<&str> = pmf.content.lines().collect();
+                let impls = QuotedImpls::with(&lines, item_name);
+                for (l_idx, &ln) in lines.iter().enumerate() {
                     let (code, ln_1) = (ln.split("//").next().unwrap_or(ln), (l_idx + 1) as u32);
                     for place in places(code, item_name) {
                         let (before, after) = (code[..place.start].trim_end(), code[place.end..].trim_start());
@@ -77,7 +137,7 @@ impl WorkspaceIndex {
                                 || (before.ends_with("Self::") && pmf.content.contains(&format!("type {item_name}")))
                                 || (before.ends_with(">::") && before.contains(trait_short))
                         };
-                        if pm_matched {
+                        if pm_matched && !impls.is_of_another((before, l_idx), trait_short) {
                             let (from, to) = columns(ln, &place);
                             push_ref(pm_ri, pm_fid, crate::format::Span::new(pm_fid, ln_1, from, ln_1, to), false, seen_locs, out_refs);
                         }
@@ -178,5 +238,41 @@ impl WorkspaceIndex {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_in_a_quoted_impl_is_of_its_trait() {
+        let text = "quote! {
+    unsafe impl<#generics> #path::system::SystemParam for
+        #name <#(#lifetimes,)*> #where_clause
+    {
+        type Item<'w> = #name;
+        fn get(state: &Self::State) -> Self::Item<'w> {}
+    }
+    impl #generics #path::query::QueryData
+        for #name {
+        type Item<'w> = #item;
+    }
+    impl #generics #path::query::Contiguous for #name {
+        // type Item<'w> = u8;
+        fn get(item: Self::Item<'w>) {}
+    }
+}
+";
+        let lines: Vec<&str> = text.lines().collect();
+        let impls = QuotedImpls::with(&lines, "Item");
+        let is_other = |mark: &str, of: &str| {
+            let line = lines.iter().position(|line| line.contains(&mark.replace('|', ""))).unwrap();
+            let at = lines[line].find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap();
+            impls.is_of_another((lines[line][..at].trim_end(), line), of)
+        };
+        assert_eq!(["type |Item<'w> = #name", "-> Self::|Item", "type |Item<'w> = #item", "item: Self::|Item"].map(|mark| is_other(mark, "QueryData")), [true, true, false, false]);
+        assert_eq!(["type |Item<'w> = #name", "-> Self::|Item", "type |Item<'w> = #item", "fn |get(state"].map(|mark| is_other(mark, "SystemParam")), [false, false, true, false]);
+        assert!(is_other("fn |get(item", "SystemParam"));
     }
 }

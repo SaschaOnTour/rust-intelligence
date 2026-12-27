@@ -81,7 +81,13 @@ pub struct TextItems<'a> {
 
 /// `arena` and `vars` as one table while `ask` is answered.
 fn in_table<R>(arena: &mut InferTyArena, vars: &mut UnionFindTable, ask: impl FnOnce(&mut InferenceTable) -> R) -> R {
-    let mut table = InferenceTable { arena: std::mem::replace(arena, InferTyArena::hollow()), vars: std::mem::take(vars), gid_scratch: Vec::new(), nested_impls: 0 };
+    let mut table = InferenceTable {
+        arena: std::mem::replace(arena, InferTyArena::hollow()),
+        vars: std::mem::take(vars),
+        gid_scratch: Vec::new(),
+        nested_impls: 0,
+        projecting: Default::default(),
+    };
     let answer = ask(&mut table);
     (*arena, *vars) = (table.arena, table.vars);
     answer

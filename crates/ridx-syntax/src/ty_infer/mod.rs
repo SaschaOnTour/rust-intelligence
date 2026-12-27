@@ -90,6 +90,8 @@ pub struct InferenceTable {
     pub(crate) gid_scratch: Vec<crate::name_res::GlobalDefId>,
     /// How many `impl`s are being looked into, each for the sake of the one before.
     pub(crate) nested_impls: u8,
+    /// The associated types that these are looked into for, by their numbers. 0 for one that is looked into for another reason.
+    pub(crate) projecting: [u64; MAX_NESTED_IMPLS as usize],
 }
 
 /// Two `impl`s that need each other would be looked into forever.
@@ -101,7 +103,13 @@ impl InferenceTable {
     }
 
     pub fn with_capacity(arena_cap: usize, var_cap: usize) -> Self {
-        Self { arena: InferTyArena::with_capacity(arena_cap), vars: UnionFindTable::with_capacity(var_cap), gid_scratch: Vec::with_capacity(48), nested_impls: 0 }
+        Self {
+            arena: InferTyArena::with_capacity(arena_cap),
+            vars: UnionFindTable::with_capacity(var_cap),
+            gid_scratch: Vec::with_capacity(48),
+            nested_impls: 0,
+            projecting: Default::default(),
+        }
     }
 
     /// Resets all dynamic types and inference variables while keeping allocated buffers.
@@ -111,6 +119,15 @@ impl InferenceTable {
         self.vars.clear();
         self.gid_scratch.clear();
         self.nested_impls = 0;
+        self.projecting = Default::default();
+    }
+
+    /// Whether `ty` is the associated type `of`, by its trait and its number, of `self_ty`: `<self_ty as Trait<args>>::Name`.
+    pub(crate) fn is_projection(&mut self, ty: InferTyId, of: (crate::name_res::GlobalDefId, crate::name_res::GlobalDefId), self_ty: InferTyId, args: &[InferTyId]) -> bool {
+        let InferTyKind::Alias { trait_def, assoc_def, self_ty: own, args: own_args } = self.arena.kind(ty) else { return false };
+        let mut is_same = |one: InferTyId, other: InferTyId| self.vars.shallow_resolve(&self.arena, one) == self.vars.shallow_resolve(&self.arena, other);
+        let is_of_it = (trait_def, assoc_def) == of && own_args.len as usize == args.len() && is_same(own, self_ty);
+        is_of_it && self.arena.slice(own_args).iter().zip(args).all(|(&one, &other)| is_same(one, other))
     }
 
     #[inline]

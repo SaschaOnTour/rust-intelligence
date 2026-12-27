@@ -143,7 +143,7 @@ impl WorkspaceIndex {
     }
 
     /// The kinds and full paths of what the index has under the name `name` at this place.
-    fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
+    pub(super) fn named_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Vec<(DefKind, Cow<'_, str>)> {
         let mut all = Vec::new();
         for &(idx, fid) in files {
             let reader = &self.readers[idx];

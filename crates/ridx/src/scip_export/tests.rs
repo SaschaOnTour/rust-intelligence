@@ -37,6 +37,13 @@ pub fn r#loop() {}
 #[allow(non_snake_case)]
 pub mod HTTP { pub fn get() {} }
 pub fn first(second: u32) -> u32 { second } pub fn second() {}
+pub mod wire {
+    pub struct Wire {
+        pub(in crate::wire) id: u32,
+    }
+}
+pub fn r#mut() {}
+pub static mut COUNT: u32 = 0;
 "#;
 const LIB: &str = "pub use my_shapes::metre as one;\npub mod user;\n";
 const USER: &str = r#"use crate::one as meter;
@@ -291,4 +298,8 @@ fn test_items_and_locals_carry_their_signature() {
     assert_eq!(printed(shapes, " my_shapes/first()."), "pub fn first(second: u32) -> u32");
     let second = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/second().")).expect("no information on second");
     assert_eq!(second.signature_documentation.text, "", "{second:?}");
+    // A visibility with a path, a raw identifier that is a keyword, a static that is mutable.
+    assert_eq!(printed(shapes, " my_shapes/wire/Wire#id."), "pub(in crate::wire) id: u32");
+    assert_eq!(printed(shapes, " my_shapes/`r#mut`()."), "pub fn r#mut()");
+    assert_eq!(printed(shapes, " my_shapes/COUNT."), "pub static mut COUNT: u32 = 0");
 }

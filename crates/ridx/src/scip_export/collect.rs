@@ -100,19 +100,30 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-/// The words of a visibility, before the name of a field or the first word of a variant.
-const VISIBILITY: [&str; 5] = ["pub", "crate", "super", "self", "in"];
 /// The words a name of an item follows.
 const ITEM_WORDS: [&str; 8] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static"];
+
+/// `decl` without the visibility it starts with: `pub`, `pub(crate)`, `pub(in crate::m)`.
+fn without_visibility(decl: &str) -> &str {
+    let decl = decl.trim_start();
+    let rest = decl.strip_prefix("pub").filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    let Some(rest) = rest.map(str::trim_start) else { return decl };
+    rest.strip_prefix('(').and_then(|inner| inner.split_once(')')).map_or(rest, |(_, after)| after.trim_start())
+}
 
 /// Whether `decl`, a declaration as the hover shows it, declares `name`. The hover reads the first item that starts on
 /// the line, so for `fn first(second: u32) {} fn second() {}` it gives `second` the declaration of `first`.
 fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
-    let words: Vec<&str> = decl.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#')).filter(|w| !w.is_empty()).map(bare).collect();
+    // As written: the raw identifier `r#mut` is not the word `mut`.
+    let words: Vec<&str> = without_visibility(decl).split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#')).filter(|w| !w.is_empty()).collect();
+    let is_name = |word: &str| bare(word) == bare(name);
     match kind {
-        // `pub radius: f64`, `Circle { pub r: f64 }`.
-        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.iter().find(|w| !VISIBILITY.contains(w)) == Some(&bare(name)),
-        _ => words.iter().filter(|w| **w != "mut").collect::<Vec<_>>().windows(2).any(|w| ITEM_WORDS.contains(w[0]) && *w[1] == bare(name)),
+        // `radius: f64`, `Circle { pub r: f64 }`.
+        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.first().is_some_and(|w| is_name(w)),
+        _ => {
+            let after_keyword = words.windows(2).any(|w| ITEM_WORDS.contains(&w[0]) && is_name(w[1]));
+            after_keyword || words.windows(3).any(|w| w[0] == "static" && w[1] == "mut" && is_name(w[2]))
+        }
     }
 }
 

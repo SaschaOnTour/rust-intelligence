@@ -29,12 +29,16 @@ impl Source {
         Self { text, lines }
     }
 
+    /// Start of a compiler line, excluding a leading byte order mark.
+    pub(super) fn line_start(&self, line: u32) -> Option<usize> {
+        let start = *self.lines.get(line.checked_sub(1)? as usize)?;
+        Some(if line == 1 && self.text.starts_with('\u{feff}') { start + 3 } else { start })
+    }
+
     /// The byte offset of the 1-based line and character column the compiler gives.
     fn offset(&self, line: u32, col: u32) -> Option<usize> {
-        let start = *self.lines.get(line.checked_sub(1)? as usize)?;
+        let start = self.line_start(line)?;
         let end = self.lines.get(line as usize).copied().unwrap_or(self.text.len());
-        // The compiler does not count a byte order mark.
-        let start = if line == 1 && self.text.starts_with('\u{feff}') { start + 3 } else { start };
         let row = &self.text[start..end];
         let chars = col.checked_sub(1)? as usize;
         row.char_indices().map(|(i, _)| i).chain([row.len()]).nth(chars).map(|i| start + i)

@@ -18,10 +18,11 @@ mod symbols;
 #[cfg(test)]
 mod tests;
 
+use crate::lsp::intelligence::hover_render::declaration_at;
 use collect::{Collected, Collector, File};
 use protobuf::{CodedOutputStream, EnumOrUnknown, Message, MessageField};
-use ridx_format::WorkspaceIndex;
-use scip::types::{Document, Metadata, Occurrence, PositionEncoding, Relationship, SymbolInformation, SymbolRole, TextEncoding, ToolInfo};
+use ridx_format::{DefKind, WorkspaceIndex};
+use scip::types::{Document, Metadata, Occurrence, PositionEncoding, Relationship, Signature, SymbolInformation, SymbolRole, TextEncoding, ToolInfo};
 use source::{Place, Shape};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter};
@@ -105,6 +106,7 @@ fn information(collected: &Collected, id: u32) -> SymbolInformation {
     if let Some(info) = collected.infos.get(&id) {
         out.display_name = info.name.clone();
         out.kind = EnumOrUnknown::new(symbols::information_kind(info.kind, info.of_trait, info.takes_self));
+        out.signature_documentation = info.signature.as_deref().map(signature).into();
     }
     for &(to, uses) in collected.relations.get(&id).into_iter().flatten() {
         let mut relation = Relationship::new();
@@ -115,6 +117,26 @@ fn information(collected: &Collected, id: u32) -> SymbolInformation {
     }
     out.relationships.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     out
+}
+
+/// What the hover shows of a symbol, as `SymbolInformation.signature_documentation`.
+fn signature(text: &str) -> Signature {
+    let mut out = Signature::new();
+    out.language = "rust".into();
+    out.text = text.into();
+    out
+}
+
+/// A local whose type the index has: `let mut total: u32` or `side: Side`, as the hover shows it.
+fn local_information(file: &File, symbol: &str, at: (u32, u32)) -> Option<SymbolInformation> {
+    let source = &file.source;
+    let name = &source.text[source.name_at(at.0, at.1)?];
+    let text = declaration_at(DefKind::Local, name, (source.line_start(at.0)?, at.1), &source.text, Some(file.local_types.get(&at)?))?;
+    let mut out = SymbolInformation::new();
+    out.symbol = symbol.into();
+    out.display_name = name.trim_start_matches("r#").into();
+    out.signature_documentation = MessageField::some(signature(&text));
+    Some(out)
 }
 
 /// A range as SCIP writes it: three numbers on one line, four over several.
@@ -173,6 +195,7 @@ fn document(file: &File, collected: &Collected) -> Document {
         document.occurrences.push(o);
     }
     document.symbols = named.into_iter().map(|id| information(collected, id)).collect();
+    document.symbols.extend(local.iter().filter_map(|(at, symbol)| local_information(file, symbol, *at)));
     document.symbols.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     document
 }

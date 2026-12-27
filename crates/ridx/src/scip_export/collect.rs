@@ -13,6 +13,7 @@
 use super::relations::Relation;
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
+use crate::lsp::intelligence::hover_render::declaration_at;
 use ridx_format::{canonicalize_best_effort, item_path, normalized_source_hash, DefEntry, DefKind, RefEntry, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub(super) struct File {
     pub uses: HashSet<Use>,
     /// Position of a local's use, and of the binding it names.
     pub locals: HashSet<((u32, u32), (u32, u32))>,
+    /// The type the index has for a binding, by its position.
+    pub local_types: HashMap<(u32, u32), String>,
 }
 
 /// What `SymbolInformation` says of a symbol.
@@ -43,6 +46,8 @@ pub(super) struct Info {
     pub of_trait: bool,
     pub takes_self: bool,
     pub external: bool,
+    /// The declaration as the hover shows it (`fn total(side: Side) -> u32`), for an item of the exported directory.
+    pub signature: Option<String>,
 }
 
 struct Definition<'a> {
@@ -93,6 +98,51 @@ fn is_local(kind: DefKind) -> bool {
 
 fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `decl`, a declaration as the hover shows it, declares `name`. The hover reads the first item that starts on
+/// the line, so for `fn first(second: u32) {} fn second() {}` it gives `second` the declaration of `first`.
+fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
+    // A method of a generic `impl` has the `impl` on the line above, where `impl<const N: usize>` would name `N`.
+    let is_impl = |line: &&str| line.strip_prefix("impl").is_some_and(|rest| !rest.starts_with(is_word_char));
+    let decl = decl.lines().skip_while(is_impl).collect::<Vec<_>>().join("\n");
+    let tokens = ridx_syntax::lex(&decl);
+    let mut words = tokens.iter().filter(|t| !t.is_trivia()).map(|t| t.text(&decl)).peekable();
+    if words.next_if_eq(&"pub").is_some() && words.next_if_eq(&"(").is_some() {
+        words.find(|&word| word == ")");
+    }
+    // Match the introducing keyword for this kind. In `const unsafe extern "C" fn safe`, only `fn` introduces the name.
+    let declared = match kind {
+        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.next(),
+        _ => {
+            let keyword = match kind {
+                DefKind::Fn | DefKind::AssocFn => "fn",
+                DefKind::Struct => "struct",
+                DefKind::Union => "union",
+                DefKind::Enum => "enum",
+                DefKind::Trait | DefKind::TraitAlias => "trait",
+                DefKind::TyAlias | DefKind::AssocTy => "type",
+                DefKind::Const | DefKind::AssocConst => "const",
+                DefKind::Static => "static",
+                _ => return false,
+            };
+            // Never match a nested keyword such as the const parameter in `fn f<const N: usize>()`.
+            let qualifier = |word: &str| matches!(word, "async" | "const" | "unsafe" | "extern" | "safe" | "auto" | "default") || word.contains('"');
+            let introducer = words.find(|&word| word == keyword || !qualifier(word));
+            if introducer != Some(keyword) {
+                return false;
+            }
+            match words.next() {
+                Some("mut") if kind == DefKind::Static => words.next(),
+                word => word,
+            }
+        }
+    };
+    declared.is_some_and(|word| bare(word) == bare(name))
 }
 
 /// The item of a place that a target calls `path`: a file several targets compile has the path only one of them gives.
@@ -190,7 +240,7 @@ impl<'a> Collector<'a> {
                 return None;
             };
             let hash = normalized_source_hash(text.as_bytes());
-            self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new() });
+            self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new(), local_types: HashMap::new() });
             Some(self.out.files.len() as u32 - 1)
         });
         self.by_path.insert(path, file);
@@ -245,7 +295,13 @@ impl<'a> Collector<'a> {
             let package = self.packages.entry(d.reader).or_insert_with(|| package(ws, d.reader));
             let id = self.out.symbols.unique(symbol(package, krate, d.path, d.kind, kind_of), krate);
             let of_trait = item_path::to_root(d.path, krate).rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
-            let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false };
+            let source = &self.out.files[d.file as usize].source;
+            let signature = source
+                .line_start(d.line)
+                .filter(|_| d.named)
+                .and_then(|start| declaration_at(d.kind, d.name, (start, d.col), &source.text, None))
+                .filter(|decl| declares(decl, d.kind, d.name));
+            let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false, signature };
             self.out.infos.insert(id, info);
             at.push((d.path, id));
             if d.named {
@@ -283,7 +339,13 @@ impl<'a> Collector<'a> {
         if is_local(kind) {
             let source = &self.out.files[target as usize].source;
             if target == file && source.name_at(at.0, at.1).is_some_and(|n| bare(&source.text[n]) == name) {
-                self.out.files[file as usize].locals.insert(((place.0, place.1), at));
+                let f = &mut self.out.files[file as usize];
+                f.locals.insert(((place.0, place.1), at));
+                // The entry around a type or const parameter is that of the code that holds it, not its own.
+                let ty = || reader.type_entry_at_file_id(span.file_id(), at.0, at.1);
+                if let Some((ty, _)) = (kind == DefKind::Local && !f.local_types.contains_key(&at)).then(ty).flatten() {
+                    f.local_types.entry(at).or_insert_with(|| ty.to_string());
+                }
             }
             return;
         }
@@ -317,7 +379,7 @@ impl<'a> Collector<'a> {
             &*self.kinds.entry(u).or_insert_with(all)
         });
         let id = self.out.symbols.shared(symbol(package, krate, path, kind, |p| kinds.and_then(|k| k.get(p)).copied()));
-        self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true });
+        self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true, signature: None });
         id
     }
 }

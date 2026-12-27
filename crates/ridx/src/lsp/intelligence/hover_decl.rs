@@ -36,10 +36,8 @@ pub(crate) fn skip_trivia(src: &str, mut at: usize) -> usize {
         while at < b.len() && b[at].is_ascii_whitespace() {
             at += 1;
         }
-        if src[at..].starts_with("//") {
-            at = src[at..].find('\n').map_or(src.len(), |e| at + e + 1);
-        } else if src[at..].starts_with("/*") {
-            at = src[at + 2..].find("*/").map_or(src.len(), |e| at + 2 + e + 2);
+        if let Some(end) = (at < b.len()).then(|| comment_end(b, at)).flatten() {
+            at = end + 1;
         } else if src[at..].starts_with("#[") || src[at..].starts_with("#![") {
             at = matching_close(src, at + src[at..].find('[').unwrap_or(0)).map_or(src.len(), |e| e + 1);
         } else {
@@ -78,7 +76,22 @@ fn matching_close(src: &str, open: usize) -> Option<usize> {
 fn comment_end(b: &[u8], i: usize) -> Option<usize> {
     match (b[i], b.get(i + 1)) {
         (b'/', Some(b'/')) => Some(b[i..].iter().position(|&c| c == b'\n').map_or(b.len() - 1, |e| i + e)),
-        (b'/', Some(b'*')) => Some(b[i + 2..].windows(2).position(|w| w == b"*/").map_or(b.len() - 1, |e| i + 2 + e + 1)),
+        (b'/', Some(b'*')) => {
+            let (mut depth, mut j) = (1, i + 2);
+            while j + 1 < b.len() {
+                match &b[j..j + 2] {
+                    b"/*" => depth += 1,
+                    b"*/" if depth == 1 => return Some(j + 1),
+                    b"*/" => depth -= 1,
+                    _ => {
+                        j += 1;
+                        continue;
+                    }
+                }
+                j += 2;
+            }
+            Some(b.len() - 1)
+        }
         _ => None,
     }
 }
@@ -100,7 +113,7 @@ pub(crate) fn header_end(src: &str, start: usize) -> (usize, Option<u8>) {
     while i < b.len() {
         match b[i] {
             b'"' => i = skip_string(b, i),
-            b'/' if b.get(i + 1) == Some(&b'/') => i = src[i..].find('\n').map_or(b.len(), |e| i + e),
+            b'/' => i = comment_end(b, i).unwrap_or(i),
             b'-' if b.get(i + 1) == Some(&b'>') => i += 1,
             b'=' if b.get(i + 1) == Some(&b'>') => i += 1,
             b'(' | b'[' => paren += 1,
@@ -120,18 +133,20 @@ pub(crate) fn header_end(src: &str, start: usize) -> (usize, Option<u8>) {
 /// Whitespace collapsed to single spaces, without the spaces just inside brackets or before commas, and without a
 /// trailing comma before a closing bracket: `(\n    a: T,\n)` becomes `(a: T)`.
 pub(crate) fn collapse(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let code = strip_comment(line).trim();
-        if code.is_empty() {
-            continue;
+    // Lex the whole header so a `//` in a string or a multiline block comment stays inside its token.
+    let mut stripped = String::new();
+    let header = if text.contains("//") {
+        for token in ridx_syntax::lex(text) {
+            let part = token.text(text);
+            if !part.starts_with("//") {
+                stripped.push_str(part);
+            }
         }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(code);
-    }
-    let mut s = without_attributes(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+        &stripped
+    } else {
+        text
+    };
+    let mut s = without_attributes(header).split_whitespace().collect::<Vec<_>>().join(" ");
     for (from, to) in [("[const] ", ""), ("~const ", "")] {
         s = s.replace(from, to);
     }

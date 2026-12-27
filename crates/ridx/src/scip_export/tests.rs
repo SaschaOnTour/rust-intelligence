@@ -36,6 +36,34 @@ impl From<Side> for Vec<u32> { fn from(s: Side) -> Self { vec![s.0] } }
 pub fn r#loop() {}
 #[allow(non_snake_case)]
 pub mod HTTP { pub fn get() {} }
+pub fn first(second: u32) -> u32 { second } pub fn second() {}
+pub mod wire {
+    pub struct Wire {
+        pub(in crate::wire) id: u32,
+    }
+}
+pub fn r#mut() {}
+pub static mut COUNT: u32 = 0;
+pub fn third(callback: fn(fourth: u32)) { callback(1) } pub fn fourth() {}
+pub const unsafe extern "C" fn konst() {}
+pub struct C;
+pub struct Boxed<T, const N: usize>(pub [T; N]);
+impl<T, const N: usize> Boxed<T, N> {
+    pub fn unwrap(self) -> [T; N] { self.0 }
+}
+impl Default for C {
+    fn default() -> Self { C }
+}
+pub fn union() {}
+pub fn safe() {}
+pub /* scope */ (crate) fn scoped() {}
+pub fn commented(a: u8 /* outer /* inner */ { // harmless */) -> u8 { a }
+pub extern r"C" fn raw_abi() {}
+pub fn array<const N: usize>() {} pub const N: usize = 1;
+pub fn /* comment */ documented() {}
+pub struct Frames {
+    impl_stack: u32,
+}
 "#;
 const LIB: &str = "pub use my_shapes::metre as one;\npub mod user;\n";
 const USER: &str = r#"use crate::one as meter;
@@ -44,6 +72,10 @@ pub fn total(side: Side) -> u32 {
     let ж = side.area(); let sum = ж + meter();
     my_shapes::r#loop(); my_shapes::HTTP::get();
     double!(sum)
+}
+pub fn outer() -> u32 {
+    fn id<T: Copy, const N: usize>(x: T) -> T { let _ = N; x }
+    id::<u32, 1>(1)
 }
 "#;
 
@@ -263,4 +295,64 @@ fn test_a_member_is_exported_alone_and_a_changed_file_is_left_out() {
     assert_eq!(std::fs::read(&output).unwrap(), before);
     let left: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(".tmp.")).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// What the hover shows of a symbol, and of a local the type the index has, for tools that read types from the file.
+#[test]
+fn test_items_and_locals_carry_their_signature() {
+    let _lock = lock_indexer_test();
+    let Some((dir, root, ws)) = indexed("ridx_scip_signatures") else { return };
+    let output = dir.0.join("out.scip");
+    export(&ws, &root, &output).unwrap();
+    let index = read(&output);
+    let (shapes, user) = (doc(&index, "shapes/src/lib.rs"), doc(&index, "app/src/user.rs"));
+    let printed = |document: &Document, symbol: &str| {
+        let symbols = || document.symbols.iter().map(|s| s.symbol.as_str()).collect::<Vec<_>>();
+        let info = document.symbols.iter().find(|s| s.symbol.ends_with(symbol)).unwrap_or_else(|| panic!("no information on {symbol} in {:?}", symbols()));
+        assert_eq!(info.signature_documentation.language, "rust", "{symbol}");
+        info.signature_documentation.text.clone()
+    };
+    let local = |text: &str| at(user, USER, text, 0).pop().unwrap_or_else(|| panic!("no occurrence of {text}")).0;
+    // The local `name` in the first `context` of USER.
+    let local_in = |context: &str, name: &str| {
+        let start = USER.find(context).unwrap_or_else(|| panic!("no {context}")) + context.find(name).unwrap_or_else(|| panic!("no {name}"));
+        at(user, USER, name, USER[..start].matches(name).count()).pop().unwrap_or_else(|| panic!("no occurrence of {name} in {context}")).0
+    };
+    assert_eq!(printed(user, " app/user/total()."), "pub fn total(side: Side) -> u32");
+    assert_eq!(printed(shapes, " my_shapes/Side#"), "pub struct Side(pub u32)");
+    assert_eq!(printed(user, &local("side")), "side: Side");
+    assert_eq!(printed(user, &local("sum")), "let sum: u32");
+    assert_eq!(printed(user, &local("ж")), "let ж: u32");
+    // A type or const parameter has no type of its own in the index.
+    assert_eq!(printed(user, &local_in("x: T) -> T", "x")), "x: T");
+    for name in ["T: Copy", "N: usize"] {
+        let symbol = local_in(name, &name[..1]);
+        assert!(user.symbols.iter().filter(|s| s.symbol == symbol).all(|s| s.signature_documentation.text.is_empty()), "{name}");
+    }
+    // The hover reads the first item on a line, so on a line of two the second has no signature, never the first's.
+    assert_eq!(printed(shapes, " my_shapes/first()."), "pub fn first(second: u32) -> u32");
+    let second = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/second().")).expect("no information on second");
+    assert_eq!(second.signature_documentation.text, "", "{second:?}");
+    // A visibility with a path, a raw identifier that is a keyword, a static that is mutable.
+    assert_eq!(printed(shapes, " my_shapes/wire/Wire#id."), "pub(in crate::wire) id: u32");
+    assert_eq!(printed(shapes, " my_shapes/`r#mut`()."), "pub fn r#mut()");
+    assert_eq!(printed(shapes, " my_shapes/COUNT."), "pub static mut COUNT: u32 = 0");
+    assert_eq!(printed(shapes, " my_shapes/konst()."), "pub const unsafe extern \"C\" fn konst()");
+    assert_eq!(printed(shapes, " my_shapes/C#"), "pub struct C");
+    // A method of a generic impl has the impl on a line of its own above it.
+    assert!(printed(shapes, " my_shapes/Boxed#unwrap().").ends_with("\npub fn unwrap(self) -> [T; N]"));
+    // Names that are also words of a declaration.
+    assert!(printed(shapes, "]default().").ends_with("fn default() -> Self"));
+    assert_eq!(printed(shapes, " my_shapes/union()."), "pub fn union()");
+    assert_eq!(printed(shapes, " my_shapes/safe()."), "pub fn safe()");
+    assert!(printed(shapes, " my_shapes/scoped().").contains("scoped()"));
+    assert!(printed(shapes, " my_shapes/commented().").ends_with("-> u8"));
+    assert!(printed(shapes, " my_shapes/raw_abi().").contains("raw_abi()"));
+    let n = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/N.")).unwrap();
+    assert!(n.signature_documentation.text.is_empty(), "{n:?}");
+    assert!(printed(shapes, " my_shapes/documented().").contains("documented()"));
+    assert_eq!(printed(shapes, " my_shapes/Frames#impl_stack."), "impl_stack: u32");
+    // A parameter's name in a function pointer type is not the name of the item.
+    let fourth = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/fourth().")).expect("no information on fourth");
+    assert_eq!(fourth.signature_documentation.text, "", "{fourth:?}");
 }

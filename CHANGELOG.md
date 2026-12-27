@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `ridx scip` writes what the hover shows of an item as its `signature_documentation` (`pub fn total(side: Side) -> u32`), and for each local variable or parameter the file names a `SymbolInformation` with its type (`let sum: u32`, `side: Side`). A local nothing uses has no occurrence in the file and gets none. A tool that reads the type of a value from the file had nothing to read: rustqual's check for fields nobody reads did not see a value compared with `==` or `contains`, and reported seven fields that `PartialEq` reads in a workspace of 200 crates.
+
 ### Changed
 
 - The index writes the names of generated files differently, so the first run after the update builds it anew.

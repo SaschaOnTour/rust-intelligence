@@ -40,6 +40,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - What a derive made of a type stays known when the imports of its file change in unsaved text. After a new `use …::*` a call of `clone()` on such a type led nowhere.
 - The items of a file that is included with `include!` stay known while it is edited, and an edited module that includes a file does not have its items twice.
 - A name that two `use …::*` bring is seen wherever one of the two hands it on. The first one alone decided.
+- A request for the diagnostics of a test whose library does not compile is answered at once, with `detail: "notIndexed"` and the targets that have no index. It waited out its time, and so did one for each other open file of the library. With the library mended in an open buffer the test is compiled against that. A file of a program or an example that has no index was said to be in no crate.
+- A request with `minVersion` ends at once when the build of the unsaved text failed and no other one is to come: `reason: "sessionFailed"`, with the error.
 
 ## [0.6.0] - 2026-12-26
 

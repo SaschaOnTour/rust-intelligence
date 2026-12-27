@@ -110,7 +110,7 @@ impl SkippedTargets {
         let _ = fs::remove_dir_all(&scratch);
         for records in [Path::new(".deps"), &Path::new(EXTRA_DIR).join(".deps")] {
             let _ = fs::create_dir_all(scratch.join(records));
-            let _ = super::session::link_files(&variant_out_dir.join(records), &scratch.join(records));
+            let _ = super::session_copy::link_files(&variant_out_dir.join(records), &scratch.join(records));
         }
         extra_libraries::link_others(recorded, &scratch);
         let is_own = |record: &Value| unit_of(record).is_some_and(|unit| self.have(&unit));

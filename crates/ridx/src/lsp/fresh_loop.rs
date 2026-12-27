@@ -120,7 +120,8 @@ pub(crate) fn release_waiting<W: Write>(
     for msg in gate.waiting.version_requests() {
         demand(msg, &cov, mr, &lifecycle.reindex, session, false);
     }
-    let (ready, answers) = gate.waiting.release(&cov, cancelled);
+    let (ready, mut answers) = gate.waiting.release(&cov, cancelled);
+    answers.extend(gate.waiting.refuse(|msg| refusal::of_failed_session(msg, mr, ov, &lifecycle.reindex, session), cancelled));
     gate.send_answers(writer, answers)?;
     Ok(ready)
 }

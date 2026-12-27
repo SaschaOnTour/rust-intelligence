@@ -16,6 +16,7 @@
 
 use super::compiler_message::parse_compiler_message_at;
 use crate::indexer::session_report::CompilerReport;
+use ridx_format::NotIndexed;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -36,11 +37,26 @@ type Outcomes = HashMap<PathBuf, HashMap<PathBuf, Outcome>>;
 /// What a session's compile of a buffer gave, for the text compiled: its diagnostics (`None`), or why it gave none,
 /// which an empty list would hide (prod-code, m=20178): `notChecked` (no unit owning it checked it to the end, a proc
 /// macro that panicked), `pathsUntold` (a unit owning it remaps paths or reads an `@file`), `notInAnyCrate` (no unit
-/// compiled includes it, a new file nothing declares: prod-code, m=20181).
+/// compiled includes it, a new file nothing declares: prod-code, m=20181), `notIndexed` (a target that has no index may
+/// include it, as a test of a library that does not compile: prod-code, m=29068).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub text: String,
-    pub unavailable: Option<&'static str>,
+    pub unavailable: Option<Unavailable>,
+}
+
+/// Why a compile gave no diagnostics of a buffer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unavailable {
+    pub detail: &'static str,
+    /// The targets without an index that may include it.
+    pub targets: Vec<NotIndexed>,
+}
+
+impl From<&'static str> for Unavailable {
+    fn from(detail: &'static str) -> Self {
+        Self { detail, targets: Vec::new() }
+    }
 }
 
 /// Per root whose session index answers, its buffers (canonical) with their diagnostics and the outcome of each buffer
@@ -186,7 +202,9 @@ impl SessionDiagnostics {
     pub fn stamp(&self, file: &Path) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.of(file).map(|f| (serde_json::to_string(&f.diagnostics).unwrap_or_default(), f.text)).hash(&mut h);
-        outcome_of(&self.outcomes.lock().unwrap_or_else(|e| e.into_inner()), file).map(|(r, o)| (r.clone(), o.text.clone(), o.unavailable)).hash(&mut h);
+        outcome_of(&self.outcomes.lock().unwrap_or_else(|e| e.into_inner()), file)
+            .map(|(r, o)| (r.clone(), o.text.clone(), o.unavailable.as_ref().map(|why| why.detail)))
+            .hash(&mut h);
         h.finish()
     }
 

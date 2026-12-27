@@ -31,20 +31,29 @@ pub(crate) fn gone(name: &str, args: &[String], root: &Path) -> Option<String> {
 /// The first path of `args` that is not there: the file of an `--extern`, or a directory of `-L dependency=`, where
 /// rustc finds the libraries behind those.
 fn missing(args: &[String], root: &Path) -> Option<PathBuf> {
+    paths(args, root).into_iter().map(|(path, _)| path).find(|path| !path.exists())
+}
+
+/// The files of libraries that `args` name and that are not there, without their extensions.
+pub(crate) fn missing_libraries(args: &[String], root: &Path) -> Vec<String> {
+    let missing = paths(args, root).into_iter().filter(|(path, is_library)| *is_library && !path.exists());
+    missing.filter_map(|(path, _)| Some(path.file_stem()?.to_string_lossy().into_owned())).collect()
+}
+
+/// The files of the `--extern`s and the directories of `-L dependency=` in `args`, and whether each is of the first kind.
+fn paths(args: &[String], root: &Path) -> Vec<(PathBuf, bool)> {
     // A crate of the sysroot has no file.
-    let file = |spec: &str| spec.split_once('=').map(|(_, file)| root.join(file));
-    let mut args = args.iter().map(String::as_str);
+    let file = |spec: &str| spec.split_once('=').map(|(_, file)| (root.join(file), true));
+    let dir = |spec: &str| spec.strip_prefix("dependency=").map(|dir| (root.join(dir), false));
+    let (mut found, mut args) = (Vec::new(), args.iter().map(String::as_str));
     while let Some(arg) = args.next() {
-        let path = match arg {
+        found.extend(match arg {
             "--extern" => args.next().and_then(file),
-            "-L" => args.next().and_then(|dir| dir.strip_prefix("dependency=")).map(|dir| root.join(dir)),
-            _ => arg.strip_prefix("--extern=").and_then(file).or_else(|| arg.strip_prefix("-Ldependency=").map(|dir| root.join(dir))),
-        };
-        if path.as_ref().is_some_and(|path| !path.exists()) {
-            return path;
-        }
+            "-L" => args.next().and_then(dir),
+            _ => arg.strip_prefix("--extern=").and_then(file).or_else(|| arg.strip_prefix("-L").and_then(dir)),
+        });
     }
-    None
+    found
 }
 
 /// What rustc says of a library it looked for in vain, of the `messages` of a compile: the file of one behind those the

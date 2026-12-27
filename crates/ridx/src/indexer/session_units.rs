@@ -11,6 +11,7 @@
 //! Which compilation units a session index compiles again: those that own an edited buffer.
 
 use super::session::canonical;
+use ridx_format::{NotIndexed, WhyNotIndexed};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 #[path = "session_new_tests.rs"]
 mod new_tests;
 pub(super) use new_tests::new_test_units;
+pub(crate) use new_tests::{is_new_test, waiting_like};
 
 /// A compilation unit of the published index whose sources include one of the buffers.
 pub(super) struct Unit {
@@ -54,6 +56,14 @@ impl Unit {
     /// The name of its record.
     pub(super) fn record(&self) -> String {
         self.sidecar.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    /// The file of a new test, and what the index would tell of it when it cannot be compiled without `needs`.
+    pub(super) fn not_indexed(&self, needs: Vec<String>) -> Option<(PathBuf, NotIndexed)> {
+        let file = self.synthetic.as_ref()?;
+        let (_, target) = new_tests::autotest_of(file)?;
+        let package = self.env.get("CARGO_PKG_NAME").cloned().unwrap_or_default();
+        Some((file.clone(), NotIndexed { package, target, kind: "test".to_string(), tests: false, reason: WhyNotIndexed::Dependency, needs }))
     }
 
     /// Whether the unit may own `source` (canonical): it records it among its own sources, or records none.

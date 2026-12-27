@@ -18,8 +18,10 @@
 use super::direct::args::{incremental_dir, sanitize_compiler_args_for_direct};
 use super::direct::{for_session, libraries};
 use super::extra_libraries;
+use super::session_copy::{link_files, published_variant};
 use super::session_report::{diagnostics_of, json_diagnostics, paths_untold, CompilerReport};
 use super::session_units::Unit;
+pub(crate) use super::session_units::{is_new_test, waiting_like};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,16 +32,6 @@ use std::process::{Command, Stdio};
 pub fn build_session_index(root: &Path, session_dir: &Path, buffers: &[(PathBuf, String)]) -> Result<SessionOutput, String> {
     let driver = super::driver::find_driver_binary().ok_or("ridx-driver not found")?;
     build_session_index_with(&driver, root, session_dir, buffers)
-}
-
-/// The variant a published manifest names, only as `variants/<id>` with a plain id: an absolute path or `..` would
-/// make the session's copy the published directory itself, or put it outside the session (review of ca0c1ec7).
-fn published_variant(manifest: &[u8]) -> Result<String, String> {
-    let m: serde_json::Value = serde_json::from_slice(manifest).map_err(|e| format!("manifest: {e}"))?;
-    let dir = m["variant_dir"].as_str().unwrap_or_default();
-    let id = dir.strip_prefix("variants/").unwrap_or_default();
-    let plain = !id.is_empty() && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    plain.then(|| dir.to_string()).ok_or_else(|| format!("manifest names an invalid variant directory {dir:?}"))
 }
 
 fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buffers: &[(PathBuf, String)]) -> Result<SessionOutput, String> {
@@ -102,7 +94,12 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let libraries = for_session::libraries(&variant, root, &held_by, &named, &sources).unwrap_or_default();
     units.extend(libraries.compile.into_iter().map(|(_, library)| Unit::library(library)));
     drop(lock);
-    if let Some(why) = units.iter().find_map(|u| libraries::gone(&u.name, &u.args, root)) {
+    // The packages that `args` of a new test wait for: their libraries do not compile, and no run brings them.
+    let waits_for = |u: &Unit, args: &[String]| -> Option<Vec<String>> {
+        let missing = u.synthetic.as_ref().map(|_| libraries::missing_libraries(args, root)).filter(|missing| !missing.is_empty())?;
+        missing.iter().map(|file| libraries.broken.get(file).cloned()).collect()
+    };
+    if let Some(why) = units.iter().filter(|u| waits_for(u, &u.args).is_none()).find_map(|u| libraries::gone(&u.name, &u.args, root)) {
         return Err(libraries_gone(&base, &manifest, &why));
     }
     let ctx = Ctx { driver, root, variant: &variant, list_file: &list_file, deps: session_dir.join("direct/deps"), incr: root.join("target/ridx-direct/incremental"), turn };
@@ -156,10 +153,18 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
                     let replacement = ctx.deps.join(name.strip_suffix(".rlib").map_or(name.clone(), |s| format!("{s}.rmeta")));
                     (is_whole && fresh.contains(&stem) && replacement.is_file()).then_some(replacement)
                 });
-                compile(&ctx, u, args)
+                // Neither does the text of the buffers have the library compile.
+                waits_for(u, &args).map_or_else(|| compile(&ctx, u, args).map(Ok), |needs| Ok(Err(needs)))
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (unit, staged) in wave.iter().zip(running) {
+            let staged = match staged {
+                Ok(staged) => staged,
+                Err(needs) => {
+                    report.waiting.extend(unit.not_indexed(needs));
+                    continue;
+                }
+            };
             let out = staged.finish(unit);
             let stem = unit.artifact_stem();
             if unit.is_lib() {
@@ -365,23 +370,6 @@ fn compile(ctx: &Ctx, unit: &Unit, args: Vec<String>) -> Result<Staged, String> 
         }
     };
     Ok(Staged { child, shard, backup, stderr, remaps: paths_untold(&unit.args), sidecar_aside })
-}
-
-/// Puts every file of `from` into `to`, never its subdirectories: a shard as a link (they are large and only ever
-/// replaced, never written in place), anything else as a copy, since the driver rewrites sidecars in place and a
-/// link would carry that into the published index.
-pub(super) fn link_files(from: &Path, to: &Path) -> Result<(), String> {
-    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-        let path = entry.path();
-        if path.is_file() {
-            let dest = to.join(entry.file_name());
-            let is_shard = path.extension().is_some_and(|x| x == "ridx");
-            if !is_shard || fs::hard_link(&path, &dest).is_err() {
-                fs::copy(&path, &dest).map_err(|e| format!("{}: {e}", path.display()))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// One spelling for a source, on disk or only a buffer: `src/../tests/unit/moved.rs` of a new module is the buffer

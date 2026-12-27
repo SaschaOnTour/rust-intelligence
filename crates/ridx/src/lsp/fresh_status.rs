@@ -94,7 +94,8 @@ pub fn status(
         // Whether the compiler's diagnostics of the buffer's text are known (prod-code, m=20178).
         let diagnostics = match (cov.diagnostics)(&file) {
             Readiness::Ready(v) => json!({ "state": "ready", "version": v }),
-            Readiness::Unavailable(v, why) => json!({ "state": "unavailable", "version": v, "reason": why }),
+            Readiness::Unavailable(v, why) if why.targets.is_empty() => json!({ "state": "unavailable", "version": v, "reason": why.detail }),
+            Readiness::Unavailable(v, why) => json!({ "state": "unavailable", "version": v, "reason": why.detail, "targets": why.targets }),
             Readiness::Pending => json!({ "state": "pending", "version": null }),
         };
         out["document"] = match ov.get(&file) {

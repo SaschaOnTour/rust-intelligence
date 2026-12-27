@@ -56,7 +56,7 @@ pub(super) struct Loop {
     pub(super) lifecycle: crate::lsp::LifecycleManager,
     pub(super) mr: MultiRootWorkspace,
     pub(super) ov: crate::overlay::OverlayManager,
-    session: SessionIndexer,
+    pub(super) session: SessionIndexer,
     cancelled: Mutex<HashSet<Value>>,
 }
 

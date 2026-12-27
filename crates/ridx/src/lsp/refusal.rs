@@ -10,9 +10,12 @@
 
 //! What is answered in place of an empty list by a workspace without an index: that would read as "there is none".
 
-use super::fresh::response;
+use super::fresh::{response, wanted};
+use super::fresh_loop::owning_root;
 use super::reindex::Reindexer;
+use super::session_index::SessionIndexer;
 use super::MultiRootWorkspace;
+use crate::overlay::OverlayManager;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -81,4 +84,18 @@ pub(super) fn of_unfinished(msg: &Value, mr: &MultiRootWorkspace, reindex: &Rein
     let building_ms = reindex.staleness_of(&root).1;
     let data = json!({ "reason": "indexBuilding", "root": root.display().to_string(), "buildingForMs": building_ms });
     Some(response(&msg["id"], -32803, format!("the first index of {} is still being built", root.display()), data))
+}
+
+/// The `-32803` answer to `msg`, which waits for a version of a document, when the build of the unsaved text failed and none is to come: it
+/// would wait out its time for nothing (prod-code, m=29068).
+pub(super) fn of_failed_session(msg: &Value, mr: &MultiRootWorkspace, ov: &OverlayManager, reindex: &Reindexer, session: &SessionIndexer) -> Option<Value> {
+    let (file, min) = wanted(msg).filter(|_| msg["params"]["minVersion"].is_number())?;
+    // An edit that the client has still to send is built again.
+    ov.get(&file).filter(|open| i64::from(open.version) >= min)?;
+    let root = owning_root(mr, reindex, &file)?;
+    let is_index_coming = reindex.status_of(&root).0 || reindex.brings_index(&root) || reindex.receiving_changes(Some(&root)) || reindex.queued_roots().contains(&root);
+    let (is_building, error) = session.activity(&root);
+    let error = error.filter(|_| !is_building && !is_index_coming)?;
+    let data = json!({ "reason": "sessionFailed", "root": root.display().to_string(), "error": error });
+    Some(response(&msg["id"], -32803, format!("the unsaved text of {} was not compiled: {error}", root.display()), data))
 }

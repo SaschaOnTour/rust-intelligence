@@ -34,6 +34,7 @@ pub mod required_features;
 mod run_report;
 pub mod seeding;
 pub mod session;
+mod session_copy;
 pub mod session_report;
 mod session_units;
 pub mod shards;

@@ -16,6 +16,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Find References and incoming calls know what the standard library declares. Asked in its sources they gave the uses in that file alone. Incoming calls of one of its functions were missing also when the question came from a call in the workspace: 358 functions of a workspace of 2,727 files call `str::strip_prefix`, and the list had none of them.
 - In code that a `#[cfg]` leaves out, Find References for an item of the standard library gave the uses in such code only: 90 of 386 for `PhantomData` in a workspace of twelve libraries.
 - A call behind a string literal of several lines has its caller. The text in the literal was read as code, and a `}` in it ended the function.
+- Code actions in a large workspace. In Bevy half of the requests took longer than 1.3 s, and the slowest 7.3 s. Now half take less than 15 ms and the slowest takes 0.8 s. An apostrophe in a comment of the root `Cargo.toml` made each request list the folders of the whole workspace, and Cargo was asked about the package before it was known whether the return type of the function can be wrapped.
 
 ## [0.6.0] - 2026-12-26
 

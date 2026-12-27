@@ -11,6 +11,7 @@
 //! What Cargo resolves for the package holding a file (`cargo metadata --no-deps --offline`), read as Cargo reads its
 //! manifests, never by matching their lines: the edition, the workspace's root.
 
+use super::manifest_strings::strings;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,26 +19,24 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// By the nearest manifest: the text of every manifest above it, the manifests Cargo's answer read with their text
 /// (a workspace's elsewhere, `package.workspace = "../control"`: review of b854363f), and the answer.
-type Answers = HashMap<PathBuf, (String, Vec<(PathBuf, String)>, Option<Arc<Value>>)>;
+type Answers = HashMap<PathBuf, (String, Arc<Vec<(PathBuf, String)>>, Arc<Value>)>;
 
-/// The strings of a TOML text, basic (`"a"`) and literal (`'a'`) ones (review of 8c5b025d: `members = ['../m/*']`);
-/// an escaped quote ends no basic string.
-fn quoted(text: &str) -> Vec<String> {
-    let (mut out, mut chars) = (Vec::new(), text.chars());
-    while let Some(c) = chars.next() {
-        if c == '"' || c == '\'' {
-            let mut s = String::new();
-            while let Some(d) = chars.next() {
-                match d {
-                    '\\' if c == '"' => s.extend(chars.next()),
-                    d if d == c => break,
-                    d => s.push(d),
-                }
-            }
-            out.push(s);
-        }
-    }
-    out
+/// How far an answer that was kept is compared with what is on disk now.
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    /// It is asked for anew: what Cargo discovers cannot all be compared (review of 8c5b025d).
+    Anew,
+    /// For what it says of the package around the file: that package, and the root of its workspace.
+    Package,
+    /// All of its packages.
+    All,
+}
+
+/// The patterns that name the packages of a workspace (`members = ["../members/*"]`). Those in `exclude` of a package name what it publishes.
+fn patterns(manifest: &str) -> Vec<String> {
+    let of_workspace = |key: &str| matches!(key, "workspace.members" | "workspace.default-members" | "workspace.exclude");
+    let all = strings(manifest).into_iter().filter(|(key, _)| of_workspace(key)).map(|(_, string)| string);
+    all.filter(|string| string.contains(['*', '?', '['])).collect()
 }
 
 /// What Cargo reads of a package: its manifest's text, and the entries of the directories it discovers targets in
@@ -62,7 +61,7 @@ fn fingerprint(manifest: &Path) -> String {
         for (sub, depth) in [(".", 0), ("src", 2), ("examples", 1), ("tests", 1), ("benches", 1)] {
             listing(&dir.join(sub), depth, &mut names);
         }
-        for glob in quoted(&out).into_iter().filter(|s| s.contains(['*', '?', '['])) {
+        for glob in patterns(&out) {
             let fixed = glob.split(['*', '?', '[']).next().unwrap_or("");
             let base = fixed.rsplit_once('/').map_or("", |(b, _)| b);
             // Every level the pattern walks below its fixed base, one for each later component
@@ -93,7 +92,9 @@ fn run(manifest: &Path) -> Option<Value> {
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
-    let answer = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|_| out.status.success());
+    let mut answer = serde_json::from_slice::<Value>(&out.stdout).ok().filter(|_| out.status.success());
+    // It names the package that was asked about. Without that all packages of a workspace have the same answer.
+    answer.as_mut().and_then(Value::as_object_mut).into_iter().for_each(|answer| _ = answer.remove("workspace_default_members"));
     if answer.is_none() {
         // Why, for a failure only some runs see (prod-code #41: an edition 2024 package read as 2021 in CI).
         let why = String::from_utf8_lossy(&out.stderr);
@@ -106,115 +107,147 @@ fn run(manifest: &Path) -> Option<Value> {
 /// its top), for when Cargo gives no answer: an inherited one (`edition.workspace = true`) is not known here.
 fn declared_edition(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
-    let mut table = String::new();
-    // A multiline string's lines are no keys (`description = """ … edition = "2015" … """`: ocr review of the #41 fix).
-    let mut open: Option<&str> = None;
-    for line in text.lines() {
-        if let Some(delim) = open {
-            if line.contains(delim) {
-                open = None;
-            }
-            continue;
-        }
-        // The line up to a comment that is not in a string (`# example """` opens nothing: ocr review of the #41 fix).
-        let mut quote: Option<char> = None;
-        let end = line
-            .char_indices()
-            .find(|&(_, c)| match quote {
-                Some(q) => {
-                    if c == q {
-                        quote = None;
-                    }
-                    false
-                }
-                None if c == '"' || c == '\'' => {
-                    quote = Some(c);
-                    false
-                }
-                None => c == '#',
-            })
-            .map_or(line.len(), |(i, _)| i);
-        let line = line[..end].trim();
-        if let Some(delim) = ["\"\"\"", "'''"].into_iter().find(|d| line.matches(d).count() % 2 == 1) {
-            open = Some(delim);
-            continue;
-        }
-        // A table named in quotes (`["package"]`) is that table.
-        if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            table = header.split('.').map(|k| k.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join(".");
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let key: String = key.split('.').map(|k| k.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join(".");
-        let full = if table.is_empty() { key } else { format!("{table}.{key}") };
-        if full == "package.edition" {
-            let value = value.trim().trim_matches(['"', '\'']);
-            return (value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.to_string());
-        }
+    let read = strings(&text).into_iter().find(|(key, _)| key == "package.edition").map(|(_, edition)| edition);
+    read.or_else(|| edition_line(&text)).filter(|edition| edition.len() == 4 && edition.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The edition by its line below `[package]`, in a manifest that is being written: with an array that is not closed yet, say.
+fn edition_line(text: &str) -> Option<String> {
+    let mut open = None;
+    let below = text.lines().filter(|line| !starts_in_string(line, &mut open)).map(str::trim).skip_while(|line| !line.starts_with("[package]")).skip(1);
+    let line = below.take_while(|line| !line.starts_with('[')).find_map(|line| line.strip_prefix("edition")?.trim_start().strip_prefix('='))?;
+    Some(line.trim_start().strip_prefix(['"', '\''])?.split(['"', '\'']).next()?.to_string())
+}
+
+/// Whether `line` starts in a string of several lines. `open`: the quotes that such a string began with, before the line and then behind it.
+fn starts_in_string(line: &str, open: &mut Option<&'static str>) -> bool {
+    let (is_inside, mut rest) = (open.is_some(), line);
+    let next = |rest: &str, open: Option<&'static str>| {
+        ["\"\"\"", "'''"].into_iter().filter(|quotes| open.is_none_or(|open| open == *quotes)).filter_map(|quotes| Some((rest.find(quotes)?, quotes))).min()
+    };
+    while let Some((at, quotes)) = next(rest, *open) {
+        *open = if open.is_some() { None } else { Some(quotes) };
+        rest = &rest[at + quotes.len()..];
     }
-    None
+    is_inside
+}
+
+/// The manifests above `file`, the nearest first.
+fn manifests_above(file: &Path) -> Vec<PathBuf> {
+    file.ancestors().skip(1).map(|folder| folder.join("Cargo.toml")).filter(|manifest| manifest.is_file()).collect()
+}
+
+fn fingerprints(manifests: &[PathBuf]) -> String {
+    manifests.iter().map(|manifest| fingerprint(manifest)).collect::<Vec<_>>().join("\u{1}")
 }
 
 /// `cargo metadata` of the nearest manifest above `file`, cached until the fingerprint of a manifest above the file, or
 /// of one the answer rests on, changes; `None` with no manifest, or where Cargo gives no answer (not kept: a member
 /// missing now may be there on the next request, review of c5dee55b).
-fn metadata(file: &Path, cached: bool) -> Option<Arc<Value>> {
-    static CACHE: OnceLock<Mutex<Answers>> = OnceLock::new();
-    let manifests: Vec<PathBuf> = file.ancestors().skip(1).map(|d| d.join("Cargo.toml")).filter(|m| m.is_file()).collect();
-    let nearest = manifests.first()?.clone();
-    let key: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // A destructive answer (`layout`) never comes from the cache: what Cargo discovers cannot all be fingerprinted
-    // (review of 8c5b025d).
-    if let Some((k, read, v)) = cache.lock().ok()?.get(&nearest).filter(|_| cached) {
-        if *k == key && read.iter().all(|(m, fp)| fingerprint(m) == *fp) {
-            return v.clone();
-        }
+fn metadata(file: &Path, check: Check) -> Option<Arc<Value>> {
+    let manifests = manifests_above(file);
+    metadata_beside(file, check, (&manifests, &fingerprints(&manifests))).ok()
+}
+
+/// Why there is no answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Nothing {
+    /// Cargo gives none.
+    NoAnswer,
+    /// What it reads changed while it was asked.
+    Moving,
+}
+
+fn answers() -> &'static Mutex<Answers> {
+    static ANSWERS: OnceLock<Mutex<Answers>> = OnceLock::new();
+    ANSWERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The answer that is kept for the first one of `manifests`, when it goes for what is on disk now.
+fn kept(check: Check, (manifests, before): (&[PathBuf], &str)) -> Option<Arc<Value>> {
+    let answers = answers().lock().ok()?;
+    let (key, read, answer) = answers.get(manifests.first()?).filter(|_| check != Check::Anew)?;
+    // The first one is the root of the workspace.
+    let read = if check == Check::Package { &read[..read.len().min(1)] } else { read };
+    let mut others = read.iter().filter(|(manifest, _)| !manifests.contains(manifest));
+    (key == before && others.all(|(manifest, before)| fingerprint(manifest) == *before)).then(|| Arc::clone(answer))
+}
+
+/// Whether the package around `file` is known without a run of Cargo.
+pub(crate) fn is_kept(file: &Path) -> bool {
+    let manifests = manifests_above(file);
+    kept(Check::Package, (&manifests, &fingerprints(&manifests))).is_some()
+}
+
+/// The same with the manifests above `file` and their fingerprint as it was before Cargo is asked.
+fn metadata_beside(file: &Path, check: Check, (manifests, before): (&[PathBuf], &str)) -> Result<Arc<Value>, Nothing> {
+    let nearest = manifests.first().ok_or(Nothing::NoAnswer)?.clone();
+    if let Some(known) = kept(check, (manifests, before)) {
+        return Ok(known);
     }
     // The manifests an answer rests on are known from a first run; their fingerprints are taken before the run whose
     // answer is kept, so a change after it is seen on the next request, never paired with an older answer (review of
     // 8b38fdc2).
-    let first = run(&nearest)?;
+    let first = run(&nearest).ok_or(Nothing::NoAnswer)?;
     // The snapshot is taken after the first run: Cargo may write `Cargo.lock` beside the manifest on it.
-    let key: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
+    let key = fingerprints(manifests);
     let read = read_manifests(&first);
-    let v = Arc::new(run(&nearest)?);
+    let answer = run(&nearest).ok_or(Nothing::NoAnswer)?;
     // The inputs read again after the kept run must be the snapshot's, the same manifests with the same fingerprints,
     // and the manifests above the file the key's: a change seen during this lookup gives no answer now, not only no
     // cache (review of f6ee3aa1).
-    let after = read_manifests(&v);
-    let key_after: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
+    let after = read_manifests(&answer);
+    let key_after = fingerprints(manifests);
     // A nearer manifest made during the lookup owns the file now (review of 8c5b025d).
-    let manifests_after: Vec<PathBuf> = file.ancestors().skip(1).map(|d| d.join("Cargo.toml")).filter(|m| m.is_file()).collect();
-    if after != read || key_after != key || manifests_after != manifests {
-        return None;
+    if after != read || key_after != key || manifests_above(file) != manifests {
+        return Err(Nothing::Moving);
     }
-    cache.lock().ok()?.insert(nearest, (key, read, Some(v.clone())));
-    Some(v)
+    let mut answers = answers().lock().map_err(|_| Nothing::NoAnswer)?;
+    // The packages of a workspace share its answer.
+    let same = answers.values().find(|(_, others, known)| **known == answer && **others == read).map(|(_, others, known)| (Arc::clone(others), Arc::clone(known)));
+    let (read, answer) = same.unwrap_or_else(|| (Arc::new(read), Arc::new(answer)));
+    answers.insert(nearest, (key, read, Arc::clone(&answer)));
+    Ok(answer)
+}
+
+/// The package that compiles `file` by `answer`, and whether it lies around the file: the one with the deepest folder around that, its own or the one
+/// that the root of a target is in (`path = "../scripts/tool.rs"`). None whose manifest is gone since.
+fn package_of<'j>(answer: &'j Value, file: &Path) -> Option<(&'j Value, bool)> {
+    let file = ridx_format::canonicalize_best_effort(file);
+    let depth = |folder: &Path| Some(ridx_format::canonicalize_best_effort(folder)).filter(|folder| file.starts_with(folder)).map(|folder| folder.components().count());
+    let depths = |package: &'j Value| {
+        let manifest = Path::new(package["manifest_path"].as_str()?);
+        let own = depth(manifest.parent()?);
+        let roots = package["targets"].as_array().into_iter().flatten().filter_map(|target| Path::new(target["src_path"].as_str()?).parent());
+        let deepest = roots.filter_map(depth).chain(own).max().filter(|_| manifest.is_file())?;
+        // Its own folder goes before a target of another one there.
+        Some(((deepest, own.is_some()), package))
+    };
+    let ((_, is_around), package) = answer["packages"].as_array()?.iter().filter_map(depths).max_by_key(|(depth, _)| *depth)?;
+    Some((package, is_around))
+}
+
+/// What `of` tells of the package that compiles `file` by `answer`.
+fn of_package<T>(answer: &Value, file: &Path, of: impl Fn(&Value) -> Option<T>) -> Option<T> {
+    match package_of(answer, file)? {
+        (package, true) => of(package),
+        // Its manifest is none of those that were compared.
+        _ => of(package_of(&*metadata(file, Check::All)?, file)?.0),
+    }
 }
 
 /// The root files of the targets of the package holding `file` (`src/lib.rs`, `src/main.rs`, ..): where crate-level
 /// declarations such as `extern crate` are.
 pub(crate) fn target_roots(file: &Path) -> Option<Vec<PathBuf>> {
-    let j = metadata(file, true)?;
-    let file = ridx_format::canonicalize_best_effort(file);
-    let package = j["packages"]
-        .as_array()?
-        .iter()
-        .filter_map(|p| {
-            let dir = ridx_format::canonicalize_best_effort(Path::new(p["manifest_path"].as_str()?).parent()?);
-            file.starts_with(&dir).then(|| (dir.components().count(), p))
-        })
-        .max_by_key(|(depth, _)| *depth)?
-        .1;
-    Some(package["targets"].as_array()?.iter().filter_map(|t| t["src_path"].as_str().map(PathBuf::from)).collect())
+    let roots = |package: &Value| Some(package["targets"].as_array()?.iter().filter_map(|t| t["src_path"].as_str().map(PathBuf::from)).collect());
+    of_package(&*metadata(file, Check::Package)?, file, roots)
 }
 
 /// Cargo's kind (`lib`, `bin`, `example`, `test`, `bench`, `custom-build`, ..) and name of the target whose root file
 /// is `crate_root`, as the manifest declares it: a binary example is an example, a `[[test]]` at any path has its own
 /// name. Targets sharing the root file are told apart by `crate_name`, the crate's (`-` written `_`).
 pub(crate) fn target_of(crate_root: &Path, crate_name: &str) -> Option<(String, String)> {
-    let j = metadata(crate_root, true)?;
+    let j = metadata(crate_root, Check::All)?;
     let crate_root = ridx_format::canonicalize_best_effort(crate_root);
     let targets = j["packages"].as_array()?.iter().flat_map(|p| p["targets"].as_array().into_iter().flatten());
     let rooted: Vec<&Value> = targets.filter(|t| t["src_path"].as_str().is_some_and(|s| ridx_format::canonicalize_best_effort(Path::new(s)) == crate_root)).collect();
@@ -231,31 +264,27 @@ pub(crate) fn target_of(crate_root: &Path, crate_name: &str) -> Option<(String, 
 /// passes (ocr reviews of 497ad33f and 4752ea2d).
 pub(crate) fn package_edition(file: &Path) -> Option<String> {
     static FAILED: OnceLock<Mutex<HashMap<PathBuf, (String, std::time::Instant)>>> = OnceLock::new();
-    let manifests: Vec<PathBuf> = file.ancestors().skip(1).map(|d| d.join("Cargo.toml")).filter(|m| m.is_file()).collect();
+    let manifests = manifests_above(file);
     let nearest = manifests.first()?.clone();
-    let key: String = manifests.iter().map(|m| fingerprint(m)).collect::<Vec<_>>().join("\u{1}");
+    // As it is now: when something changes while Cargo is asked, it is asked again on the next request.
+    let before = fingerprints(&manifests);
     let failed = FAILED.get_or_init(|| Mutex::new(HashMap::new()));
     // Without Cargo's answer, the edition the nearest manifest writes itself: in prod-code's CI a `cargo metadata` run
     // during the first index now and then gave none, and an edition 2024 package read as 2021 (#41).
-    if failed.lock().ok()?.get(&nearest).is_some_and(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(30)) {
+    if failed.lock().ok()?.get(&nearest).is_some_and(|(k, at)| *k == before && at.elapsed() < std::time::Duration::from_secs(30)) {
         return declared_edition(&nearest);
     }
-    let Some(j) = metadata(file, true) else {
-        failed.lock().ok()?.insert(nearest.clone(), (key, std::time::Instant::now()));
-        return declared_edition(&nearest);
+    let answer = match metadata_beside(file, Check::Package, (&manifests, &before)) {
+        Ok(answer) => answer,
+        Err(why) => {
+            if why == Nothing::NoAnswer {
+                failed.lock().ok()?.insert(nearest.clone(), (before, std::time::Instant::now()));
+            }
+            return declared_edition(&nearest);
+        }
     };
     failed.lock().ok()?.remove(&nearest);
-    let file = ridx_format::canonicalize_best_effort(file);
-    j["packages"]
-        .as_array()?
-        .iter()
-        .filter_map(|p| {
-            let dir = ridx_format::canonicalize_best_effort(Path::new(p["manifest_path"].as_str()?).parent()?);
-            let edition = p["edition"].as_str()?;
-            file.starts_with(&dir).then(|| (dir.components().count(), edition.to_string()))
-        })
-        .max_by_key(|(depth, _)| *depth)
-        .map(|(_, e)| e)
+    of_package(&answer, file, |package| package["edition"].as_str().map(str::to_string))
 }
 
 /// The edition that tells which names are keywords in `file`: its package's, the newest where nothing tells it.
@@ -279,7 +308,7 @@ pub(crate) fn layout(file: &Path) -> Result<Option<Layout>, ()> {
     if !file.ancestors().skip(1).any(|d| d.join("Cargo.toml").is_file()) {
         return Ok(None);
     }
-    let j = metadata(file, false).ok_or(())?;
+    let j = metadata(file, Check::Anew).ok_or(())?;
     let canon = |s: &str| ridx_format::canonicalize_best_effort(Path::new(s));
     let packages = j["packages"].as_array().ok_or(())?;
     Ok(Some(Layout {

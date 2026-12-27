@@ -18,7 +18,7 @@ fn wrapped(doc: &str, wrap: Wrap) -> Option<String> {
     let offset = doc.find("$0").unwrap();
     let doc = doc.replacen("$0", "", 1);
     let mut out = doc.clone();
-    for (r, text) in wrap_edits(&doc, offset, wrap, true, &|_, _| false)?.into_iter().rev() {
+    for (r, text) in wrap_edits(&doc, offset, wrap, &|| true, &|_, _| false)?.into_iter().rev() {
         out.replace_range(r, &text);
     }
     Some(out)
@@ -149,7 +149,7 @@ fn test_the_edition_is_read_from_the_manifest() {
         assert_eq!(edition_2018(&root.path().join("m/src/lib.rs")), yes, "workspace {edition}");
     }
     let doc = "pub fn $0f() -> u8 {\n    1\n}\n";
-    assert_eq!(wrap_edits(&doc.replacen("$0", "", 1), doc.find("$0").unwrap(), Wrap::Option, false, &|_, _| false), None);
+    assert_eq!(wrap_edits(&doc.replacen("$0", "", 1), doc.find("$0").unwrap(), Wrap::Option, &|| false, &|_, _| false), None);
 }
 
 /// Review of b854363f: an `extern crate .. as core` in the crate root holds for a child module too; an edition a

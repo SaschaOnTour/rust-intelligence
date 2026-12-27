@@ -44,6 +44,20 @@ pub mod wire {
 }
 pub fn r#mut() {}
 pub static mut COUNT: u32 = 0;
+pub fn third(callback: fn(fourth: u32)) { callback(1) } pub fn fourth() {}
+pub const unsafe extern "C" fn konst() {}
+pub struct C;
+pub struct Boxed<T, const N: usize>(pub [T; N]);
+impl<T, const N: usize> Boxed<T, N> {
+    pub fn unwrap(self) -> [T; N] { self.0 }
+}
+impl Default for C {
+    fn default() -> Self { C }
+}
+pub fn union() {}
+pub struct Frames {
+    impl_stack: u32,
+}
 "#;
 const LIB: &str = "pub use my_shapes::metre as one;\npub mod user;\n";
 const USER: &str = r#"use crate::one as meter;
@@ -302,4 +316,15 @@ fn test_items_and_locals_carry_their_signature() {
     assert_eq!(printed(shapes, " my_shapes/wire/Wire#id."), "pub(in crate::wire) id: u32");
     assert_eq!(printed(shapes, " my_shapes/`r#mut`()."), "pub fn r#mut()");
     assert_eq!(printed(shapes, " my_shapes/COUNT."), "pub static mut COUNT: u32 = 0");
+    assert_eq!(printed(shapes, " my_shapes/konst()."), "pub const unsafe extern \"C\" fn konst()");
+    assert_eq!(printed(shapes, " my_shapes/C#"), "pub struct C");
+    // A method of a generic impl has the impl on a line of its own above it.
+    assert!(printed(shapes, " my_shapes/Boxed#unwrap().").ends_with("\npub fn unwrap(self) -> [T; N]"));
+    // Names that are also words of a declaration.
+    assert!(printed(shapes, "]default().").ends_with("fn default() -> Self"));
+    assert_eq!(printed(shapes, " my_shapes/union()."), "pub fn union()");
+    assert_eq!(printed(shapes, " my_shapes/Frames#impl_stack."), "impl_stack: u32");
+    // A parameter's name in a function pointer type is not the name of the item.
+    let fourth = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/fourth().")).expect("no information on fourth");
+    assert_eq!(fourth.signature_documentation.text, "", "{fourth:?}");
 }

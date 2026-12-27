@@ -100,31 +100,38 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-/// The words a name of an item follows.
-const ITEM_WORDS: [&str; 8] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static"];
+/// The words that introduce an item, and so come right before its name: `fn`, `struct`, `static`, `static mut`.
+const ITEM_WORDS: [&str; 9] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static", "mut"];
+/// The words between such a word and the name that are not the name: `const unsafe extern fn`, `static mut`.
+const QUALIFIERS: [&str; 6] = ["fn", "async", "unsafe", "extern", "safe", "mut"];
 
 /// `decl` without the visibility it starts with: `pub`, `pub(crate)`, `pub(in crate::m)`.
 fn without_visibility(decl: &str) -> &str {
     let decl = decl.trim_start();
-    let rest = decl.strip_prefix("pub").filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    let rest = decl.strip_prefix("pub").filter(|rest| !rest.starts_with(is_word_char));
     let Some(rest) = rest.map(str::trim_start) else { return decl };
     rest.strip_prefix('(').and_then(|inner| inner.split_once(')')).map_or(rest, |(_, after)| after.trim_start())
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Whether `decl`, a declaration as the hover shows it, declares `name`. The hover reads the first item that starts on
 /// the line, so for `fn first(second: u32) {} fn second() {}` it gives `second` the declaration of `first`.
 fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
+    // A method of a generic `impl` has the `impl` on the line above, where `impl<const N: usize>` would name `N`.
+    let is_impl = |line: &&str| line.strip_prefix("impl").is_some_and(|rest| !rest.starts_with(is_word_char));
+    let decl = decl.lines().skip_while(is_impl).collect::<Vec<_>>().join("\n");
     // As written: the raw identifier `r#mut` is not the word `mut`.
-    let words: Vec<&str> = without_visibility(decl).split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#')).filter(|w| !w.is_empty()).collect();
-    let is_name = |word: &str| bare(word) == bare(name);
-    match kind {
+    let words: Vec<&str> = without_visibility(&decl).split([' ', '\n', '(', ':', '<', '{', ';', '=']).filter(|w| !w.is_empty()).collect();
+    let declared = match kind {
         // `radius: f64`, `Circle { pub r: f64 }`.
-        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.first().is_some_and(|w| is_name(w)),
-        _ => {
-            let after_keyword = words.windows(2).any(|w| ITEM_WORDS.contains(&w[0]) && is_name(w[1]));
-            after_keyword || words.windows(3).any(|w| w[0] == "static" && w[1] == "mut" && is_name(w[2]))
-        }
-    }
+        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.first(),
+        // The first word after the words that introduce the item, so `fn default`, `fn union`, never a parameter.
+        _ => words.windows(2).find(|w| ITEM_WORDS.contains(&w[0]) && !QUALIFIERS.contains(&w[1])).map(|w| &w[1]),
+    };
+    declared.is_some_and(|word| bare(word) == bare(name))
 }
 
 /// The item of a place that a target calls `path`: a file several targets compile has the path only one of them gives.

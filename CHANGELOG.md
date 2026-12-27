@@ -19,6 +19,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Code actions in a large workspace. In Bevy half of the requests took longer than 1.3 s, and the slowest 7.3 s. Now half take less than 15 ms and the slowest takes 0.8 s. An apostrophe in a comment of the root `Cargo.toml` made each request list the folders of the whole workspace, and Cargo was asked about the package before it was known whether the return type of the function can be wrapped.
 - A question that never ended, after which the server answered nothing. It took an `impl` for all `S` whose associated type is one of `S` itself, by a trait that is not known: `type Future = S::Future;` in `hyper-util` without its features.
 - A rename of an associated type leaves the one of another trait alone that has its name. In a file with `System::In` and `Adapt::In` it changed both, also in the code that a procedural macro writes, and one of `DeserializeSeed::Value` in serde changed the 465 places of `Visitor::Value` as well. In unsaved text `Self::Item` could lead to the `Item` of another trait that the type has. Of two traits with one name, one of them private, a rename changed only a part of the implementations.
+- In unsaved text a name that a macro puts a path in front of leads to the item at the end of that path: `bind` in `syscall!(bind(socket))`, where the macro calls `libc::$name`. It led to an own function `bind`.
 
 ## [0.6.0] - 2026-12-26
 

@@ -27,12 +27,12 @@ use crate::tree::NodeId;
 impl<'a, 's> FileResolver<'a, 's> {
     /// Resolves `K::MacroCall`'s callee path and walks call-site argument tokens inside its `K::TokenTree`.
     pub(super) fn walk_macro_call_node(&mut self, mac_node: NodeId, in_expr_or_body: bool) {
-        let mut is_include_like = false;
+        let (mut is_include_like, mut called) = (false, None);
         if let Some(p) = self.st.child(mac_node, K::Path) {
             if let Some((_, sname)) = self.single_bare_segment_info(p) {
                 is_include_like = matches!(sname, "include" | "include_str" | "include_bytes" | "env" | "option_env");
             }
-            self.resolve_cst_path(p, PathCtx::MacroCall);
+            called = self.resolve_cst_path(p, PathCtx::MacroCall);
         }
         if is_include_like {
             return;
@@ -50,6 +50,7 @@ impl<'a, 's> FileResolver<'a, 's> {
         if open_i >= close_i || !matches!(open_t.kind, T::LParen | T::LBracket | T::LBrace) {
             return;
         }
+        self.find_pasted(called, toks);
         self.walk_macro_tt_slice(&toks[open_i + 1..close_i], (open_t.kind == T::LBrace).then_some(GlobalDefId::NONE), in_expr_or_body);
     }
 
@@ -179,11 +180,20 @@ impl<'a, 's> FileResolver<'a, 's> {
 
         let next = next_sig(toks, idx).map(|(_, token)| token.kind);
         let followed_by_bang = next == Some(T::Bang);
-        let mut of = None;
-        if slen == 1 && !leading_colon2 {
+        let (mut of, mut called) = (None, None);
+        let contexts: &[PathCtx] = match (followed_by_bang, in_body) {
+            (true, _) => &[PathCtx::MacroCall],
+            // Whole items can be in a call: `cfg_net! { pub use sys::open; }`.
+            (_, true) => &[PathCtx::Expr, PathCtx::Type],
+            _ => &[PathCtx::Type, PathCtx::Expr],
+        };
+        let pasted = if slen == 1 && !leading_colon2 { self.resolve_pasted(segs[0], contexts) } else { None };
+        if let Some(found) = pasted {
+            (of, called) = (found, found);
+        } else if slen == 1 && !leading_colon2 {
             let s0 = segs[0];
             if followed_by_bang {
-                self.resolve_raw_path(NodeId(u32::MAX), false, &segs[..1], PathCtx::MacroCall);
+                called = self.resolve_raw_path(NodeId(u32::MAX), false, &segs[..1], PathCtx::MacroCall);
             } else {
                 // `Err<u32>, 16` has a type, whatever value has the name. Behind the second bracket of `A<b && c>d` a value follows.
                 let angles = next_sig(toks, idx).filter(|(_, token)| token.kind == T::Lt).and_then(|(open, _)| Some((open, find_matching_angle(toks, open)?)));
@@ -197,17 +207,11 @@ impl<'a, 's> FileResolver<'a, 's> {
                 }
             }
         } else if slen > 0 {
-            let ctx = if followed_by_bang {
-                PathCtx::MacroCall
-            } else if in_body {
-                PathCtx::Expr
-            } else {
-                PathCtx::Type
-            };
-            of = self.resolve_raw_path(NodeId(u32::MAX), leading_colon2, &segs[..slen], ctx);
-            if of.is_none() && in_body && !followed_by_bang {
-                of = self.resolve_raw_path(NodeId(u32::MAX), leading_colon2, &segs[..slen], PathCtx::Type);
-            }
+            of = contexts.iter().find_map(|&context| self.resolve_raw_path(NodeId(u32::MAX), leading_colon2, &segs[..slen], context));
+            called = of;
+        }
+        if let Some((bang, _)) = next_sig(toks, idx).filter(|_| followed_by_bang) {
+            self.find_pasted(called, &toks[bang + 1..]);
         }
         let owner = if next == Some(T::LBrace) { self.field_owner_in_macro(&segs[..slen], of) } else { GlobalDefId::NONE };
 

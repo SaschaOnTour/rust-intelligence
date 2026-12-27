@@ -13,6 +13,7 @@
 use super::relations::Relation;
 use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
+use crate::lsp::intelligence::hover_render::declaration_at;
 use ridx_format::{canonicalize_best_effort, item_path, normalized_source_hash, DefEntry, DefKind, RefEntry, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub(super) struct File {
     pub uses: HashSet<Use>,
     /// Position of a local's use, and of the binding it names.
     pub locals: HashSet<((u32, u32), (u32, u32))>,
+    /// The type the index has for a binding, by its position.
+    pub local_types: HashMap<(u32, u32), String>,
 }
 
 /// What `SymbolInformation` says of a symbol.
@@ -43,6 +46,8 @@ pub(super) struct Info {
     pub of_trait: bool,
     pub takes_self: bool,
     pub external: bool,
+    /// The declaration as the hover shows it (`fn total(side: Side) -> u32`), for an item of the exported directory.
+    pub signature: Option<String>,
 }
 
 struct Definition<'a> {
@@ -190,7 +195,7 @@ impl<'a> Collector<'a> {
                 return None;
             };
             let hash = normalized_source_hash(text.as_bytes());
-            self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new() });
+            self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new(), local_types: HashMap::new() });
             Some(self.out.files.len() as u32 - 1)
         });
         self.by_path.insert(path, file);
@@ -245,7 +250,9 @@ impl<'a> Collector<'a> {
             let package = self.packages.entry(d.reader).or_insert_with(|| package(ws, d.reader));
             let id = self.out.symbols.unique(symbol(package, krate, d.path, d.kind, kind_of), krate);
             let of_trait = item_path::to_root(d.path, krate).rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
-            let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false };
+            let text = &self.out.files[d.file as usize].source.text;
+            let signature = d.named.then(|| declaration_at(d.kind, d.name, (d.line, d.col), text, None)).flatten();
+            let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false, signature };
             self.out.infos.insert(id, info);
             at.push((d.path, id));
             if d.named {
@@ -283,7 +290,11 @@ impl<'a> Collector<'a> {
         if is_local(kind) {
             let source = &self.out.files[target as usize].source;
             if target == file && source.name_at(at.0, at.1).is_some_and(|n| bare(&source.text[n]) == name) {
-                self.out.files[file as usize].locals.insert(((place.0, place.1), at));
+                let f = &mut self.out.files[file as usize];
+                f.locals.insert(((place.0, place.1), at));
+                if let Some((ty, _)) = reader.type_entry_at_file_id(span.file_id(), at.0, at.1) {
+                    f.local_types.entry(at).or_insert_with(|| ty.to_string());
+                }
             }
             return;
         }
@@ -317,7 +328,7 @@ impl<'a> Collector<'a> {
             &*self.kinds.entry(u).or_insert_with(all)
         });
         let id = self.out.symbols.shared(symbol(package, krate, path, kind, |p| kinds.and_then(|k| k.get(p)).copied()));
-        self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true });
+        self.out.infos.entry(id).or_insert_with(|| Info { name: name.to_string(), kind, of_trait: false, takes_self: true, external: true, signature: None });
         id
     }
 }

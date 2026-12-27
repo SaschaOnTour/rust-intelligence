@@ -264,3 +264,26 @@ fn test_a_member_is_exported_alone_and_a_changed_file_is_left_out() {
     let left: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains(".tmp.")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// What the hover shows of a symbol, and of a local the type the index has, for tools that read types from the file.
+#[test]
+fn test_items_and_locals_carry_their_signature() {
+    let _lock = lock_indexer_test();
+    let Some((dir, root, ws)) = indexed("ridx_scip_signatures") else { return };
+    let output = dir.0.join("out.scip");
+    export(&ws, &root, &output).unwrap();
+    let index = read(&output);
+    let (shapes, user) = (doc(&index, "shapes/src/lib.rs"), doc(&index, "app/src/user.rs"));
+    let printed = |document: &Document, symbol: &str| {
+        let symbols = || document.symbols.iter().map(|s| s.symbol.as_str()).collect::<Vec<_>>();
+        let info = document.symbols.iter().find(|s| s.symbol.ends_with(symbol)).unwrap_or_else(|| panic!("no information on {symbol} in {:?}", symbols()));
+        assert_eq!(info.signature_documentation.language, "rust", "{symbol}");
+        info.signature_documentation.text.clone()
+    };
+    let local = |text: &str| at(user, USER, text, 0).pop().unwrap_or_else(|| panic!("no occurrence of {text}")).0;
+    assert_eq!(printed(user, " app/user/total()."), "pub fn total(side: Side) -> u32");
+    assert_eq!(printed(shapes, " my_shapes/Side#"), "pub struct Side(pub u32)");
+    assert_eq!(printed(user, &local("side")), "side: Side");
+    assert_eq!(printed(user, &local("sum")), "let sum: u32");
+    assert_eq!(printed(user, &local("ж")), "let ж: u32");
+}

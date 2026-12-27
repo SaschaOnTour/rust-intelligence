@@ -56,6 +56,8 @@ impl Default for C {
 }
 pub fn union() {}
 pub fn safe() {}
+pub /* scope */ (crate) fn scoped() {}
+pub fn commented(a: u8 /* outer /* inner */ { */) -> u8 { a }
 pub extern r"C" fn raw_abi() {}
 pub fn array<const N: usize>() {} pub const N: usize = 1;
 pub fn /* comment */ documented() {}
@@ -328,6 +330,8 @@ fn test_items_and_locals_carry_their_signature() {
     assert!(printed(shapes, "]default().").ends_with("fn default() -> Self"));
     assert_eq!(printed(shapes, " my_shapes/union()."), "pub fn union()");
     assert_eq!(printed(shapes, " my_shapes/safe()."), "pub fn safe()");
+    assert!(printed(shapes, " my_shapes/scoped().").contains("scoped()"));
+    assert!(printed(shapes, " my_shapes/commented().").ends_with("-> u8"));
     assert!(printed(shapes, " my_shapes/raw_abi().").contains("raw_abi()"));
     let n = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/N.")).unwrap();
     assert!(n.signature_documentation.text.is_empty(), "{n:?}");

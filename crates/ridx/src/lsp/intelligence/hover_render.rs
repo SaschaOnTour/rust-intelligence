@@ -100,13 +100,13 @@ fn container_line(d: &ResolvedDefinition<'_>, ws: &WorkspaceIndex) -> Option<Str
 
 /// The declaration block for `d` from its source `src`; `None` when the source does not hold the expected item.
 fn declaration(d: &ResolvedDefinition<'_>, src: &str, inferred: Option<&str>) -> Option<String> {
-    declaration_at(d.kind, d.name, (d.start_line, d.start_col), src, inferred)
+    declaration_at(d.kind, d.name, (line_start(src, d.start_line)?, d.start_col), src, inferred)
 }
 
-/// The declaration block of the item of kind `kind` named `name` that starts at `start` (1-based line and char column)
+/// The declaration block of the item of kind `kind` named `name` at `start` (line's byte offset and 1-based character column)
 /// of `src`, as the hover shows it; a local needs its type `inferred`. Also what `ridx scip` writes as a signature.
-pub(crate) fn declaration_at(kind: DefKind, name: &str, start: (u32, u32), src: &str, inferred: Option<&str>) -> Option<String> {
-    let at = skip_trivia(src, line_start(src, start.0)?);
+pub(crate) fn declaration_at(kind: DefKind, name: &str, start: (usize, u32), src: &str, inferred: Option<&str>) -> Option<String> {
+    let at = skip_trivia(src, start.0);
     let decl = match kind {
         DefKind::Struct | DefKind::Union => render_adt(src, at, false)?,
         DefKind::Enum => render_adt(src, at, true)?,
@@ -132,8 +132,8 @@ pub(crate) fn declaration_at(kind: DefKind, name: &str, start: (u32, u32), src: 
 }
 
 /// `let [mut] name: Type` for a `let` binding, `name: Type` for a parameter or pattern binding.
-fn local_binding(name: &str, start: (u32, u32), src: &str, ty: &str) -> Option<String> {
-    let ls = line_start(src, start.0)?;
+fn local_binding(name: &str, start: (usize, u32), src: &str, ty: &str) -> Option<String> {
+    let ls = start.0;
     let line = &src[ls..src[ls..].find('\n').map_or(src.len(), |e| ls + e)];
     binding_text(line, start.1, name, ty)
 }

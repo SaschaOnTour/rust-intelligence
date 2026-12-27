@@ -131,7 +131,7 @@ fn signature(text: &str) -> Signature {
 fn local_information(file: &File, symbol: &str, at: (u32, u32)) -> Option<SymbolInformation> {
     let source = &file.source;
     let name = &source.text[source.name_at(at.0, at.1)?];
-    let text = declaration_at(DefKind::Local, name, at, &source.text, Some(file.local_types.get(&at)?))?;
+    let text = declaration_at(DefKind::Local, name, (source.line_start(at.0)?, at.1), &source.text, Some(file.local_types.get(&at)?))?;
     let mut out = SymbolInformation::new();
     out.symbol = symbol.into();
     out.display_name = name.trim_start_matches("r#").into();

@@ -100,14 +100,6 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-/// `decl` without the visibility it starts with: `pub`, `pub(crate)`, `pub(in crate::m)`.
-fn without_visibility(decl: &str) -> &str {
-    let decl = decl.trim_start();
-    let rest = decl.strip_prefix("pub").filter(|rest| !rest.starts_with(is_word_char));
-    let Some(rest) = rest.map(str::trim_start) else { return decl };
-    rest.strip_prefix('(').and_then(|inner| inner.split_once(')')).map_or(rest, |(_, after)| after.trim_start())
-}
-
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -118,9 +110,11 @@ fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
     // A method of a generic `impl` has the `impl` on the line above, where `impl<const N: usize>` would name `N`.
     let is_impl = |line: &&str| line.strip_prefix("impl").is_some_and(|rest| !rest.starts_with(is_word_char));
     let decl = decl.lines().skip_while(is_impl).collect::<Vec<_>>().join("\n");
-    let header = without_visibility(&decl);
-    let tokens = ridx_syntax::lex(header);
-    let mut words = tokens.iter().filter(|t| !t.is_trivia()).map(|t| t.text(header));
+    let tokens = ridx_syntax::lex(&decl);
+    let mut words = tokens.iter().filter(|t| !t.is_trivia()).map(|t| t.text(&decl)).peekable();
+    if words.next_if_eq(&"pub").is_some() && words.next_if_eq(&"(").is_some() {
+        words.find(|&word| word == ")");
+    }
     // Match the introducing keyword for this kind. In `const unsafe extern "C" fn safe`, only `fn` introduces the name.
     let declared = match kind {
         DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.next(),
@@ -301,8 +295,12 @@ impl<'a> Collector<'a> {
             let package = self.packages.entry(d.reader).or_insert_with(|| package(ws, d.reader));
             let id = self.out.symbols.unique(symbol(package, krate, d.path, d.kind, kind_of), krate);
             let of_trait = item_path::to_root(d.path, krate).rsplit_once("::").is_some_and(|(owner, _)| kind_of(owner) == Some(DefKind::Trait));
-            let text = &self.out.files[d.file as usize].source.text;
-            let signature = d.named.then(|| declaration_at(d.kind, d.name, (d.line, d.col), text, None)).flatten().filter(|decl| declares(decl, d.kind, d.name));
+            let source = &self.out.files[d.file as usize].source;
+            let signature = source
+                .line_start(d.line)
+                .filter(|_| d.named)
+                .and_then(|start| declaration_at(d.kind, d.name, (start, d.col), &source.text, None))
+                .filter(|decl| declares(decl, d.kind, d.name));
             let info = Info { name: bare(d.name).to_string(), kind: d.kind, of_trait, takes_self: d.signature.contains("self"), external: false, signature };
             self.out.infos.insert(id, info);
             at.push((d.path, id));

@@ -90,7 +90,10 @@ pub(super) fn unavailable(msg: &Value, cov: &Coverage) -> Option<Value> {
     let (file, min) = wanted(msg).filter(|_| is_diagnostic(msg))?;
     match (cov.diagnostics)(&file) {
         Readiness::Unavailable(v, why) if i64::from(v) >= min => {
-            let data = json!({ "reason": "diagnosticsUnavailable", "detail": why, "version": v });
+            let mut data = json!({ "reason": "diagnosticsUnavailable", "detail": why.detail, "version": v });
+            if !why.targets.is_empty() {
+                data["targets"] = json!(why.targets);
+            }
             Some(response(&msg["id"], -32803, format!("the compile of version {v} of the document gave no diagnostics ({why})"), data))
         }
         _ => None,
@@ -326,7 +329,7 @@ mod tests {
             let s = state.take().unwrap();
             let copy = match &s {
                 Readiness::Ready(v) => Readiness::Ready(*v),
-                Readiness::Unavailable(v, w) => Readiness::Unavailable(*v, w),
+                Readiness::Unavailable(v, w) => Readiness::Unavailable(*v, w.clone()),
                 Readiness::Pending => Readiness::Pending,
             };
             state.set(Some(s));
@@ -340,7 +343,7 @@ mod tests {
         state.set(Some(Readiness::Ready(1)));
         let (ready, answers) = waiting.release(&cov, &cancelled);
         assert!(answers.is_empty() && ready.len() == 1 && ready[0]["id"] == 1);
-        state.set(Some(Readiness::Unavailable(1, "notChecked")));
+        state.set(Some(Readiness::Unavailable(1, "notChecked".into())));
         let answer = unavailable(&pull(2), &cov).expect("an answer, not an empty list");
         assert_eq!((answer["error"]["code"].clone(), answer["error"]["data"]["reason"].clone()), (json!(-32803), json!("diagnosticsUnavailable")));
         assert_eq!(answer["error"]["data"]["detail"], "notChecked");

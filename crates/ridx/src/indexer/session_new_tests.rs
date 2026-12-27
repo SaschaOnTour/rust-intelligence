@@ -14,13 +14,14 @@
 //! for diagnostics that never came).
 
 use super::{canonical, Unit};
+use ridx_format::{NotIndexed, WhyNotIndexed};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The package directory and the target name Cargo's autotests give `file`, when it is one of theirs.
-fn autotest_of(file: &Path) -> Option<(PathBuf, String)> {
+pub(super) fn autotest_of(file: &Path) -> Option<(PathBuf, String)> {
     let parent = file.parent()?;
     if parent.file_name()? == "tests" && file.extension()? == "rs" {
         return Some((parent.parent()?.to_path_buf(), file.file_stem()?.to_str()?.to_string()));
@@ -29,6 +30,19 @@ fn autotest_of(file: &Path) -> Option<(PathBuf, String)> {
         return Some((parent.parent()?.parent()?.to_path_buf(), parent.file_name()?.to_str()?.to_string()));
     }
     None
+}
+
+/// Whether `file` is where Cargo finds a test by itself.
+pub(crate) fn is_new_test(file: &Path) -> bool {
+    autotest_of(file).is_some()
+}
+
+/// What an index would tell of the new test `file`, one that no text names: it waits for what the tests beside it do, `beside`, those without an index.
+/// None when nothing keeps these from being compiled but their own text, and when the manifest configures the tests: `file` may be none of them.
+pub(crate) fn waiting_like(file: &Path, beside: &[NotIndexed]) -> Option<NotIndexed> {
+    let (_, target) = autotest_of(file).filter(|(package, _)| plain_autotests(&canonical(package)))?;
+    let is_waiting = |of: &&NotIndexed| of.kind == "test" && matches!(of.reason, WhyNotIndexed::Dependency | WhyNotIndexed::Platform | WhyNotIndexed::BuildScript);
+    beside.iter().find(is_waiting).map(|of| NotIndexed { target, ..of.clone() })
 }
 
 /// The position of the crate root among `args` (the first naming an existing `.rs` file, relative to the workspace root
@@ -195,6 +209,26 @@ mod tests {
         assert_eq!(autotest_of(Path::new("/w/p/tests/suite/main.rs")), Some((PathBuf::from("/w/p"), "suite".into())));
         assert_eq!(autotest_of(Path::new("/w/p/tests/suite/helper.rs")), None, "a module of a test, not a test");
         assert_eq!(autotest_of(Path::new("/w/p/src/x.rs")), None);
+    }
+
+    #[test]
+    fn a_new_test_waits_for_what_those_beside_it_do() {
+        let beside = |reason: WhyNotIndexed| NotIndexed { package: "p".into(), target: "old".into(), kind: "test".into(), tests: false, reason, needs: vec!["base".into()] };
+        let told = |file: &str, reasons: &[WhyNotIndexed]| {
+            let beside: Vec<NotIndexed> = reasons.iter().map(|reason| beside(*reason)).collect();
+            waiting_like(Path::new(file), &beside).map(|of| (of.target, of.needs))
+        };
+        let both = [WhyNotIndexed::DoesNotCompile, WhyNotIndexed::Dependency];
+        assert_eq!(told("/w/p/tests/new.rs", &both), Some(("new".into(), vec!["base".into()])));
+        assert_eq!((told("/w/p/tests/new.rs", &both[..1]), told("/w/p/tests/common/mod.rs", &both)), (None, None));
+
+        // Review of ec5c3506: Cargo builds no test of a new file in a package that names its tests itself.
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("tests/new.rs").display().to_string();
+        for (manifest, target) in [("", Some("new")), ("autotests = false\n\n[[test]]\nname = \"old\"\npath = \"tests/old.rs\"\n", None)] {
+            fs::write(dir.path().join("Cargo.toml"), format!("{PKG}{manifest}")).unwrap();
+            assert_eq!(told(&new, &both).map(|(target, _)| target).as_deref(), target, "{manifest}");
+        }
     }
 
     /// A package `name` under `root` with a sidecar per (crate root, test or not, crate type) in `deps`.

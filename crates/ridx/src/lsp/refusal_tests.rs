@@ -12,6 +12,7 @@
 
 use super::index_failed_tests::{answers, package, publish_index, Loop};
 use super::*;
+use crate::lsp::session_index::Snapshot;
 
 const FILE_REQUESTS: [&str; 4] = ["textDocument/references", "textDocument/definition", "textDocument/rename", "textDocument/prepareCallHierarchy"];
 
@@ -121,4 +122,36 @@ fn a_request_for_a_version_ends_with_the_timeout_during_the_first_index() {
     let ready = session.release(&mut out).pop().expect("there is an index");
     assert!(session.intercept(ready, &mut out).is_none(), "it waits for the version");
     assert!(answers(&out).iter().all(|answer| answer["id"] != 5));
+}
+
+/// prod-code (m=29068): the build of the unsaved text had failed, nobody was to build it again, and the request waited out its time.
+#[test]
+fn a_request_for_unsaved_text_ends_when_its_build_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    // The session needs a published index and has none.
+    let mut session = Loop::new(&root);
+    let file = root.join("src/lib.rs").display().to_string();
+    let text = "pub fn typed() {}\n".to_string();
+    session.ov.open_document(&format!("file://{file}"), &file, 1, text.clone());
+    let typed = Snapshot { key: file.clone(), path: PathBuf::from(&file), text, instance: session.ov.get(&file).unwrap().instance };
+    let held = |id: u64, method: &str, version: i64| {
+        let mut msg = request(&root, id, method);
+        (msg["params"]["minVersion"], msg["params"]["minVersionTimeoutMs"]) = (json!(version), json!(60_000));
+        msg
+    };
+    let mut out = Vec::new();
+    let asked = [held(2, "textDocument/diagnostic", 1), held(3, "textDocument/hover", 1), held(4, "textDocument/hover", 2)];
+    asked.into_iter().for_each(|msg| assert!(session.intercept(msg, &mut out).is_none(), "it waits"));
+    let started = Instant::now();
+    while answers(&out).len() < 2 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "still waiting: {:?}", answers(&out));
+        session.session.start_due(|_| vec![typed.clone()]);
+        assert!(session.release(&mut out).is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let errors: Vec<(Value, Value)> = answers(&out).into_iter().map(|answer| (answer["id"].clone(), answer["error"]["data"]["reason"].clone())).collect();
+    // The third one waits for an edit.
+    assert_eq!(errors, [(json!(2), json!("sessionFailed")), (json!(3), json!("sessionFailed"))]);
 }

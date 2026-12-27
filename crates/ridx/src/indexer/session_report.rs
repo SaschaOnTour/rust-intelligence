@@ -11,8 +11,9 @@
 //! What the compiler reported in the compiles of a session index (`session`): its diagnostics in rustc's JSON, and the
 //! files it is known to have checked, for which no diagnostic means none.
 
+use ridx_format::NotIndexed;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The compiler's report of a session.
@@ -38,6 +39,8 @@ pub struct CompilerReport {
     /// The buffers a package's tests may include whose test target is not told for sure (`session_new_tests`): not
     /// compiled, said so.
     pub unresolved: HashSet<PathBuf>,
+    /// The buffers that are new tests of a library which does not compile, with what each waits for.
+    pub waiting: HashMap<PathBuf, NotIndexed>,
 }
 
 /// A unit a session compiled: its crate root and crate name, which tell its target (a library and its unit tests are

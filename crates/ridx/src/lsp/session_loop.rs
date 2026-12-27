@@ -11,6 +11,7 @@
 //! The server loop's side of session indexes (`session_index`): which messages change the edited buffers, when a
 //! session index replaces the published one and back, and the directories of servers that ended.
 
+use super::editing::declared_files::declared_files;
 use super::presentation::flycheck::FlycheckState;
 use super::session_index::{SessionIndexer, Snapshot};
 use std::path::{Path, PathBuf};
@@ -106,7 +107,8 @@ pub(crate) fn step(
         // by it, never with an empty list standing for "clean" (prod-code, m=20178).
         // Both the outcomes and the results say which files change: an outcome alone may change what is answered (an
         // inner root's `notInAnyCrate` in place of an enclosing root's result, review of d6df3ce0).
-        let mut changed = diags.set_outcomes(&built.root, super::presentation::session_diag::session_outcomes(&built.report, &texts, &files));
+        let missing = |file: &Path| not_indexed_with(mr, ov, &built.root, file);
+        let mut changed = diags.set_outcomes(&built.root, super::presentation::session_diag::session_outcomes(&built.report, &texts, &files, missing));
         changed.extend(diags.replace(&built.root, files, &has_check));
         changed.sort();
         changed.dedup();
@@ -115,6 +117,20 @@ pub(crate) fn step(
         replaced = true;
     }
     replaced
+}
+
+/// The targets of the workspace `root` without an index that may include `file`, by the texts of now.
+fn not_indexed_with(mr: &super::MultiRootWorkspace, ov: &crate::overlay::OverlayManager, root: &Path, file: &Path) -> Vec<ridx_format::NotIndexed> {
+    let text = |file: &Path| ov.get(&file.to_string_lossy()).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
+    let is_it = |ws: &&ridx_format::WorkspaceIndex| ws.workspace_root().is_some_and(|of| ridx_format::canonicalize_best_effort(of) == root);
+    let Some(ws) = mr.all_workspaces().find(is_it) else { return Vec::new() };
+    let (targets, is_named) = ws.not_indexed_with(file, |crate_root| declared_files(crate_root, text));
+    let targets: Vec<_> = targets.into_iter().cloned().collect();
+    if is_named || !crate::indexer::session::is_new_test(file) {
+        targets
+    } else {
+        crate::indexer::session::waiting_like(file, &targets).into_iter().collect()
+    }
 }
 
 /// Has `ridx index` build the libraries a session found gone (`target/ridx_cargo` deleted to free the disk): the

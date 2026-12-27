@@ -28,17 +28,17 @@ fn test_a_buffers_diagnostics_are_known_once_its_text_is_compiled() {
     let texts = [(a.clone(), "pub fn value() -> u32 { \"s\" }\n".to_string())];
     let r = report(vec![message(&a, 1, 25, 28, "E0308", "mismatched types")], &[&a]);
     let files = session_files(&root, &r, &texts);
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files, |_| Vec::new()));
     assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Ready(2));
     let stale = edited(&a, "pub fn value() -> u32 { 2 }\n");
     assert_eq!(readiness(&flycheck, &stale, &path, &root), Readiness::Pending, "another text was compiled");
 
     let mut untold = report(Vec::new(), &[]);
     untold.untold.insert(a.clone());
-    flycheck.session.set_outcomes(&root, session_outcomes(&untold, &texts, &HashMap::new()));
-    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(2, "pathsUntold"));
-    flycheck.session.set_outcomes(&root, session_outcomes(&report(Vec::new(), &[]), &texts, &HashMap::new()));
-    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(2, "notChecked"), "stopped before checking it");
+    flycheck.session.set_outcomes(&root, session_outcomes(&untold, &texts, &HashMap::new(), |_| Vec::new()));
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(2, "pathsUntold".into()));
+    flycheck.session.set_outcomes(&root, session_outcomes(&report(Vec::new(), &[]), &texts, &HashMap::new(), |_| Vec::new()));
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(2, "notChecked".into()), "stopped before checking it");
 
     // Review of 13eacef0: a buffer as saved is ready once a session compiled its text too, whatever a check of the
     // saved files did (it may have failed, read another text, or been another workspace's).
@@ -50,7 +50,7 @@ fn test_a_buffers_diagnostics_are_known_once_its_text_is_compiled() {
     assert_eq!(readiness(&flycheck, &saved, &lib_path, &root), Readiness::Pending, "the check of the saved files is not it");
     let lib_texts = [(lib.clone(), lib_text)];
     let r = report(Vec::new(), &[&lib]);
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &lib_texts, &session_files(&root, &r, &lib_texts)));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &lib_texts, &session_files(&root, &r, &lib_texts), |_| Vec::new()));
     assert_eq!(readiness(&flycheck, &saved, &lib_path, &root), Readiness::Ready(1));
 }
 
@@ -76,7 +76,7 @@ fn test_a_file_no_crate_includes_says_so() {
     let texts = [(stray.clone(), text.clone())];
     let mut r = report(Vec::new(), &[]);
     r.unheld.insert(stray.clone());
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &HashMap::new()));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &HashMap::new(), |_| Vec::new()));
     let path = stray.to_string_lossy().to_string();
     let mut ov = crate::overlay::OverlayManager::new();
     ov.open_with_provenance(&uri(&stray), &path, 1, text.clone(), true);
@@ -100,7 +100,7 @@ fn test_only_the_files_own_workspace_says() {
     let text = std::fs::read_to_string(&a).unwrap();
     let texts = [(a.clone(), text.clone())];
     let r = report(Vec::new(), &[&a]);
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &session_files(&root, &r, &texts)));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &session_files(&root, &r, &texts), |_| Vec::new()));
     let mut ov = crate::overlay::OverlayManager::new();
     let path = a.to_string_lossy().to_string();
     ov.open_with_provenance(&uri(&a), &path, 1, text, true);
@@ -119,12 +119,12 @@ fn test_a_file_changed_on_disk_since_it_was_opened_is_not_as_saved() {
     let flycheck = FlycheckState::new();
     let mut r = report(Vec::new(), &[]);
     r.unheld.insert(stray.clone());
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &[(stray.clone(), text.clone())], &HashMap::new()));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &[(stray.clone(), text.clone())], &HashMap::new(), |_| Vec::new()));
     let path = stray.to_string_lossy().to_string();
     let mut ov = crate::overlay::OverlayManager::new();
     ov.open_with_provenance(&uri(&stray), &path, 1, text, true);
     std::fs::write(&stray, "pub fn s() { changed() }\n").unwrap();
-    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(1, UNLINKED), "not as saved any more: refused, not an empty list");
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(1, UNLINKED.into()), "not as saved any more: refused, not an empty list");
 }
 
 /// Review of 43ac9527: an inner root's `notInAnyCrate` admitted the pull, and an enclosing root's clean result was
@@ -139,11 +139,11 @@ fn test_the_answer_is_the_innermost_sessions() {
     let flycheck = FlycheckState::new();
     let clean = report(Vec::new(), &[&a]);
     let outer_files = session_files(&root, &clean, &texts);
-    flycheck.session.set_outcomes(&root, session_outcomes(&clean, &texts, &outer_files));
+    flycheck.session.set_outcomes(&root, session_outcomes(&clean, &texts, &outer_files, |_| Vec::new()));
     flycheck.session.replace(&root, outer_files, NO_CHECK);
     let mut unlinked = report(Vec::new(), &[]);
     unlinked.unheld.insert(a.clone());
-    flycheck.session.set_outcomes(&inner, session_outcomes(&unlinked, &texts, &HashMap::new()));
+    flycheck.session.set_outcomes(&inner, session_outcomes(&unlinked, &texts, &HashMap::new(), |_| Vec::new()));
     let got = merge_with_compiler(&uri(&a), &[], &text, || Some(text.clone()), &flycheck);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0]["code"], "unlinked-file");
@@ -160,7 +160,7 @@ fn test_a_write_after_admission_keeps_the_hint() {
     let flycheck = FlycheckState::new();
     let mut r = report(Vec::new(), &[]);
     r.unheld.insert(stray.clone());
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &[(stray.clone(), text.clone())], &HashMap::new()));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &[(stray.clone(), text.clone())], &HashMap::new(), |_| Vec::new()));
     let path = stray.to_string_lossy().to_string();
     let mut ov = crate::overlay::OverlayManager::new();
     ov.open_with_provenance(&uri(&stray), &path, 1, text.clone(), true);
@@ -184,13 +184,13 @@ fn test_an_outcome_alone_changing_the_answer_is_published() {
     let flycheck = FlycheckState::new();
     let failed = report(vec![message(&a, 1, 0, 3, "E0308", "mismatched types")], &[&a]);
     let outer_files = session_files(&root, &failed, &texts);
-    assert_eq!(flycheck.session.set_outcomes(&root, session_outcomes(&failed, &texts, &outer_files)), vec![a.clone()], "a first outcome");
+    assert_eq!(flycheck.session.set_outcomes(&root, session_outcomes(&failed, &texts, &outer_files, |_| Vec::new())), vec![a.clone()], "a first outcome");
     assert_eq!(flycheck.session.replace(&root, outer_files.clone(), NO_CHECK), vec![a.clone()]);
-    assert!(flycheck.session.set_outcomes(&root, session_outcomes(&failed, &texts, &outer_files)).is_empty(), "the same again: nothing changes");
+    assert!(flycheck.session.set_outcomes(&root, session_outcomes(&failed, &texts, &outer_files, |_| Vec::new())).is_empty(), "the same again: nothing changes");
     let mut unlinked = report(Vec::new(), &[]);
     unlinked.unheld.insert(a.clone());
     let stamp = flycheck.session.stamp(&a);
-    let changed = flycheck.session.set_outcomes(&inner, session_outcomes(&unlinked, &texts, &HashMap::new()));
+    let changed = flycheck.session.set_outcomes(&inner, session_outcomes(&unlinked, &texts, &HashMap::new(), |_| Vec::new()));
     assert_eq!(changed, vec![a.clone()], "the inner root answers now");
     // Review of c3bd7441: a workspace pull's cache of an alias kept the error.
     assert_ne!(flycheck.session.stamp(&a), stamp, "what was computed from it is stale");
@@ -211,9 +211,21 @@ fn test_a_module_compile_does_not_stand_for_an_unresolved_test_target() {
     let files = session_files(&root, &r, &texts);
     assert!(files.contains_key(&a), "the module's compile checked it");
     let flycheck = FlycheckState::new();
-    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files));
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files, |_| Vec::new()));
     let mut ov = crate::overlay::OverlayManager::new();
     let path = a.to_string_lossy().to_string();
     ov.open_with_provenance(&uri(&a), &path, 1, text, true);
-    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(1, "targetUnresolved"));
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(1, "targetUnresolved".into()));
+
+    // Review of ec5c3506: nor for one that waits for a library which does not compile.
+    r.unresolved.clear();
+    let needs = vec!["shop".to_string()];
+    let of = ridx_format::NotIndexed { package: "p".into(), target: "a".into(), kind: "test".into(), tests: false, reason: ridx_format::WhyNotIndexed::Dependency, needs };
+    r.waiting.insert(a.clone(), of.clone());
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files, |_| Vec::new()));
+    let unavailable = Unavailable { detail: outcome::NOT_INDEXED, targets: vec![of] };
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Unavailable(1, unavailable));
+    r.waiting.clear();
+    flycheck.session.set_outcomes(&root, session_outcomes(&r, &texts, &files, |_| Vec::new()));
+    assert_eq!(readiness(&flycheck, &ov, &path, &root), Readiness::Ready(1), "its own compile");
 }

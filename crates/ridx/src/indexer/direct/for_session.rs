@@ -33,6 +33,8 @@ pub(crate) struct Libraries {
     /// The files of the libraries that change for the session, of all that a unit uses: by the name of its record, and for a library by its
     /// file too.
     pub changed: HashMap<String, HashSet<String>>,
+    /// The files of the libraries that did not compile, each with the name of its package.
+    pub broken: HashMap<String, String>,
 }
 
 /// Those for the units of the index in `variant_out_dir` that hold a buffer, `held` by the names of their records, and for units without
@@ -51,7 +53,9 @@ pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<
         extra_libraries::is_one(record) && hashes.keys().any(|file| edited.contains(&canonical(&work_dir.join(file))))
     };
 
-    let mut found = Libraries { here: states.libraries_here(), ..Libraries::default() };
+    let package = |unit: &String| units[unit].2.get("CARGO_PKG_NAME").cloned().unwrap_or_else(|| units[unit].0.clone());
+    let broken = units.keys().filter(|unit| states.is_broken(unit)).filter_map(|unit| Some((file(unit)?, package(unit)))).collect();
+    let mut found = Libraries { here: states.libraries_here(), broken, ..Libraries::default() };
     // The files of the libraries that are other ones for the session, by their units.
     let mut others: HashMap<&String, String> = HashMap::new();
     let mut seen: HashSet<&String> = HashSet::new();

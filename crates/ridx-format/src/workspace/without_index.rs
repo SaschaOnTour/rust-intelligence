@@ -92,13 +92,33 @@ impl WorkspaceIndex {
     /// The targets without an index that can use an item of one of `crates`, by the names that paths have for them. `declared` answers
     /// which files the texts of a crate name, by its root.
     pub fn without_index(&self, crates: &[&str], declared: impl Fn(&Path) -> BTreeSet<PathBuf>) -> WithoutIndex<'_> {
+        let has_item = |member: &&Member| member.targets.iter().any(|(name, ..)| crates.contains(&name.replace('-', "_").as_str()));
+        let can_use = |members: &[Member], member: &Member| {
+            let owners: BTreeSet<&str> = members.iter().filter(has_item).map(|member| member.name.as_str()).collect();
+            !used_by(members, member).is_disjoint(&owners)
+        };
+        self.without_index_of(can_use, declared)
+    }
+
+    /// The targets without an index that compile `file`, one that the index does not have, and whether their texts say so. When no text does they are those
+    /// that have it in their folder. `declared` as for [`Self::without_index`].
+    pub fn not_indexed_with(&self, file: &Path, declared: impl Fn(&Path) -> BTreeSet<PathBuf>) -> (Vec<&NotIndexed>, bool) {
+        let without = self.without_index_of(|_, _| true, declared);
+        let of_texts = without.targets_naming(file);
+        if of_texts.is_empty() {
+            (without.targets_of(file, false), false)
+        } else {
+            (of_texts, true)
+        }
+    }
+
+    /// Those of the packages that `is_asked` holds for, which gets all members and one of them.
+    fn without_index_of(&self, is_asked: impl Fn(&[Member], &Member) -> bool, declared: impl Fn(&Path) -> BTreeSet<PathBuf>) -> WithoutIndex<'_> {
         let missing = self.not_indexed().unwrap_or_default();
         let meta = (!missing.is_empty()).then(|| cached_cargo_metadata(&find_manifest_path(self)?)).flatten();
         let members = meta.as_ref().map(members).unwrap_or_default();
-        let has_item = |member: &Member| member.targets.iter().any(|(name, ..)| crates.contains(&name.replace('-', "_").as_str()));
-        let owners: BTreeSet<&str> = members.iter().filter(|member| has_item(member)).map(|member| member.name.as_str()).collect();
         let mut targets = Vec::new();
-        for member in members.iter().filter(|member| missing.iter().any(|of| of.package == member.name) && !used_by(&members, member).is_disjoint(&owners)) {
+        for member in members.iter().filter(|member| missing.iter().any(|of| of.package == member.name) && is_asked(&members, member)) {
             for of in missing.iter().filter(|of| of.package == member.name) {
                 let is_it = |kinds: &[String]| kinds.contains(&of.kind) || (of.kind == "lib" && kinds.iter().any(|kind| kind.contains("lib") || kind == "proc-macro"));
                 let root = member.targets.iter().find(|(name, kinds, _)| *name == of.target && is_it(kinds)).map(|(.., root)| root.clone());
@@ -112,6 +132,12 @@ impl WorkspaceIndex {
 impl<'w> WithoutIndex<'w> {
     pub fn is_empty(&self) -> bool {
         self.targets.is_empty()
+    }
+
+    /// The ones that `file` is the root of, or a file that their texts name.
+    fn targets_naming(&self, file: &Path) -> Vec<&'w NotIndexed> {
+        let file = canonicalize_best_effort(file);
+        self.targets.iter().filter(|target| target.root == file || target.declared.contains(&file)).map(|target| target.of).collect()
     }
 
     /// The ones that may compile code of `file`: when the index has the file, code that only the unit tests of its crate have.
@@ -184,6 +210,9 @@ mod tests {
         assert_eq!((names("build.rs", false), names("helper.rs", false), names("benches/speed.rs", false)), (vec!["build"], vec!["build"], vec![]));
         assert_eq!((names("shared/all.rs", false), names("parts/mod.rs", false), names("parts/other.rs", false)), (vec!["all"], vec!["build"], vec![]));
         assert_eq!(names("src/nested/src/lib.rs", false), Vec::<&str>::new());
+        let naming = |file: &str| without.targets_naming(&dir.join(file)).iter().map(|of| of.target.as_str()).collect::<Vec<_>>();
+        assert_eq!(["src/lib.rs", "tests/all.rs", "shared/all.rs", "parts/mod.rs"].map(naming), [["b"], ["all"], ["all"], ["build"]]);
+        assert_eq!(["src/more.rs", "tests/new.rs", "helper.rs"].map(naming), [Vec::<&str>::new(), vec![], vec![]]);
     }
 
     #[test]

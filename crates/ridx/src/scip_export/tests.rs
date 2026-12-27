@@ -73,6 +73,10 @@ pub fn total(side: Side) -> u32 {
     my_shapes::r#loop(); my_shapes::HTTP::get();
     double!(sum)
 }
+pub fn outer() -> u32 {
+    fn id<T: Copy, const N: usize>(x: T) -> T { let _ = N; x }
+    id::<u32, 1>(1)
+}
 "#;
 
 /// An indexed workspace of two crates: `my-shapes`, and `app` that uses it through renamed imports.
@@ -309,11 +313,22 @@ fn test_items_and_locals_carry_their_signature() {
         info.signature_documentation.text.clone()
     };
     let local = |text: &str| at(user, USER, text, 0).pop().unwrap_or_else(|| panic!("no occurrence of {text}")).0;
+    // The local `name` in the first `context` of USER.
+    let local_in = |context: &str, name: &str| {
+        let start = USER.find(context).unwrap_or_else(|| panic!("no {context}")) + context.find(name).unwrap_or_else(|| panic!("no {name}"));
+        at(user, USER, name, USER[..start].matches(name).count()).pop().unwrap_or_else(|| panic!("no occurrence of {name} in {context}")).0
+    };
     assert_eq!(printed(user, " app/user/total()."), "pub fn total(side: Side) -> u32");
     assert_eq!(printed(shapes, " my_shapes/Side#"), "pub struct Side(pub u32)");
     assert_eq!(printed(user, &local("side")), "side: Side");
     assert_eq!(printed(user, &local("sum")), "let sum: u32");
     assert_eq!(printed(user, &local("ж")), "let ж: u32");
+    // A type or const parameter has no type of its own in the index.
+    assert_eq!(printed(user, &local_in("x: T) -> T", "x")), "x: T");
+    for name in ["T: Copy", "N: usize"] {
+        let symbol = local_in(name, &name[..1]);
+        assert!(user.symbols.iter().filter(|s| s.symbol == symbol).all(|s| s.signature_documentation.text.is_empty()), "{name}");
+    }
     // The hover reads the first item on a line, so on a line of two the second has no signature, never the first's.
     assert_eq!(printed(shapes, " my_shapes/first()."), "pub fn first(second: u32) -> u32");
     let second = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/second().")).expect("no information on second");

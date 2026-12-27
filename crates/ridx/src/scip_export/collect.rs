@@ -341,7 +341,9 @@ impl<'a> Collector<'a> {
             if target == file && source.name_at(at.0, at.1).is_some_and(|n| bare(&source.text[n]) == name) {
                 let f = &mut self.out.files[file as usize];
                 f.locals.insert(((place.0, place.1), at));
-                if let Some((ty, _)) = reader.type_entry_at_file_id(span.file_id(), at.0, at.1) {
+                // The entry around a type or const parameter is that of the code that holds it, not its own.
+                let ty = || reader.type_entry_at_file_id(span.file_id(), at.0, at.1);
+                if let Some((ty, _)) = (kind == DefKind::Local && !f.local_types.contains_key(&at)).then(ty).flatten() {
                     f.local_types.entry(at).or_insert_with(|| ty.to_string());
                 }
             }

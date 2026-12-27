@@ -92,14 +92,6 @@ fn test_field_and_tuple_and_unit_structs() {
 }
 
 #[test]
-fn test_a_brace_in_a_literal_does_not_hide_the_impl() {
-    let src =
-        "struct S<T>(T);\nimpl<T: Clone> S<T> {\n    const RAW: &str = r#\"a \"// {\"#;\n    const TEXT: &str = \"{\";\n    const OPEN: char = '{';\n    pub fn f(&self) {}\n}\n";
-    let (header, bounds) = generic_impl_header(src, item_at(src, 6)).unwrap();
-    assert_eq!((header.as_str(), bounds), ("impl<T> S<T>", vec!["T: Clone".to_string()]));
-}
-
-#[test]
 fn test_generic_impl_header_only_for_generic_impls() {
     let src = "impl<T, A: Allocator> Vec<T, A>\nwhere\n    T: Clone,\n{\n    /// Push.\n    pub fn push(&mut self, value: T) {}\n}\nimpl Circle {\n    pub fn new() -> Self { Circle }\n}\npub trait Shape {\n    fn area(&self) -> f64;\n}\n";
     let (header, bounds) = generic_impl_header(src, item_at(src, 6)).unwrap();

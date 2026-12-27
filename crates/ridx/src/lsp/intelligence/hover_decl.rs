@@ -195,25 +195,6 @@ fn without_attributes(text: &str) -> String {
     out
 }
 
-/// `line` without its comment and with the insides of its literals blanked, at the same offsets: a `{` in a string
-/// opens no block.
-pub(crate) fn code_only(line: &str) -> String {
-    let mut code = strip_comment(line).as_bytes().to_vec();
-    let mut i = 0;
-    while i < code.len() {
-        let end = match code[i] {
-            b'"' => skip_string(&code, i),
-            b'\'' => skip_literal(line, i),
-            b'r' | b'b' | b'c' if raw_string_at(&code, i) => skip_literal(line, i),
-            _ => i,
-        };
-        let stop = (end + 1).min(code.len());
-        code[i + 1..stop].fill(b' ');
-        i = end + 1;
-    }
-    String::from_utf8(code).unwrap_or_default()
-}
-
 pub(crate) fn strip_comment(line: &str) -> &str {
     let b = line.as_bytes();
     let mut i = 0;

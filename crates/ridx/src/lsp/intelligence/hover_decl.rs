@@ -133,18 +133,20 @@ pub(crate) fn header_end(src: &str, start: usize) -> (usize, Option<u8>) {
 /// Whitespace collapsed to single spaces, without the spaces just inside brackets or before commas, and without a
 /// trailing comma before a closing bracket: `(\n    a: T,\n)` becomes `(a: T)`.
 pub(crate) fn collapse(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let code = strip_comment(line).trim();
-        if code.is_empty() {
-            continue;
+    // Lex the whole header so a `//` in a string or a multiline block comment stays inside its token.
+    let mut stripped = String::new();
+    let header = if text.contains("//") {
+        for token in ridx_syntax::lex(text) {
+            let part = token.text(text);
+            if !part.starts_with("//") {
+                stripped.push_str(part);
+            }
         }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(code);
-    }
-    let mut s = without_attributes(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+        &stripped
+    } else {
+        text
+    };
+    let mut s = without_attributes(header).split_whitespace().collect::<Vec<_>>().join(" ");
     for (from, to) in [("[const] ", ""), ("~const ", "")] {
         s = s.replace(from, to);
     }

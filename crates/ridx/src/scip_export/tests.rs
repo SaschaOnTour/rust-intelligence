@@ -57,7 +57,7 @@ impl Default for C {
 pub fn union() {}
 pub fn safe() {}
 pub /* scope */ (crate) fn scoped() {}
-pub fn commented(a: u8 /* outer /* inner */ { */) -> u8 { a }
+pub fn commented(a: u8 /* outer /* inner */ { // harmless */) -> u8 { a }
 pub extern r"C" fn raw_abi() {}
 pub fn array<const N: usize>() {} pub const N: usize = 1;
 pub fn /* comment */ documented() {}

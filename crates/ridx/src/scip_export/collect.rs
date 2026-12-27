@@ -136,7 +136,10 @@ fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
                 DefKind::Static => "static",
                 _ => return false,
             };
-            if !words.any(|word| word == keyword) {
+            // Never match a nested keyword such as the const parameter in `fn f<const N: usize>()`.
+            let qualifier = |word: &str| matches!(word, "async" | "const" | "unsafe" | "extern" | "safe" | "auto" | "default") || word.contains('"');
+            let introducer = words.find(|&word| word == keyword || !qualifier(word));
+            if introducer != Some(keyword) {
                 return false;
             }
             match words.next() {

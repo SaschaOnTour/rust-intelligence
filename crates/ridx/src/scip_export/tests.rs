@@ -55,6 +55,8 @@ impl Default for C {
     fn default() -> Self { C }
 }
 pub fn union() {}
+pub fn safe() {}
+pub fn /* comment */ documented() {}
 pub struct Frames {
     impl_stack: u32,
 }
@@ -323,6 +325,8 @@ fn test_items_and_locals_carry_their_signature() {
     // Names that are also words of a declaration.
     assert!(printed(shapes, "]default().").ends_with("fn default() -> Self"));
     assert_eq!(printed(shapes, " my_shapes/union()."), "pub fn union()");
+    assert_eq!(printed(shapes, " my_shapes/safe()."), "pub fn safe()");
+    assert!(printed(shapes, " my_shapes/documented().").contains("documented()"));
     assert_eq!(printed(shapes, " my_shapes/Frames#impl_stack."), "impl_stack: u32");
     // A parameter's name in a function pointer type is not the name of the item.
     let fourth = shapes.symbols.iter().find(|s| s.symbol.ends_with(" my_shapes/fourth().")).expect("no information on fourth");

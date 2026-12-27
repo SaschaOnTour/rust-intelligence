@@ -115,8 +115,8 @@ pub(crate) fn declaration_at(kind: DefKind, name: &str, start: (u32, u32), src: 
         DefKind::Fn | DefKind::AssocFn => {
             let (end, _) = header_end(src, at);
             let header = with_where_layout(&src[at..end]);
-            match generic_impl_header(src, at) {
-                Some((imp, bounds)) if kind == DefKind::AssocFn => format!("{imp}\n{}", with_impl_bounds(header, &bounds)),
+            match (kind == DefKind::AssocFn).then(|| generic_impl_header(src, at)).flatten() {
+                Some((imp, bounds)) => format!("{imp}\n{}", with_impl_bounds(header, &bounds)),
                 _ => header,
             }
         }

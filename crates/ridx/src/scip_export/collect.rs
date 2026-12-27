@@ -100,11 +100,6 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-/// The words that introduce an item, and so come right before its name: `fn`, `struct`, `static`, `static mut`.
-const ITEM_WORDS: [&str; 9] = ["fn", "struct", "enum", "union", "trait", "type", "const", "static", "mut"];
-/// The words between such a word and the name that are not the name: `const unsafe extern fn`, `static mut`.
-const QUALIFIERS: [&str; 6] = ["fn", "async", "unsafe", "extern", "safe", "mut"];
-
 /// `decl` without the visibility it starts with: `pub`, `pub(crate)`, `pub(in crate::m)`.
 fn without_visibility(decl: &str) -> &str {
     let decl = decl.trim_start();
@@ -123,13 +118,32 @@ fn declares(decl: &str, kind: DefKind, name: &str) -> bool {
     // A method of a generic `impl` has the `impl` on the line above, where `impl<const N: usize>` would name `N`.
     let is_impl = |line: &&str| line.strip_prefix("impl").is_some_and(|rest| !rest.starts_with(is_word_char));
     let decl = decl.lines().skip_while(is_impl).collect::<Vec<_>>().join("\n");
-    // As written: the raw identifier `r#mut` is not the word `mut`.
-    let words: Vec<&str> = without_visibility(&decl).split([' ', '\n', '(', ':', '<', '{', ';', '=']).filter(|w| !w.is_empty()).collect();
+    let header = without_visibility(&decl);
+    let tokens = ridx_syntax::lex(header);
+    let mut words = tokens.iter().filter(|t| !t.is_trivia()).map(|t| t.text(header));
+    // Match the introducing keyword for this kind. In `const unsafe extern "C" fn safe`, only `fn` introduces the name.
     let declared = match kind {
-        // `radius: f64`, `Circle { pub r: f64 }`.
-        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.first(),
-        // The first word after the words that introduce the item, so `fn default`, `fn union`, never a parameter.
-        _ => words.windows(2).find(|w| ITEM_WORDS.contains(&w[0]) && !QUALIFIERS.contains(&w[1])).map(|w| &w[1]),
+        DefKind::Field | DefKind::Variant | DefKind::VariantCtor => words.next(),
+        _ => {
+            let keyword = match kind {
+                DefKind::Fn | DefKind::AssocFn => "fn",
+                DefKind::Struct => "struct",
+                DefKind::Union => "union",
+                DefKind::Enum => "enum",
+                DefKind::Trait | DefKind::TraitAlias => "trait",
+                DefKind::TyAlias | DefKind::AssocTy => "type",
+                DefKind::Const | DefKind::AssocConst => "const",
+                DefKind::Static => "static",
+                _ => return false,
+            };
+            if !words.any(|word| word == keyword) {
+                return false;
+            }
+            match words.next() {
+                Some("mut") if kind == DefKind::Static => words.next(),
+                word => word,
+            }
+        }
     };
     declared.is_some_and(|word| bare(word) == bare(name))
 }

@@ -13,6 +13,7 @@
 //! its own.
 
 use super::hover_generics::with_where_layout;
+use crate::overlay::parser::skip_string_or_char_literal;
 use ridx_format::raw_names::token_at;
 
 /// How many fields or variants a struct or enum hover lists before `/* … */`, as rust-analyzer's default.
@@ -58,6 +59,8 @@ fn matching_close(src: &str, open: usize) -> Option<usize> {
         }
         match b[i] {
             b'"' => i = skip_string(b, i),
+            b'\'' => i = skip_literal(src, i),
+            b'r' | b'b' | b'c' if raw_string_at(b, i) => i = skip_literal(src, i),
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 depth -= 1;
@@ -96,6 +99,23 @@ fn comment_end(b: &[u8], i: usize) -> Option<usize> {
     }
 }
 
+/// The last byte of the char literal, lifetime or raw string at `open`, so that a `'"'`, a `'{'` or the `"` inside
+/// `r#"…"…"#` opens no string and no bracket.
+fn skip_literal(src: &str, open: usize) -> usize {
+    let mut end = open;
+    skip_string_or_char_literal(src, &mut end);
+    end.max(open + 1) - 1
+}
+
+/// Whether a raw string `r"…"`, `r#"…"#`, `br#"…"#` or `cr"…"` starts at `i`, not a word that ends there, nor a raw
+/// identifier `r#name`.
+fn raw_string_at(b: &[u8], i: usize) -> bool {
+    let in_word = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+    let r = i + usize::from(b[i] != b'r');
+    let hashes = b.get(r + 1..).map_or(0, |rest| rest.iter().take_while(|&&c| c == b'#').count());
+    !in_word && b.get(r) == Some(&b'r') && b.get(r + 1 + hashes) == Some(&b'"')
+}
+
 fn skip_string(b: &[u8], open: usize) -> usize {
     let mut i = open + 1;
     while i < b.len() && b[i] != b'"' {
@@ -113,6 +133,8 @@ pub(crate) fn header_end(src: &str, start: usize) -> (usize, Option<u8>) {
     while i < b.len() {
         match b[i] {
             b'"' => i = skip_string(b, i),
+            b'\'' => i = skip_literal(src, i),
+            b'r' | b'b' | b'c' if raw_string_at(b, i) => i = skip_literal(src, i),
             b'/' => i = comment_end(b, i).unwrap_or(i),
             b'-' if b.get(i + 1) == Some(&b'>') => i += 1,
             b'=' if b.get(i + 1) == Some(&b'>') => i += 1,
@@ -179,6 +201,8 @@ pub(crate) fn strip_comment(line: &str) -> &str {
     while i < b.len() {
         match b[i] {
             b'"' => i = skip_string(b, i),
+            b'\'' => i = skip_literal(line, i),
+            b'r' | b'b' | b'c' if raw_string_at(b, i) => i = skip_literal(line, i),
             b'/' if b.get(i + 1) == Some(&b'/') => return &line[..i],
             _ => {}
         }
@@ -200,6 +224,8 @@ pub(crate) fn split_top(text: &str) -> Vec<&str> {
         }
         match b[i] {
             b'"' => i = skip_string(b, i),
+            b'\'' => i = skip_literal(text, i),
+            b'r' | b'b' | b'c' if raw_string_at(b, i) => i = skip_literal(text, i),
             b'-' | b'=' if b.get(i + 1) == Some(&b'>') => i += 1,
             b'(' | b'[' | b'{' | b'<' => depth += 1,
             b')' | b']' | b'}' | b'>' => depth -= 1,

@@ -42,6 +42,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A name that two `use …::*` bring is seen wherever one of the two hands it on. The first one alone decided.
 - A request for the diagnostics of a test whose library does not compile is answered at once, with `detail: "notIndexed"` and the targets that have no index. It waited out its time, and so did one for each other open file of the library. With the library mended in an open buffer the test is compiled against that. A file of a program or an example that has no index was said to be in no crate.
 - A request with `minVersion` ends at once when the build of the unsaved text failed and no other one is to come: `reason: "sessionFailed"`, with the error.
+- The hover and the signatures `ridx scip` writes end a declaration where it ends when a char literal or a raw string in it holds a `"` or a bracket. In `pub const QUOTE: char = '"';` the `"` was taken for the start of a string, and the declaration ran on into the code below it.
 
 ## [0.6.0] - 2026-12-26
 

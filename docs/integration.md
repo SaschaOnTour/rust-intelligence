@@ -105,6 +105,8 @@ The index is built by the compiler from the files on disk. For text that is open
 
 **Call hierarchy (next release).** Incoming and outgoing calls include direct calls and uses of a function or method as a value, such as `map(name)`, `let f = name;` and `T::go`. The range points to the function name, including inside a closure. An import alone does not count.
 
+When you ask about a method in a particular `impl Draw for Circle`, references and incoming calls include both `c.draw()` and `Draw::draw(c)` when the receiver is known to be a `Circle`. Calls through `dyn Draw` or a type parameter bounded by `Draw` belong to the trait method. With `includeDeclaration`, references also include the method declaration in that impl.
+
 For files that were saved, these requests go by the files on disk: the server compares them with the index by
 their time and length and reads the ones that changed. So the client need not open them, and need not wait until
 `pendingChanges` is false. It looks again after each report of a change (`workspace/didChangeWatchedFiles`,

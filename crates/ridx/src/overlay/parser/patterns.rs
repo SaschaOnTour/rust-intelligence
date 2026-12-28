@@ -55,8 +55,8 @@ pub(super) fn pattern_bindings(text: &str, start: usize, end: usize) -> Vec<(usi
         skip_trivia(text, &mut next);
         let after = &text[next..end.max(next)];
         let prefix = strip_trailing_whitespace_and_comments(&text[start..s]);
-        // A path, a tuple-struct or struct pattern, a macro, or a field name (`Point { x: px }` binds `px`).
-        let not_a_name = after.starts_with(['(', '{', '!', ':']) || prefix.ends_with("::") || prefix.ends_with('.');
+        // A path, a tuple-struct or struct pattern, a macro, or a field name (`Point { x: px }` binds `px`). `#fields` in a `quote!` is a use.
+        let not_a_name = after.starts_with(['(', '{', '!', ':']) || prefix.ends_with("::") || prefix.ends_with(['.', '#']);
         if !not_a_name && !word.starts_with(char::is_uppercase) && !NOT_BINDINGS.contains(&word) {
             out.push((s, pos));
         }

@@ -93,7 +93,12 @@ fn in_paths(text: &str, name: &str) -> Vec<InPath> {
             _ => {}
         }
         // `clippy::needless_return` is in no module `clippy`.
-        if depth > 0 && at >= behind_lints && matches!(token.text(text), "allow" | "deny" | "expect" | "forbid" | "warn") && kind(at + 1) == Some(T::LParen) {
+        if depth > 0
+            && at >= behind_lints
+            && matches!(token.text(text), "allow" | "deny" | "expect" | "forbid" | "warn")
+            && kind(at + 1) == Some(T::LParen)
+            && before(at, 1) != Some(T::Colon)
+        {
             behind_lints = (at..tokens.len()).find(|&at| tokens[at].kind == T::RParen).unwrap_or(tokens.len());
         }
         if at < behind_lints || !raw_names::is_token_of(token.text(text), name) || !is_in_visibility && !is_segment(at) {
@@ -147,5 +152,7 @@ mod tests {
         // A lint is in no module, and what stands behind the list of them can be.
         let text = "#[allow(clippy::all)]\n#[cfg_attr(x, warn(clippy::pedantic), derive(clippy::Draw))]\nstruct A;\n";
         assert_eq!(in_paths(text, "clippy").into_iter().map(|one| one.path.start).collect::<Vec<_>>(), [text.rfind("clippy").unwrap()]);
+        // An attribute macro can have the name of a lint level.
+        assert_eq!(in_paths("#[macros::warn(tools::Empty)]\nstruct A;\n", "tools").len(), 1);
     }
 }

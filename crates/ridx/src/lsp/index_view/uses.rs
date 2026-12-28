@@ -39,11 +39,6 @@ use std::path::Path;
 impl IndexView {
     /// The answer of `handler` to a question about the uses of a name.
     pub(in crate::lsp) fn uses(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
-        if msg["method"] == "textDocument/references" {
-            if let Some(answer) = self.after_rename(msg, &mut world, handler) {
-                return Ok(answer);
-            }
-        }
         let (asked, mut files) = (Asked::of(msg), edited(world.mr, world.ov));
         let method = msg["method"].as_str().unwrap_or_default();
         let (Some(at), Some(ws)) = (asked.at, world.mr.find_workspace_for_path(Path::new(&asked.file))) else { return handler(msg, world.mr, world.ov, world.conv) };

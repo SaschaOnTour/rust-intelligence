@@ -43,6 +43,7 @@ fn callers(e: &mut Edited, mark: &str) -> Vec<String> {
     let prepared = e.ask("textDocument/prepareCallHierarchy", &e.lib.clone(), mark, json!({}));
     let item = &prepared["result"][0];
     assert!(item.is_object(), "{prepared}");
+    assert_eq!(item["kind"], 6, "{mark}: {prepared}");
     let answer = e.server.send(json!({"method":"callHierarchy/incomingCalls","params":{"item":item}}));
     let mut names: Vec<_> = answer["result"].as_array().unwrap().iter().map(|call| call["from"]["name"].as_str().unwrap().to_owned()).collect();
     names.sort();
@@ -81,5 +82,93 @@ fn a_concrete_method_after_rename() {
 fn the_derived_method_after_rename() {
     let _lock = lock_indexer_test();
     let Some(mut e) = renamed("struct |Circle", "Disk") else { return };
+    let file = e.lib.clone();
+    let refs = e.ask("textDocument/references", &file, "x.|clone", json!({"context":{"includeDeclaration":true}}));
+    assert_eq!(refs["result"].as_array().unwrap().len(), 2, "{refs}");
+    assert!(refs["result"].as_array().unwrap().iter().any(|r| r["uri"].as_str().unwrap().ends_with("shapes.rs")), "{refs}");
     assert_eq!(callers(&mut e, "x.|clone"), ["copy"]);
+    let types = e.shapes.clone();
+    e.edit(&types, &SHAPES.replace("Clone", "Clone, Debug"));
+    e.edit(&file, &format!("{LIB}pub fn extra(y: &Circle) -> Circle {{ y.clone() }}\n"));
+    assert_eq!(callers(&mut e, "y.|clone"), ["copy", "extra"]);
+    e.edit(&types, SHAPES);
+    assert_eq!(callers(&mut e, "y.|clone"), ["copy", "extra"]);
+}
+
+#[test]
+fn calls_in_edited_text() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Draw {
+    fn draw(&self) -> u32;
+}
+pub struct Circle;
+pub struct Square;
+impl Draw for Circle {
+    fn draw(&self) -> u32 { 1 }
+}
+impl Draw for Square {
+    fn draw(&self) -> u32 { 2 }
+}
+pub fn by_dot(c: &Circle) -> u32 { c.draw() }
+pub fn by_trait(c: &Circle) -> u32 {
+    Draw::draw(c)
+}
+pub fn square(s: &Square) -> u32 { Draw::draw(s) }
+pub fn last() {}
+";
+    let Some(mut e) = Edited::with("ridx_by_trait", lib) else { return };
+    let file = e.lib.clone();
+    for expr in [" Draw::draw(c)", "let _ = 1;\n    Draw::draw(c) + 1", "<Circle as Draw>::draw(c)", "Circle::draw(c)"] {
+        let text = lib.replace("Draw::draw(c)", expr);
+        e.edit(&file, &text);
+        for ask in ["c.|draw", "::|draw(c)"] {
+            assert_eq!(callers(&mut e, ask), ["by_dot", "by_trait"], "{expr} {ask}");
+        }
+        let changes = e.renamed(&file, "fn |draw", "paint");
+        assert_eq!(changes[&file], text.replace("draw", "paint"));
+    }
+    let text = lib.replace("Draw", "Paint").replace("last() {}", "last() { }");
+    e.edit(&file, &text);
+    assert_eq!(callers(&mut e, "c.|draw"), ["by_dot", "by_trait"]);
+}
+
+#[test]
+fn qualified_calls_use_only_a_concrete_receiver() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Draw { fn draw(&self); }
+pub struct Circle<T>(T);
+impl<T> Draw for Circle<T> { fn draw(&self) {} }
+pub fn direct(c: &Circle<u32>) { c.draw(); }
+pub fn last() {}
+";
+    let Some(mut e) = Edited::with("ridx_ufcs_generic", lib) else { return };
+    let file = e.lib.clone();
+    e.edit(
+        &file,
+        &format!(
+            "{lib}
+pub fn concrete(c: &Circle<u32>) {{ Draw::draw(c); }}
+pub fn by_dyn(d: &dyn Draw) {{ Draw::draw(d); }}
+pub fn generic<T: Draw>(g: &T) {{ Draw::draw(g); }}
+"
+        ),
+    );
+    assert_eq!(callers(&mut e, "c.|draw"), ["concrete", "direct"]);
+    let own = e.ask("textDocument/prepareCallHierarchy", &file, "fn |draw", json!({}));
+    assert_eq!(own["result"][0]["kind"], 12, "{own}");
+}
+
+#[test]
+fn a_function_without_self_keeps_the_trait_target() {
+    let _lock = lock_indexer_test();
+    let lib = "pub struct Input;
+pub trait Make { fn make(x: &Input) -> Self; }
+impl Make for Input { fn make(_: &Input) -> Self { Input } }
+pub fn use_it(x: &Input) -> Input { Make::make(x) }
+";
+    let Some(mut e) = Edited::with("ridx_static_method", lib) else { return };
+    let file = e.lib.clone();
+    e.edit(&file, &lib.replace("Make::make", " Make::make"));
+    let item = e.ask("textDocument/prepareCallHierarchy", &file, "Make::|make", json!({}));
+    assert_eq!(item["result"][0]["selectionRange"]["start"]["line"], 1, "{item}");
 }

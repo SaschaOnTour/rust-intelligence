@@ -67,6 +67,8 @@ struct Body<'a> {
     at: u32,
 }
 
+mod qualified;
+
 impl Body<'_> {
     /// The type of the expression that takes the bytes `expr`, when all of it is known.
     fn type_of(&self, expr: &Range<usize>) -> Option<InferTyId> {
@@ -199,8 +201,22 @@ impl LiveDb {
         self.in_body(ws, file.as_ref(), name, overlays, |body, _| body.target(body.member()?))
     }
 
+    /// The declaration of the nominal type before a method call, through references.
+    pub(crate) fn receiver_type(&mut self, ws: &WorkspaceIndex, file: &str, name: usize, overlays: &OverlayManager) -> Option<NameTarget> {
+        self.in_body(ws, Path::new(file), name, Some(overlays), |body, _| {
+            let st = body.parsed.tree();
+            let call = st.ancestors(st.covering(name)).find(|&n| st.kind(n) == K::MethodCallExpr)?;
+            let mut ty = body.type_of(&st.range(st.children(call).next()?))?;
+            if let InferTyKind::Ref { inner, .. } = body.entry.arena.kind(ty) {
+                ty = inner;
+            }
+            let InferTyKind::Adt { def, .. } = body.entry.arena.kind(ty) else { return None };
+            body.target(def)
+        })
+    }
+
     /// `found` for the names at the bytes `names` of the file that was asked about last. For the last name of a path like `Reader::open`,
-    /// where name resolution does not tell it, the function that the types say.
+    /// use the inferred receiver to refine a trait method, or fill in a missing definition.
     pub(super) fn with_functions_of_types(
         &mut self,
         ws: &WorkspaceIndex,
@@ -210,15 +226,29 @@ impl LiveDb {
     ) -> Vec<Option<NameTarget>> {
         let Some(parsed) = self.engine.as_ref().and_then(|engine| engine.parsed.clone()) else { return found };
         let tokens = &parsed.tree().tokens;
-        let mut by_type = |name: u32| {
+        let mut by_type = |name: u32, known: Option<&NameTarget>| {
             let at = token_at(tokens, name)?;
             let mut before = tokens[..at].iter().rev().filter(|token| !token.is_trivia());
             if !(0..2).all(|_| before.next().is_some_and(|token| token.kind == T::Colon)) {
                 return None;
             }
-            self.in_body_of(ws, unit, tokens[at].start, |body, _| body.target(body.function()?))
+            let called = tokens[at + 1..].iter().find(|t| !t.is_trivia()).is_some_and(|t| matches!(t.text(parsed.tree().src), "(" | ":"));
+            if let Some(known) = known {
+                if !called {
+                    return None;
+                }
+                if let Some((reader, id)) = known.indexed {
+                    if ws.definition_by_number(reader, id)?.kind != ridx_format::DefKind::AssocFn {
+                        return None;
+                    }
+                }
+            }
+            self.in_body_of(ws, unit, tokens[at].start, |body, table| {
+                let concrete = body.concrete(table);
+                body.target(concrete.or_else(|| if known.is_some() { None } else { body.function() })?)
+            })
         };
-        found.into_iter().zip(names).map(|(found, &name)| found.or_else(|| by_type(name))).collect()
+        found.into_iter().zip(names).map(|(found, &name)| by_type(name, found.as_ref()).or(found)).collect()
     }
 
     /// The method whose name starts at the byte `name` of `file`, as it is called there.

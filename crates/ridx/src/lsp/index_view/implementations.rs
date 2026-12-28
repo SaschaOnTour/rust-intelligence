@@ -117,6 +117,39 @@ impl IndexView {
 }
 
 impl<'a> Texts<'a> {
+    /// A derive retained on the receiver still denotes the indexed method at that attribute.
+    pub(super) fn derived_clone(&self, owner: &crate::live::LiveLocation) -> Option<ridx_format::ResolvedDefinition<'a>> {
+        let file = name_of(&owner.file);
+        let text = self.text_now(&file)?;
+        let at = byte_of_place(&text, owner);
+        let attr = derived(&text, Some(at)).into_iter().find(|r| &text[r.clone()] == "Clone")?;
+        self.clone_at(&file, &text, attr.start)
+    }
+
+    pub(super) fn clone_at(&self, file: &str, text: &str, at: usize) -> Option<ridx_format::ResolvedDefinition<'a>> {
+        let (line, col) = if let Some(moved) = self.files.get(file) {
+            let (before, _) = moved.name_before(place_at(text, at))?;
+            line_and_col(&moved.indexed, byte_at(&moved.indexed, before))
+        } else {
+            line_and_col(text, at)
+        };
+        for (unit, fid) in self.ws.resolved_reader_file_ids(file) {
+            let reader = &self.ws.readers()[unit];
+            for (id, def) in reader.definitions().iter().enumerate() {
+                let s = def.span();
+                if s.file_id() == fid
+                    && s.start_line() == line + 1
+                    && s.start_col() == col
+                    && DefKind::from(def.kind) == DefKind::AssocFn
+                    && reader.get_str(def.path_offset()).ends_with(" as core::clone::Clone>::clone")
+                {
+                    return self.ws.definition_by_number(unit, id as u32);
+                }
+            }
+        }
+        None
+    }
+
     /// What an `impl` names that implements `item`. `None` for what nothing implements.
     fn implemented(&self, item: Item<'a>) -> Option<Implemented<'a>> {
         use DefKind::{AssocConst, AssocFn, AssocTy, Enum, Struct, Trait, TyAlias, Union};

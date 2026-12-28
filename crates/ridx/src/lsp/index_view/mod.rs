@@ -12,7 +12,6 @@
 //! disk. The question is taken to the indexed text, and the handler sees the documents and files as they were indexed. The places of
 //! its answer are taken to the text of now, and the uses in text that is new are added.
 
-mod after_rename;
 mod alternatives;
 mod asked_there;
 mod bound_names;
@@ -153,7 +152,6 @@ pub struct IndexView {
     sources: closed::Sources,
     in_macros: macro_bodies::NamesInMacros,
     left_out: names_left_out::NamesLeftOut,
-    rename: Option<after_rename::Rename>,
     /// What the client is to show the user, after the answer.
     messages: Vec<String>,
 }

@@ -26,6 +26,8 @@ const BLOCKING_IMPL: u32 = u32::MAX;
 
 pub struct ImplTable {
     pub(crate) impls: Vec<CompactImpl>,
+    /// Reader and path of each impl, before shortening either name.
+    pub(crate) origins: Vec<(u32, u32)>,
     pub(crate) names: Vec<Box<str>>,
     pub(crate) files: Vec<PathBuf>,
     pub(crate) file_ids: HashMap<Box<str>, u32>,
@@ -101,6 +103,7 @@ impl ImplTable {
                 let parsed = lines_opt
                     .as_ref()
                     .and_then(|lines| get_impl_line(lines, l_idx).map(|l| parse_impl_line(&l)))
+                    .filter(|(tr, ty)| tr.is_some() && ty.is_some())
                     .or_else(|| {
                         let r = &ws.readers()[p.reader_idx as usize];
                         let raw_path = r.get_str(p.path_offset);
@@ -112,7 +115,7 @@ impl ImplTable {
                         }
                     })
                     .unwrap_or((None, None));
-                resolved.push((p.orig_idx, p.file_id, p.start_line, parsed.0, parsed.1));
+                resolved.push((p.orig_idx, p.file_id, p.start_line, parsed.0, parsed.1, (p.reader_idx, p.path_offset)));
             }
 
             if let Some(lines) = &lines_opt {
@@ -133,7 +136,8 @@ impl ImplTable {
 
         resolved.sort_unstable_by_key(|r| r.0);
 
-        for (_orig_idx, file_id, start_line, trait_name_opt, target_name_opt) in resolved {
+        let mut origins = Vec::new();
+        for (_orig_idx, file_id, start_line, trait_name_opt, target_name_opt, origin) in resolved {
             let (Some(trait_name), Some(target_name)) = (trait_name_opt, target_name_opt) else {
                 continue;
             };
@@ -156,9 +160,19 @@ impl ImplTable {
 
             let impl_idx = impls.len() as u32;
             impls.push(CompactImpl { trait_id, target_id, file_id, line: start_line });
+            origins.push(origin);
 
             by_target_short.entry(target_short.into()).or_default().push(impl_idx);
             by_trait_short.entry(trait_short.into()).or_default().push(impl_idx);
+            // The written header can use an alias. Index the names the compiler resolved too.
+            let path = ws.readers()[origin.0 as usize].get_str(origin.1);
+            if let Some((ty, tr)) = WorkspaceIndex::impl_paths(path) {
+                for (path, written, by_name) in [(ty, target_short, &mut by_target_short), (tr, trait_short, &mut by_trait_short)] {
+                    if let Some(name) = path.rsplit("::").next().filter(|&name| name != written) {
+                        by_name.entry(name.into()).or_default().push(impl_idx);
+                    }
+                }
+            }
         }
 
         let mut by_file_line: Vec<(u64, u32, u32)> = Vec::with_capacity(extra_impl_lines.len());
@@ -204,6 +218,7 @@ impl ImplTable {
 
         Self {
             impls,
+            origins,
             names,
             files,
             file_ids,

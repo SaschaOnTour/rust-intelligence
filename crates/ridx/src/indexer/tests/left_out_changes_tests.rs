@@ -40,16 +40,56 @@ fn places(answer: &Value, file: &str) -> Vec<String> {
 
 /// Those that the edits of a rename are at.
 fn edited(renamed: &Value) -> Vec<String> {
+    places(&json!(edits_of(renamed)), "")
+}
+
+fn edits_of(renamed: &Value) -> Vec<Value> {
     let in_changes = renamed["changes"].as_object().into_iter().flatten().map(|(uri, edits)| (uri.as_str(), edits));
     let of_document = |document: &'_ Value| Some((document["textDocument"]["uri"].as_str()?.to_string(), document["edits"].clone()));
     let in_documents: Vec<(String, Value)> = renamed["documentChanges"].as_array().into_iter().flatten().filter_map(of_document).collect();
     let edits = in_changes.chain(in_documents.iter().map(|(uri, edits)| (uri.as_str(), edits)));
-    let all: Vec<Value> = edits.flat_map(|(uri, edits)| edits.as_array().into_iter().flatten().map(move |edit| json!({ "uri": uri, "range": edit["range"] }))).collect();
-    places(&json!(all), "")
+    let mut all: Vec<Value> =
+        edits.flat_map(|(uri, edits)| edits.as_array().into_iter().flatten().map(move |edit| json!({ "uri": uri, "range": edit["range"], "newText":edit["newText"] }))).collect();
+    all.sort_by_cached_key(Value::to_string);
+    all
 }
 
 fn uses(sample: &mut Sample, at: (&str, &str)) -> Vec<String> {
     places(&ask(sample, "references", at, json!({ "context": { "includeDeclaration": false } })), at.0)
+}
+
+#[test]
+fn a_name_in_a_test_macro_reaches_other_library_features() {
+    let _lock = lock_indexer_test();
+    let manifest = format!("{MANIFEST}[features]\nmore=[]\n");
+    let files = [
+        ("Cargo.toml", manifest.as_str()),
+        ("src/lib.rs", "pub struct Vector;\npub fn keep(_: Vector) {}\n#[cfg(feature=\"more\")] mod more;\n"),
+        ("src/more.rs", "pub fn other(_: crate::Vector) {}\n"),
+        ("tests/api.rs", "#[macro_use] mod support;\nuse app::Vector;\n#[test] fn test(){make!();}\n"),
+        ("tests/support/mod.rs", "macro_rules! make {\n () => { let _: Vector = Vector; };\n}\n"),
+    ];
+    let Some(mut sample) = Sample::of("ridx_feature_in_macro", &files) else { return };
+    let declaration = ("src/lib.rs", "struct |Vector");
+    let rename = |s: &mut Sample, at| {
+        let answer = ask(s, "rename", at, json!({"newName":"Direction"}));
+        edits_of(&answer)
+    };
+    let expected = rename(&mut sample, declaration);
+    assert_eq!(places(&json!(expected), ""), ["src/lib.rs:1", "src/lib.rs:2", "src/more.rs:1", "tests/api.rs:2", "tests/support/mod.rs:2", "tests/support/mod.rs:2"]);
+    let refs = uses(&mut sample, declaration);
+    assert!(refs.iter().any(|one| one == "src/more.rs:1"));
+    for at in [("src/lib.rs", "_: |Vector"), ("tests/api.rs", "app::|Vector"), ("tests/support/mod.rs", ": |Vector")] {
+        assert_eq!(rename(&mut sample, at), expected, "{at:?}");
+        assert_eq!(uses(&mut sample, at), refs, "{at:?}");
+    }
+    let file = "tests/support/mod.rs";
+    sample.edit(file, format!("// unsaved\n{}", sample.text_of(file)));
+    let in_macro = (file, ": |Vector");
+    let edits = rename(&mut sample, declaration);
+    assert!(places(&json!(edits), "").iter().any(|one| one == "src/more.rs:1"));
+    assert_eq!(rename(&mut sample, in_macro), edits);
+    assert_eq!(uses(&mut sample, in_macro), uses(&mut sample, declaration));
 }
 
 #[test]

@@ -1,7 +1,7 @@
-<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
+<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -240,19 +240,19 @@ mitts test --workspace
 ## Como citar
 
 Se você usar o ridx em pesquisa ou documentação, cite a versão arquivada no Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) para o projeto (aponta para a versão mais recente), [10.5281/zenodo.25713384](https://doi.org/10.5281/zenodo.25713384) para exatamente a 0.6.1.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) para o projeto (aponta para a versão mais recente), [10.5281/zenodo.25730909](https://doi.org/10.5281/zenodo.25730909) para exatamente a 0.7.0.
 [`CITATION.cff`](../CITATION.cff) contém os metadados usados pelo "Cite this repository" do GitHub.
 
 ```bibtex
-@software{panasenko_2026_25713384,
+@software{panasenko_2026_25730909,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.6.1},
-  doi       = {10.5281/zenodo.25713384},
-  url       = {https://doi.org/10.5281/zenodo.25713384},
+  version   = {0.7.0},
+  doi       = {10.5281/zenodo.25730909},
+  url       = {https://doi.org/10.5281/zenodo.25730909},
 }
 ```
 

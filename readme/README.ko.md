@@ -1,7 +1,7 @@
-<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
+<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
 
 > [!NOTE]
-> 이 문서는 커밋 [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -237,19 +237,19 @@ mitts test --workspace
 ## 인용
 
 연구나 문서에서 ridx를 사용한다면 Zenodo에 보관된 릴리스를 인용해 주세요:
-프로젝트 전체는 [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816)(최신 버전으로 연결), 정확히 0.6.1은 [10.5281/zenodo.25713384](https://doi.org/10.5281/zenodo.25713384).
+프로젝트 전체는 [10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816)(최신 버전으로 연결), 정확히 0.7.0은 [10.5281/zenodo.25730909](https://doi.org/10.5281/zenodo.25730909).
 [`CITATION.cff`](../CITATION.cff)에 GitHub의 "Cite this repository"가 사용하는 메타데이터가 있습니다.
 
 ```bibtex
-@software{panasenko_2026_25713384,
+@software{panasenko_2026_25730909,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.6.1},
-  doi       = {10.5281/zenodo.25713384},
-  url       = {https://doi.org/10.5281/zenodo.25713384},
+  version   = {0.7.0},
+  doi       = {10.5281/zenodo.25730909},
+  url       = {https://doi.org/10.5281/zenodo.25730909},
 }
 ```
 

@@ -155,5 +155,6 @@ footer { border-top: 1px solid var(--line); background: #070a12; margin-top: 96p
 @media (max-width: 860px) {
   .nav nav { display: none; }
   .wrap { padding: 0 16px; }
+  #used-by { padding-block: 48px; }
   .foot .meta { text-align: left; }
 }

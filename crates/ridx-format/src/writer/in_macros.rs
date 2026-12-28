@@ -32,6 +32,11 @@ impl IndexWriter {
         self.names_in_macros.push(entry);
     }
 
+    /// Marks the definition with the number `def`: see [`DefEntry::is_by_macro`](crate::format::DefEntry::is_by_macro).
+    pub fn set_by_macro(&mut self, def: u32) {
+        self.by_macros.insert(def);
+    }
+
     /// Brings the names into the order in which the reader looks for them: by the hash of the target, then by place.
     pub(super) fn sort_names_in_macros(&mut self) {
         let mut names = std::mem::take(&mut self.names_in_macros);

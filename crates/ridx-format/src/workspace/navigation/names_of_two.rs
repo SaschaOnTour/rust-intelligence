@@ -62,7 +62,7 @@ impl WorkspaceIndex {
         let Some(text) = uses.peek().and_then(|_| self.read_source_file(&self.path_of_file(idx, reader.get_file(fid)).to_string_lossy())) else { return false };
         uses.any(|r| {
             let is_alone = !code_before(&text, r.span().start_line(), r.span().start_col()).ends_with("::");
-            is_alone && self.module_at((idx, fid), r.span().start_line()).as_deref() != Some(own)
+            is_alone && self.module_at((idx, fid), (r.span().start_line(), r.span().start_col())).as_deref() != Some(own)
         })
     }
 
@@ -83,7 +83,7 @@ impl WorkspaceIndex {
                     "crate" => _ = found.insert(reader.crate_name().to_string()),
                     "self" | "super" => {
                         // In its own module or below that it is found without a `use`.
-                        let around = self.modules_around((idx, fid), line);
+                        let around = self.modules_around((idx, fid), (line, col));
                         found.extend(around.iter().filter(|_| !around.iter().any(|module| module == own)).cloned());
                     }
                     _ => {
@@ -100,24 +100,25 @@ impl WorkspaceIndex {
         found
     }
 
-    /// The item in front of a line: its path, and whether it is a module.
-    fn item_before(&self, (idx, fid): (usize, u32), line: u32) -> Option<(String, bool)> {
+    /// The item in front of a place, a line and a column: its path, and whether it is a module.
+    fn item_before(&self, (idx, fid): (usize, u32), place: (u32, u32)) -> Option<(String, bool)> {
         let reader = &self.readers[idx];
-        let before = self.unit_match.defs_in_file_up_to(idx, fid, line).iter().rev().filter_map(|&(_, _, number)| reader.definitions().get(number as usize));
+        let before = self.unit_match.defs_in_file_up_to(idx, fid, place.0).iter().rev().filter_map(|&(_, _, number)| reader.definitions().get(number as usize));
+        let before = before.filter(|def| (def.span().start_line(), def.span().start_col()) < place);
         let mut items = before.map(|def| (DefKind::from(def.kind), reader.get_str(def.path_offset()))).filter(|(kind, _)| *kind != DefKind::Use);
         let (kind, path) = items.find(|(_, path)| !path.is_empty() && !path.contains(['<', '{']))?;
         Some((reader.complete(path).into_owned(), kind == DefKind::Mod))
     }
 
     /// The modules that a place behind an item can be in, the innermost one first.
-    fn modules_around(&self, there: (usize, u32), line: u32) -> Vec<String> {
-        let Some((path, is_module)) = self.item_before(there, line) else { return Vec::new() };
+    fn modules_around(&self, there: (usize, u32), place: (u32, u32)) -> Vec<String> {
+        let Some((path, is_module)) = self.item_before(there, place) else { return Vec::new() };
         std::iter::successors(Some(path), |module| Some(module.rsplit_once("::")?.0.to_string())).skip(usize::from(!is_module)).collect()
     }
 
-    /// The module that the item in front of a line is in. None behind the line of a module, which can be inside or not.
-    fn module_at(&self, there: (usize, u32), line: u32) -> Option<String> {
-        let (path, _) = self.item_before(there, line).filter(|(_, is_module)| !is_module)?;
+    /// The module that the item in front of a place is in. None behind the name of a module, which can be inside or not.
+    fn module_at(&self, there: (usize, u32), place: (u32, u32)) -> Option<String> {
+        let (path, _) = self.item_before(there, place).filter(|(_, is_module)| !is_module)?;
         let reader = &self.readers[there.0];
         let is_module = |path: &str| path == reader.crate_name() || reader.definitions_at_path(&reader.recorded(path)).any(|(_, def)| DefKind::from(def.kind) == DefKind::Mod);
         std::iter::successors(path.rsplit_once("::"), |(module, _)| module.rsplit_once("::")).map(|(module, _)| module).find(|module| is_module(module)).map(str::to_string)

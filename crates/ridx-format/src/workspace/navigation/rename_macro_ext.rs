@@ -29,7 +29,8 @@ struct QuotedImpls<'t> {
 impl<'t> QuotedImpls<'t> {
     fn with(lines: &'t [&'t str], item: &str) -> Self {
         let code = |line: usize| lines[line].split("//").next().unwrap_or_default();
-        let declares = |line: &str| places(line, item).any(|place| line[..place.start].trim_end().ends_with("type"));
+        let is_declared = |before: &str| before.ends_with("type") || before.ends_with("fn");
+        let declares = |line: &str| places(line, item).any(|place| is_declared(line[..place.start].trim_end()));
         let declare_it = (0..lines.len()).filter(|&line| declares(code(line))).filter_map(|line| trait_around(lines, line)).collect();
         Self { lines, declare_it }
     }
@@ -38,8 +39,20 @@ impl<'t> QuotedImpls<'t> {
     fn is_of_another(&self, (before, line): (&str, usize), of: &str) -> bool {
         let around = trait_around(self.lines, line).filter(|around| around != of);
         // Behind `Self::` it can be an item of a trait above that of the `impl`, which has none of its own then.
-        around.is_some_and(|around| before.ends_with("type") || before.ends_with("fn") || before.ends_with("Self::") && self.declare_it.contains(&around))
+        around.is_some_and(|around| before.ends_with("type") || before.ends_with("fn") || is_of_type(before) && self.declare_it.contains(&around))
     }
+}
+
+/// Whether `before` ends with a type that tells no trait: `Self::`, `<#field>::`.
+fn is_of_type(before: &str) -> bool {
+    let Some(ty) = before.strip_suffix(">::") else { return before.ends_with("Self::") };
+    let mut depth = 1i32;
+    let start = ty.char_indices().rev().find(|(_, c)| {
+        depth += i32::from(*c == '>') - i32::from(*c == '<');
+        depth == 0
+    });
+    // `Vec::<u8>::` and `Vec<u8>::` are of what is in front.
+    start.is_some_and(|(start, _)| !ty[start..].contains(" as ") && !ty[..start].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ':')))
 }
 
 /// The name of the trait in the header of the `impl` around the line with the number `line`: `impl #generics #path::SystemParam<#a> for #name #where {`.
@@ -58,8 +71,62 @@ fn trait_around(lines: &[&str], line: usize) -> Option<String> {
         name.extend(Some(c).filter(|c| depth == 0 && *c != '<'));
     }
     let name: String = name.chars().rev().collect();
-    let name = name.split_whitespace().last()?.rsplit("::").next()?.to_string();
-    name.starts_with(char::is_uppercase).then_some(name)
+    let path = name.split_whitespace().last()?;
+    let (of, name) = path.rsplit_once("::").unwrap_or(("", path));
+    // `Display` of the standard library is none of the workspace that is called so.
+    let is_of_std = of.split("::").any(|part| matches!(part, "alloc" | "core" | "std"));
+    name.starts_with(char::is_uppercase).then(|| if is_of_std { path } else { name }.to_string())
+}
+
+/// Whether the text has an `impl` of the trait `of`: `#path::WorldQuery for #name`.
+fn is_implemented(content: &str, of: &str) -> bool {
+    let is_header = |behind: &str| {
+        let mut depth = 0i32;
+        let behind = behind.trim_start().trim_start_matches(|c: char| {
+            depth += i32::from(c == '<');
+            let is_inside = depth > 0;
+            depth -= i32::from(c == '>');
+            is_inside
+        });
+        behind.trim_start().strip_prefix("for").is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    };
+    places(content, of).any(|place| is_header(&content[place.end..]))
+}
+
+/// Where the text of a procedural macro has the item `item`, one of `kind`, of the trait `of` in the code that it writes: the number of the line, and the bytes there.
+fn quoted_items(content: &str, (kind, item): (DefKind, &str), of: &str) -> Vec<(usize, std::ops::Range<usize>)> {
+    if !["quote", of, item].iter().all(|word| content.contains(word)) {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let (impls, is_implemented) = (QuotedImpls::with(&lines, item), is_implemented(content, of));
+    let mut found = Vec::new();
+    for (line, text) in lines.iter().enumerate() {
+        let code = text.split("//").next().unwrap_or(text);
+        for place in places(code, item) {
+            let (before, after) = (code[..place.start].trim_end(), code[place.end..].trim_start());
+            let is_one = if kind == DefKind::AssocFn {
+                // The function that is the macro is none of the trait.
+                let is_macro = || line.checked_sub(1).is_some_and(|above| lines[above].trim_start().starts_with("#[proc_macro"));
+                let is_named = before.ends_with(">::") && before.contains(of) || before.ends_with(&format!("::{of}::"));
+                let is_called = after.starts_with('(') || after.starts_with("::<");
+                // A function of the macro itself is in no `quote!`.
+                let has_quote = |line: usize| lines[line].contains("quote!") || lines[line].contains("quote_spanned!");
+                let is_quoted =
+                    || trait_around(&lines, line).is_some_and(|around| around == of) || std::iter::successors(Some(line), |&line| opened_around(&lines, line)).any(has_quote);
+                before.ends_with("fn") && after.starts_with(['(', '<']) && is_implemented && !is_macro() && is_quoted()
+                    || is_called && (is_named || is_implemented && is_of_type(before) && is_quoted())
+            } else {
+                before.ends_with("type") && after.starts_with(['=', '<', ':'])
+                    || before.ends_with("Self::") && content.contains(&format!("type {item}"))
+                    || before.ends_with(">::") && before.contains(of)
+            };
+            if is_one && !impls.is_of_another((before, line), of) {
+                found.push((line, place));
+            }
+        }
+    }
+    found
 }
 
 /// The number of the line with the brace that opens the block around the line with the number `line`.
@@ -110,41 +177,29 @@ impl WorkspaceIndex {
 
         let is_non_lib =
             def.reader_idx.and_then(|ri| self.target_kind_at(ri)).is_some_and(|tk| matches!(tk, TargetKind::Bin | TargetKind::Example | TargetKind::Test | TargetKind::Bench));
-        let matching_pm_crates: HashSet<&str> = if is_non_lib {
-            HashSet::new()
-        } else {
-            cache.proc_macro_files.iter().filter(|pmf| pm_declares_derive_for_trait(&pmf.content, trait_short)).map(|pmf| pmf.crate_name.as_str()).collect()
-        };
-
-        if !matching_pm_crates.is_empty() {
-            for pmf in cache.proc_macro_files.iter().filter(|pmf| matching_pm_crates.contains(pmf.crate_name.as_str())) {
-                let (Some(pm_ri), Some(pm_fid)) = (pmf.reader_idx, pmf.file_id) else { continue };
-                if !pmf.content.contains("quote") || !pmf.content.contains(trait_short) || !pmf.content.contains(item_name) {
-                    continue;
-                }
-                let lines: Vec<&str> = pmf.content.lines().collect();
-                let impls = QuotedImpls::with(&lines, item_name);
-                for (l_idx, &ln) in lines.iter().enumerate() {
-                    let (code, ln_1) = (ln.split("//").next().unwrap_or(ln), (l_idx + 1) as u32);
-                    for place in places(code, item_name) {
-                        let (before, after) = (code[..place.start].trim_end(), code[place.end..].trim_start());
-                        let pm_matched = if def.kind == DefKind::AssocFn {
-                            (before.ends_with("fn") && (after.starts_with('(') || after.starts_with('<')) && pmf.content.contains(&format!("{trait_short} for ")))
-                                || ((before.ends_with(">::") && before.contains(trait_short) || before.ends_with(&format!("::{trait_short}::")))
-                                    && (after.starts_with('(') || after.starts_with("::<")))
-                        } else {
-                            (before.ends_with("type") && (after.starts_with('=') || after.starts_with('<') || after.starts_with(':')))
-                                || (before.ends_with("Self::") && pmf.content.contains(&format!("type {item_name}")))
-                                || (before.ends_with(">::") && before.contains(trait_short))
-                        };
-                        if pm_matched && !impls.is_of_another((before, l_idx), trait_short) {
-                            let (from, to) = columns(ln, &place);
-                            push_ref(pm_ri, pm_fid, crate::format::Span::new(pm_fid, ln_1, from, ln_1, to), false, seen_locs, out_refs);
-                        }
-                    }
-                }
+        if is_non_lib {
+            return;
+        }
+        // The derive can have another name: `#[derive(QueryData)]` implements `WorldQuery`.
+        let is_of = |content: &str| pm_declares_derive_for_trait(content, trait_short) || content.contains("quote") && is_implemented(content, trait_short);
+        let of_macros: HashSet<&str> = cache.proc_macro_files.iter().filter(|file| is_of(&file.content)).map(|file| file.crate_name.as_str()).collect();
+        for file in cache.proc_macro_files.iter().filter(|file| of_macros.contains(file.crate_name.as_str())) {
+            let Some((idx, fid)) = file.reader_idx.zip(file.file_id) else { continue };
+            for (line, place) in quoted_items(&file.content, (def.kind, item_name), trait_short) {
+                let ((from, to), number) = (columns(file.content.lines().nth(line).unwrap_or_default(), &place), line as u32 + 1);
+                push_ref(idx, fid, crate::format::Span::new(fid, number, from, number, to), false, seen_locs, out_refs);
             }
         }
+    }
+
+    /// The bytes of `content`, a file of a procedural macro, where the code that it writes names `def`. None when that is no function or type of a trait.
+    pub fn quoted_places(&self, def: &ResolvedDefinition<'_>, content: &str) -> Option<Vec<usize>> {
+        let def = self.find_trait_item_declaration(def).unwrap_or_else(|| def.clone());
+        let (of, _) = def.path.rsplit_once("::").filter(|_| matches!(def.kind, DefKind::AssocFn | DefKind::AssocTy))?;
+        let (_, local, _) = self.resolve_workspace_trait_container(of, def.reader_idx, false)?;
+        let of = local.rsplit("::").next().unwrap_or(&local);
+        let starts: Vec<usize> = std::iter::once(0).chain(content.match_indices('\n').map(|(end, _)| end + 1)).collect();
+        Some(quoted_items(content, (def.kind, def.name), of).into_iter().map(|(line, place)| starts[line] + place.start).collect())
     }
 
     pub(super) fn expand_rename_type_prefixes<'a>(
@@ -253,7 +308,7 @@ mod tests {
         #name <#(#lifetimes,)*> #where_clause
     {
         type Item<'w> = #name;
-        fn get(state: &Self::State) -> Self::Item<'w> {}
+        fn get(state: &Self::State) -> Self::Item<'w> { #(<#fields>::get(state);)* Self::get(state) }
     }
     impl #generics #path::query::QueryData
         for #name {
@@ -275,5 +330,39 @@ mod tests {
         assert_eq!(["type |Item<'w> = #name", "-> Self::|Item", "type |Item<'w> = #item", "item: Self::|Item"].map(|mark| is_other(mark, "QueryData")), [true, true, false, false]);
         assert_eq!(["type |Item<'w> = #name", "-> Self::|Item", "type |Item<'w> = #item", "fn |get(state"].map(|mark| is_other(mark, "SystemParam")), [false, false, true, false]);
         assert!(is_other("fn |get(item", "SystemParam"));
+        let places = |kind: DefKind, item: &str, of: &str| -> Vec<usize> { quoted_items(text, (kind, item), of).into_iter().map(|(line, _)| line).collect() };
+        // The last one can be of a trait above `Contiguous`.
+        assert_eq!([places(DefKind::AssocTy, "Item", "SystemParam"), places(DefKind::AssocTy, "Item", "QueryData")], [vec![4, 5, 13], vec![9, 13]]);
+        assert_eq!([places(DefKind::AssocFn, "get", "SystemParam"), places(DefKind::AssocFn, "get", "Contiguous")], [vec![5, 5, 5], vec![13]]);
+        let helper = format!("fn get() {{}}\nimpl M {{\n    fn quote_a() {{ Self::get() }}\n}}\n{text}fn f() {{ quote! {{\n    fn get() {{}}\n}} }}\n");
+        let lines: Vec<usize> = quoted_items(&helper, (DefKind::AssocFn, "get"), "SystemParam").into_iter().map(|(line, _)| line).collect();
+        assert_eq!(lines, [9, 9, 9, 21]);
+        // The macro can have its name on a line of its own, or other brackets.
+        let split = "f(quote!\n(\n    impl #path::Draw for #name {\n        fn draw() { Self::draw() }\n    }\n))";
+        assert_eq!(quoted_items(split, (DefKind::AssocFn, "draw"), "Draw").len(), 2);
+        for (before, expected) in
+            [("a(Self::", true), ("<#field>::", true), ("let a = <#a<'_, B>>::", true), ("<Self as #path::A>::", false), ("Vec::<u8>::", false), ("#path::A::", false)]
+        {
+            assert_eq!(is_of_type(before), expected, "{before}");
+        }
+    }
+
+    #[test]
+    fn a_trait_that_a_macro_implements() {
+        for (text, expected) in [
+            ("#path::Draw for #name", true),
+            ("Draw\n    for\n        #name", true),
+            ("Draw<'a, Vec<u8>> for X", true),
+            ("T: Draw + Copy", false),
+            ("Draw format", false),
+            ("MyDraw for X", false),
+            ("Draw<'a>", false),
+        ] {
+            assert_eq!(is_implemented(text, "Draw"), expected, "{text}");
+        }
+        // One of the standard library.
+        let text = "quote! {\n    impl ::core::fmt::Display for #name {\n        fn fmt(&self) {}\n    }\n}\n";
+        assert!(quoted_items(text, (DefKind::AssocFn, "fmt"), "Display").is_empty());
+        assert_eq!(quoted_items(&text.replace("::core::fmt", "#path"), (DefKind::AssocFn, "fmt"), "Display").len(), 1);
     }
 }

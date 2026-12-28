@@ -60,6 +60,9 @@ impl IndexWriter {
             if self.reexport_indices.contains(&(def_idx as u32)) {
                 flags |= FLAG_REEXPORT;
             }
+            if self.by_macros.contains(&(def_idx as u32)) {
+                flags |= FLAG_BY_MACRO;
+            }
 
             let entry = DefEntry {
                 def_id: def.def_id,

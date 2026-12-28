@@ -223,6 +223,8 @@ impl From<u8> for DefKind {
 /// A definition record in the index.
 pub const FLAG_MACRO_EXPANSION: u8 = 1 << 0;
 pub const FLAG_REEXPORT: u8 = 1 << 1;
+/// A macro has the name in its own code: no call gives it, and it is not from the body of a macro that is edited.
+pub const FLAG_BY_MACRO: u8 = 1 << 2;
 
 /// A definition record in the index.
 #[repr(C)]
@@ -305,6 +307,11 @@ impl DefEntry {
     #[inline]
     pub fn is_reexport(&self) -> bool {
         (self.flags & FLAG_REEXPORT) != 0
+    }
+    /// Whether the code of a macro declares it by a name of its own.
+    #[inline]
+    pub fn is_by_macro(&self) -> bool {
+        (self.flags & FLAG_BY_MACRO) != 0
     }
     #[inline]
     pub const fn item_vis(&self) -> super::ItemVis {

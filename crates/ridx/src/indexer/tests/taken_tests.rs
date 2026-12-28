@@ -18,6 +18,20 @@ use crate::indexer::orchestrate::try_run_indexing;
 use serde_json::json;
 
 #[test]
+fn a_builder_would_take_an_existing_name() {
+    use super::{macro_sources::MAKE, names_of_others_tests::WITH_MACROS, uses_left_out_tests::project_with};
+    let _lock = lock_indexer_test();
+    let code = "#[derive(macros::Make)]\npub struct Channel {pub size:u32}\npub struct PipeBuilder;\npub fn make(){let _=ChannelBuilder::default();}\n";
+    let Some((mut e, files)) = project_with("ridx_taken_builder", &WITH_MACROS, &[("src/lib.rs", code), ("macros/src/lib.rs", MAKE)]) else { return };
+    let file = &files[0].0;
+    let answer = e.ask("textDocument/rename", file, "struct |Channel", json!({"newName":"Pipe"}));
+    assert!(answer["error"]["message"].as_str().is_some_and(|msg| msg.contains("PipeBuilder") && msg.contains("lib.rs:3")), "{answer}");
+    e.edit(file, &code.replace("PipeBuilder", "Spare"));
+    let now = e.ask("textDocument/rename", file, "struct |Channel", json!({"newName":"Pipe"}));
+    assert!(now["result"].is_object(), "{now}");
+}
+
+#[test]
 fn taken_names_in_saved_and_edited_files() {
     let _lock = lock_indexer_test();
     let Some(driver) = find_driver_binary() else { return };
@@ -25,6 +39,14 @@ fn taken_names_in_saved_and_edited_files() {
     let root = dir.0.canonicalize().unwrap().join("ws");
     write(&root, "Cargo.toml", "[package]\nname='taken'\nversion='0.1.0'\nedition='2021'\n");
     let cases = [
+        ("struct S; impl S {fn a(){}} trait T {fn other(&self){}} impl T for S{} fn f(s:S){s.other()}", "fn |a","other",false),
+        ("struct A(B); struct B; impl A {fn a(&self) {self.0.other();}} impl B {fn other(&self){}}", "fn |a","other",false),
+        ("fn case(debug:&str, bin:&str) {assert_eq!(debug,bin);}", " |bin:", "str",false),
+        ("mod x {pub fn other(){}} pub fn a(){} pub fn f(){use x::other;other();}", "fn |a","other",false),
+        ("pub fn a(){} pub fn f(){fn other(){} other();}", "fn |a","other",false),
+        ("pub fn invalid_suffix() {}", "fn |invalid_suffix","_",true),
+        ("macro_rules! items {($a:ident,$b:ident)=>{struct $a;struct $b;}} items!(Alpha,Beta); fn f(_:Alpha){}", "_:|Alpha","Beta",true),
+        ("macro_rules! flags {($a:ident,$b:ident)=>{struct F; impl F {const $a:u8=1; const $b:u8=2;}}} flags!(AB,ABC); fn f(){let _=F::AB;}", "F::|AB","ABC",true),
         ("struct S<T>(T); impl S<u8>{ fn a(&self){} } impl S<bool>{ fn other(&self){} } fn f(s:S<bool>){s.other()}", "fn |a", "other", false),
         ("struct S<T,U=bool>(T,U); impl S<u8> { fn a() {} } impl S<u8,bool> { fn other() {} }", "fn |a", "other", true),
         ("struct S<T,U=bool>(T,U); impl S<u8> { fn a() {} } impl S<u8,u16> { fn other() {} }", "fn |a", "other", false),
@@ -104,7 +126,9 @@ fn taken_names_in_saved_and_edited_files() {
             let params = json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character},"newName":new});
             let answer = server.send(json!({"method":"textDocument/rename","params":params}));
             let why = answer["error"]["message"].as_str().unwrap_or_default();
-            let blocked = answer["error"]["code"] == -32803 && why.contains(new.trim_start_matches('\'')) && why.contains(&format!("case{i}.rs:"));
+            let blocked = answer["error"]["code"] == -32803
+                && why.contains(new.trim_start_matches('\''))
+                && (why.contains(&format!("case{i}.rs:")) || (*new == "_" && why.contains("identifier")));
             let ok = answer["result"]["changes"][uri.as_str()].as_array().is_some_and(|edits| !edits.is_empty());
             if (*refuse && !blocked) || (!*refuse && !ok) {
                 failures.push(format!("{i} {mark} {prefix:?}: {answer}"));

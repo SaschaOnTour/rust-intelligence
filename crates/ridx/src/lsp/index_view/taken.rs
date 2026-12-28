@@ -14,6 +14,33 @@ mod items;
 mod locals;
 mod methods;
 
+/// A derive can declare a second type even when nothing uses it.
+pub(super) fn generated(ws: &WorkspaceIndex, def: &ridx_format::ResolvedDefinition<'_>, name: &str, ov: &crate::overlay::OverlayManager) -> LspResult<()> {
+    let type_name = |kind| matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias | DefKind::Trait | DefKind::Mod);
+    if !type_name(def.kind) || def.name == name {
+        return Ok(());
+    }
+    let owner = def.path.rsplit_once("::").map(|(path, _)| path);
+    let file = super::typed::file_of(def);
+    for symbol in ws.exact_local_symbols_by_name(name) {
+        // The library and its test build can record one file under different unit keys.
+        if !type_name(symbol.kind) || super::typed::name_of(&symbol.resolved_path()) != file || symbol.path.rsplit_once("::").map(|(path, _)| path) != owner {
+            continue;
+        }
+        let mut line = symbol.span.start_line();
+        if let Some(doc) = ov.get(&file) {
+            let Some((now, col)) = doc.map_compiled_to_live(line, symbol.span.start_col()) else { continue };
+            let at = doc.line_char_col_to_byte(now, col);
+            if !symbol.is_macro_expansion && !raw_names::token_at(&doc.text, at).is_some_and(|word| raw_names::is_token_of(&doc.text[word], name)) {
+                continue;
+            }
+            line = now;
+        }
+        return Err(LspError::request_failed(format!("Cannot rename to {name}: the name is already taken at {file}:{line}")));
+    }
+    Ok(())
+}
+
 use super::found::documents_of;
 use super::places::span;
 use super::{conditions_around, uri_to_path, World};
@@ -101,7 +128,10 @@ fn apply(text: &str, edits: &Value, name: &str, offsets: &mut Vec<(usize, usize)
 pub(super) fn check(view: &mut super::IndexView, msg: &Value, answer: &Value, world: &mut World<'_>) -> LspResult<()> {
     let Some(new) = msg["params"]["newName"].as_str() else { return Ok(()) };
     let name = raw_names::of_token(new.trim_start_matches('\''));
-    if name.is_empty() || name == "_" {
+    if name == "_" {
+        return Err(LspError::request_failed("Cannot rename to `_`: a lone underscore is not an identifier".to_owned()));
+    }
+    if name.is_empty() {
         return Ok(());
     }
     let asked = super::Asked::of(msg);

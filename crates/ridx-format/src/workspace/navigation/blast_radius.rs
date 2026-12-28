@@ -244,6 +244,7 @@ impl WorkspaceIndex {
             coords: (!def.file.is_empty() && def.start_line > 0).then(|| (def.file.to_string(), def.file.to_string(), def.start_line)),
             disambiguate_line,
             is_qualified_path: def.path.contains("::"),
+            is_by_macro: false,
         };
 
         let mut uses = Vec::new();

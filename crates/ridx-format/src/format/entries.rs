@@ -18,6 +18,8 @@ const FLAG_RENAMED: u8 = 1 << 2;
 const FLAG_IN_MACRO: u8 = 1 << 3;
 /// There the body declares the target.
 const FLAG_DECLARED: u8 = 1 << 4;
+/// A macro has the name of the target in its own code there: no call gives it, and it is not from the body of a macro that is edited.
+const FLAG_NAMED_BY_MACRO: u8 = 1 << 5;
 
 /// The file of a span is another crate's: with this bit the number is the place of the path in the string pool, and not one of the file table.
 pub(crate) const FILE_OF_OTHER_CRATE: u32 = 1 << 31;
@@ -56,7 +58,8 @@ pub struct RefEntry {
     pub kind: u8,
     /// Usage flags: 1 = write/mutable, 0 = read/call
     pub is_write: u8,
-    /// Flags (bit 0: is_macro_expansion, bits 1 and 2: what the text at the span is, see [`Written`], bits 3 and 4: in the body of a macro)
+    /// Flags (bit 0: is_macro_expansion, bits 1 and 2: what the text at the span is, see [`Written`], bits 3 and 4: in the body of a macro, bit 5: named by the code
+    /// of a macro)
     pub flags: u8,
     pub _pad: u8,
 }
@@ -159,6 +162,16 @@ impl RefEntry {
     #[inline]
     pub fn is_declared_in_macro(&self) -> bool {
         self.flags & FLAG_DECLARED != 0
+    }
+
+    /// Whether the code of a macro names the target there, and does so after a rename of it too.
+    #[inline]
+    pub fn is_by_macro(&self) -> bool {
+        self.flags & FLAG_NAMED_BY_MACRO != 0
+    }
+
+    pub(crate) fn set_by_macro(&mut self) {
+        self.flags |= FLAG_NAMED_BY_MACRO;
     }
 
     pub(crate) fn set_in_macro(&mut self, is_declared: bool) {

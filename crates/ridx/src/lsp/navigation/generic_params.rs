@@ -11,6 +11,8 @@
 //! The places of a type parameter, a const parameter, a lifetime, or the label of a loop. All of them are in the item, the bound or the loop
 //! that declares it, and the text tells which these are.
 
+pub(super) mod in_strings;
+
 use super::syntactic::token_index;
 use crate::lsp::editing::shorthand::Shorthands;
 use crate::overlay::macro_args::{is_label, MacroArgs};
@@ -171,11 +173,15 @@ impl Text<'_, '_> {
     }
 }
 
-/// The lifetime or the label at byte `at` of `text`.
+/// The lifetime or the label at byte `at` of `text`, in the string of an attribute too.
 pub(in crate::lsp) fn lifetime_at(text: &str, at: usize) -> Option<Range<usize>> {
     let tree = ridx_syntax::parse(text);
     let token = tree.tokens[token_index(&tree, at)?];
-    (token.kind == T::Lifetime).then(|| token.range())
+    match token.kind {
+        T::Lifetime => Some(token.range()),
+        T::Str | T::RawStr => Text { tree: &tree }.named_in_string(at).filter(|(scope, _)| scope.kind == Kind::Lifetime).map(|(_, place)| place),
+        _ => None,
+    }
 }
 
 /// The places of the parameter, the lifetime or the label that byte `at` of `text` names.
@@ -189,8 +195,9 @@ pub(in crate::lsp) fn places(text: &str, at: usize) -> Option<Places> {
     let captured = |name: &Range<usize>| of.scope_of(tree.covering(name.start), &text[name.clone()]).filter(|scope| scope.kind == Kind::Const);
     let (scope, name) = match tree.tokens[token].kind {
         T::Str | T::RawStr => {
-            let name = in_strings().find(|name| (name.start..=name.end).contains(&at))?;
-            (captured(&name)?, &text[name])
+            let captured = || in_strings().find(|name| (name.start..=name.end).contains(&at)).and_then(|name| Some((captured(&name)?, name)));
+            let (scope, name) = captured().or_else(|| of.named_in_string(at))?;
+            (scope, of_token(&text[name]))
         }
         _ => (of.scope(token)?, of.name(token)),
     };
@@ -208,8 +215,9 @@ pub(in crate::lsp) fn places(text: &str, at: usize) -> Option<Places> {
     let mut all: Vec<Range<usize>> = (node.first as usize..node.end as usize).filter(is_it).map(|token| tree.tokens[token].range()).collect();
     if scope.kind == Kind::Const {
         all.extend(in_strings().filter(|place| text[place.clone()] == *name && captured(place).as_ref() == Some(&scope)));
-        all.sort_by_key(|place| place.start);
     }
+    all.extend(of.in_strings((scope.node, scope.kind), name));
+    all.sort_by_key(|place| place.start);
     Some(Places { all, declared: scope.declared })
 }
 
@@ -253,6 +261,13 @@ mod tests {
             "#[derive_where(Clone; «T»)]\nstruct S<«T»>(«T»);",
             "trait Tr<«T» = u8>: Other<«T»> { type Item: Into<«T»>; fn m(&self, t: «T»); }",
             "fn f<«r#type»>(a: «r#type») {}",
+            // The attributes have it in strings.
+            "#[a(b = \"T of {«T»} {«T»:?}\")]\nstruct S<«T»> { #[c(\"{«T»}, {T2}\")] t: «T», #[doc = \"{T}\"] u: u8 }",
+            "/// {T}\n#[doc = \"{T}\"]\n#[a(\"{«T»}\")]\nfn f<«T»>(t: «T») { g(\"{T}\") }",
+            "fn f() { #[a]\n#[b(\"{«T»}\")] enum E<«T»> { A(#[b(\"{«T»}\")] «T») } #[b(\"{T}\")] struct S; }",
+            "fn f<«T»>(_: [u8; { 1 }], #[a(\"{«T»}\")] t: «T») {}",
+            "#[a(\"{«T»}\")] impl<«T»> S<«T»> { #[a(\"{«T»}\")] fn f(&self) { #[b(\"{T}\")] struct A; } #[a(\"{T}\")] fn g<T>(t: T) {} }",
+            "#[a(\"{«r#kind»}\")] struct S<«r#kind»>(«r#kind»);",
             // A const parameter is a value, and stands in strings too.
             "fn f<const «N»: usize>(a: [u8; «N»]) -> [u8; «N»] { println!(\"{«N»} {:«N»$} N {{N}}\", 1); let b = «N» + 1; [0; «N»] }",
             "fn f<const «N»: usize>() { println!(\"{N}\", N = 1); g::<«N»>(); g::<{ «N» + 1 }>() }",
@@ -271,6 +286,7 @@ mod tests {
         for text in [
             "impl<«'a»> View<«'a»> { fn text(&self) -> &«'a» str { self.text } fn other<'b>(&'b self) where «'a»: 'b {} }\nfn f<'a>(a: &'a u8) {}",
             "struct S<«'a», T: «'a»> { a: &«'a» T }",
+            "#[cfg_attr(all(), doc = \"'a\")]\n#[a(b = \"«'a» + 'ab\")]\nstruct S<«'a», 'ab> { #[a(\"T: «'a», 'a'\")] a: &«'a» &'ab u8 }",
             "fn f<'a>(g: &dyn for<«'b»> Fn(&«'b» u8) -> &«'b» u8, a: &'a u8) where for<'b> u8: Tr<'b> {}",
             "fn f<«'a»>(a: &«'a» u8) { 'a: loop { break 'a; } let c = for<'a> |x: &'a u8| {}; g::<«'a»>(a); m!(&«'a» u8) }",
             "fn f<'a>(a: &'a u8) { «'a»: loop { while x { continue «'a»; } if y { break «'a» 1; } 'a: for a in b { break 'a; } } }",

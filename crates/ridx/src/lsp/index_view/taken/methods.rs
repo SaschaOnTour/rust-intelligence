@@ -143,6 +143,10 @@ pub(super) fn takes_receiver(tree: &SyntaxTree<'_>, imp: NodeId, ty: &str) -> bo
     arguments(tree, imp).is_none_or(|args| takes(&args, ty))
 }
 
+pub(super) fn has_receiver(tree: &SyntaxTree<'_>, at: usize) -> bool {
+    tree.parent(tree.covering(at)).and_then(|function| tree.child(function, K::ParamList)).is_some_and(|list| tree.child(list, K::SelfParam).is_some())
+}
+
 pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &str, name: &str, world: &mut World<'_>) -> LspResult<()> {
     let Some((ws, at)) = world.mr.find_workspace_for_path(Path::new(&asked.file)).zip(asked.at) else { return Ok(()) };
     let Some(word) = raw_names::token_at(text, byte_at(text, at)) else { return Ok(()) };
@@ -173,6 +177,7 @@ pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &st
     let start = super::super::byte_of_place(&source, &place);
     let tree = ridx_syntax::parse(&source);
     let Some((target, args)) = owner(&texts, &file, &tree, start) else { return Ok(()) };
+    let method = has_receiver(&tree, start);
     let mut conditions = conditions_around(&tree, start, view.left_out.macros());
     conditions.extend(view.left_out.around(&file));
     for other in &candidates {
@@ -190,12 +195,12 @@ pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &st
                     continue;
                 }
             } else {
-                if def.kind != DefKind::AssocFn {
+                if !method {
                     continue;
                 }
                 let Some(call) = other_tree.parent(node).filter(|&p| other_tree.kind(p) == K::MethodCallExpr && other_tree.kind(node) == K::Name) else { continue };
                 let Some(receiver) = other_tree.children(call).next() else { continue };
-                let (line, col) = place_in(&src, other_tree.range(receiver).start);
+                let (line, col) = place_in(&src, super::items::receiver_at(&other_tree, receiver));
                 let Some((l, c)) = world.ov.get(other).map_or_else(
                     || Some((line + 1, world.conv.utf16_col_to_char_col(other, line + 1, col))),
                     |o| o.map_live_to_compiled(line + 1, o.utf16_col_to_char_col(line + 1, col)),

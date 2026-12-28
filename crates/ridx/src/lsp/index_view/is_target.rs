@@ -16,10 +16,21 @@ use super::places::Place;
 use super::target::{Item, Target};
 use super::typed::{name_of, place_of, Same, Uses};
 use crate::live::LiveLocation;
+use crate::lsp::navigation::declared::is_declared_at;
 use crate::lsp::position_converter::{Moved, PositionConverter};
-use ridx_format::{DefKind, ResolvedDefinition};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition};
 
 impl Uses<'_> {
+    /// Whether a line that the index does not have declares something with the name.
+    pub fn is_declared_anew(&self) -> bool {
+        self.texts.files.values().filter(|moved| moved.has_new(self.name)).any(|moved| {
+            let tree = ridx_syntax::parse(&moved.now);
+            let places = raw_names::places(&moved.now, self.name).map(|place| place.start);
+            let is_new = |at: usize| moved.is_new(place_in(&moved.now, at).0) && is_declared_at(&tree, at);
+            places.into_iter().any(is_new)
+        })
+    }
+
     pub fn is_target(&self, found: Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> Same {
         // What implements an item of a trait is found with that.
         let is_member = self.is_kind(&[DefKind::AssocFn, DefKind::AssocConst, DefKind::AssocTy]);

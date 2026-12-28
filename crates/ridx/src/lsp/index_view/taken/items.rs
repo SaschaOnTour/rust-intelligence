@@ -117,19 +117,31 @@ fn captures_call(r: &Rename<'_>, imp: NodeId, at: usize) -> bool {
     if recv == "self" {
         return t.ancestors(call).find(|&p| t.kind(p) == K::Impl).and_then(|p| self_type(t, p)) == Some(ty);
     }
-    let Some(receiver_type) = r.type_at(t.range(receiver).start) else { return false };
+    let Some(receiver_type) = r.type_at(receiver_at(t, receiver)) else { return false };
     let base = receiver_type.trim_start_matches('&').trim_start_matches("mut ").split('<').next().unwrap_or_default();
     base.rsplit("::").next() == Some(ty) && super::methods::takes_receiver(t, imp, receiver_type)
 }
 
+/// In self.inner.call(), the type at self belongs to the enclosing object.
+pub(super) fn receiver_at(tree: &SyntaxTree<'_>, node: NodeId) -> usize {
+    if tree.kind(node) == K::FieldExpr {
+        let range = tree.range(node);
+        if let Some(dot) = tree.text(node).rfind('.') {
+            let field = &tree.src[range.start + dot + 1..range.end];
+            return range.end - field.trim_start().len();
+        }
+    }
+    tree.range(node).start
+}
+
 /// An unqualified path already in scope can be supplied by a glob or the prelude.
-fn hidden(r: &Rename<'_>, item: &Item, at: usize) -> bool {
+fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
     let t = &r.tree;
     if item.part_of.is_some() {
         return false;
     }
     if let Some(imp) = item.owner {
-        return captures_call(r, imp, at);
+        return super::methods::has_receiver(t, declaration) && captures_call(r, imp, at);
     }
     let n = t.covering(at);
     if t.kind(n) != K::PathSegment {
@@ -147,6 +159,13 @@ fn hidden(r: &Rename<'_>, item: &Item, at: usize) -> bool {
     if item.space & space == 0 || !t.ancestors(n).take_while(|&p| t.kind(p) != K::Module).any(|p| p == item.scope) {
         return false;
     }
+    // A block item or explicit import still wins over the renamed item outside that block.
+    if r.existing.iter().any(|&other| {
+        let Some(inner) = self::item(r, other) else { return false };
+        inner.space & space != 0 && inner.part_of.is_none() && t.ancestors(n).take_while(|&p| p != item.scope).any(|p| p == inner.scope) && r.together(at, other)
+    }) {
+        return false;
+    }
     r.kind(at).is_some_and(|kind| {
         matches!(
             kind,
@@ -155,13 +174,36 @@ fn hidden(r: &Rename<'_>, item: &Item, at: usize) -> bool {
     })
 }
 
+/// A macro input is just tokens. Only compare names the compiler places at the declarations themselves.
+fn in_macro<'a>(r: &'a Rename<'_>, at: usize) -> Option<(&'a str, u8)> {
+    let t = &r.tree;
+    if !t.ancestors(t.covering(at)).any(|p| t.kind(p) == K::MacroCall) {
+        return None;
+    }
+    let def = r.definition(at)?;
+    if r.indexed(at)? != (def.start_line, def.start_col) || super::super::typed::file_of(&def) != r.file {
+        return None;
+    }
+    let space = match def.kind {
+        DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Mod | DefKind::TyAlias | DefKind::Trait => TYPE,
+        DefKind::AssocConst | DefKind::AssocFn | DefKind::Const | DefKind::Static | DefKind::Fn => VALUE,
+        _ => return None,
+    };
+    Some((def.path.rsplit_once("::").map_or("", |(path, _)| path), space))
+}
+
 pub(super) fn conflict(r: &Rename<'_>) -> Option<usize> {
     for &at in &r.changed {
+        if let Some(owner) = in_macro(r, at) {
+            if let Some(&pos) = r.existing.iter().find(|&&pos| in_macro(r, pos) == Some(owner) && r.together(at, pos)) {
+                return Some(pos);
+            }
+        }
         let Some(a) = item(r, at) else { continue };
         for &pos in &r.existing {
             let taken = match item(r, pos) {
                 Some(b) => siblings(&r.tree, &a, &b),
-                None => hidden(r, &a, pos),
+                None => hidden(r, &a, at, pos),
             };
             if taken && r.together(at, pos) {
                 return Some(pos);

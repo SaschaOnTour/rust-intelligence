@@ -11,6 +11,7 @@
 //! A rename in code that has no index although a target of the workspace compiles it: unit tests that need a crate with errors, say
 //! (issue #162). The text tells what a name is there. Where it does not, the name stays, and the client shows where.
 
+use super::by_macros::{check_not_written, item_of};
 use super::closed::add_changed;
 use super::found::{starts, Found};
 use super::given::only_by;
@@ -38,7 +39,7 @@ const NAMED: usize = 5;
 impl IndexView {
     /// The answer of `handler` to a rename, with the uses in code that has no index. All lines lead to the files that it moves.
     pub(super) fn rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
-        let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
+        let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, false)?;
         let mut found = Found::new(msg, answer);
         self.follow_paths(&mut found, &Lines::default(), &mut world)?;
         self.check_manifests(&found.value, &world)?;
@@ -47,7 +48,8 @@ impl IndexView {
         Ok(found.value)
     }
 
-    fn rename_in_texts(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+    /// `is_made`: the item is one that a macro makes, and gets another name by a rename of what it is made of.
+    pub(super) fn rename_in_texts(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>, is_made: bool) -> LspResult<Value> {
         let mut left = Left::default();
         let answer = self.all_uses(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
         let answer = self.with_alternatives(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
@@ -56,7 +58,22 @@ impl IndexView {
             let question = about(msg, &uri_of(&file, world.ov), at);
             answer = self.with_visibilities(&question, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
         }
-        let answer = self.with_matched(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        let mut answer = self.with_matched(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        if !is_made {
+            let (asked, files) = (Asked::of(msg), edited(world.mr, world.ov));
+            let text = text_of(&asked, &mut world);
+            let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
+            let item = ws.and_then(|ws| {
+                let item = item_asked(&asked, &Texts { ws, now: world.ov, files: &files }, &text).or_else(|| item_of(ws, &answer, (&files, &mut *world.conv)));
+                Some((ws, item?))
+            });
+            // A name that a `use … as` gives is none that a macro of another crate has.
+            let is_own = |item: &ResolvedDefinition<'_>| {
+                asked.at.and_then(|at| raw_names::token_at(&text, byte_at(&text, at))).is_none_or(|word| raw_names::is_token_of(&text[word], own_name(item)))
+            };
+            item.filter(|(_, item)| is_own(item)).map_or(Ok(()), |(ws, item)| check_not_written(ws, &item, &answer, (&files, &mut *world.conv)))?;
+            answer = self.with_made(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        }
         let asked = Asked::of(msg);
         if let Some(name) = unchanged(&answer, &asked, &mut world) {
             return Err(LspError::request_failed(format!(
@@ -128,6 +145,13 @@ impl IndexView {
         }
         Ok(found.value)
     }
+}
+
+/// The item of the index that `msg` asks to rename.
+fn item_asked<'a>(asked: &Asked, texts: &Texts<'a>, text: &str) -> Option<ResolvedDefinition<'a>> {
+    let at = asked.at?;
+    let word = raw_names::token_at(text, byte_at(text, at))?;
+    item_at(asked, (at, text, word.start), texts, true)?.ok().filter(|item| is_seen_elsewhere(item.kind))
 }
 
 /// The name that was asked about, when the edits of a rename leave it as it is: these are other places of the item than the one that is wanted.

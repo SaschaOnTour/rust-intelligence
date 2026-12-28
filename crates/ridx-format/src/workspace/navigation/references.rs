@@ -25,6 +25,17 @@ impl WorkspaceIndex {
         target_unit_key: Option<&str>,
         explicit_def: Option<(&str, u32, DefKind, &'a str)>,
     ) -> Vec<WorkspaceReference<'a>> {
+        self.find_uses(target_path, target_unit_key, explicit_def, false)
+    }
+
+    /// The same, or with `is_by_macro` the uses in the code of macros that have another text at their places.
+    pub(super) fn find_uses<'a>(
+        &'a self,
+        target_path: &str,
+        target_unit_key: Option<&str>,
+        explicit_def: Option<(&str, u32, DefKind, &'a str)>,
+        is_by_macro: bool,
+    ) -> Vec<WorkspaceReference<'a>> {
         let target_unit_key = target_unit_key.filter(|k| !k.is_empty());
         let mut all_refs = Vec::new();
         let mut seen_refs = std::collections::HashSet::new();
@@ -146,6 +157,7 @@ impl WorkspaceIndex {
             coords: target_def_coords.clone(),
             disambiguate_line,
             is_qualified_path: target_path.contains("::"),
+            is_by_macro,
         };
 
         // The target and the other builds of its crate and version (feature sets compile one
@@ -223,6 +235,7 @@ impl WorkspaceIndex {
             // The target as this shard writes it, then as others do.
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
             let outdated = self.outdated_in(i);
+            let found = |path: &str| if is_by_macro { reader.references_by_macros(path) } else { reader.find_references(path) };
             let own_path = if is_same_package { reader.recorded(&global_path) } else { Cow::Borrowed(&*global_path) };
             let mut query_paths = vec![&*own_path];
             // A relative path is the target in the crate that wrote it only.
@@ -235,7 +248,7 @@ impl WorkspaceIndex {
                 }
             }
             for q_path in query_paths {
-                for r in reader.find_references(q_path).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
+                for r in found(q_path).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
                     let r_target_unit = reader.target_unit(r);
                     if let Some(target_unit) = effective_unit_key {
                         if !r_target_unit.is_empty() {
@@ -293,7 +306,7 @@ impl WorkspaceIndex {
                                 .collect()
                             });
                             for cand in cands.iter() {
-                                for r in reader.find_references(cand) {
+                                for r in found(cand) {
                                     if !outdated.contains(&r.span().file_id())
                                         && r.target_line() != 0
                                         && points_at_definition(reader, r, coords)
@@ -327,7 +340,7 @@ impl WorkspaceIndex {
                         let of_crate = (*global_path == *target_crate).then(|| ReferenceTarget { name: Some(alias), ..ref_target.clone() });
                         let aliased =
                             alias_spellings.entry(alias.as_str()).or_insert_with(|| if of_crate.is_some() { target_crate.to_string() } else { format!("{alias}::{from_root}") });
-                        for r in reader.find_references(aliased).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
+                        for r in found(aliased).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
                             let r_target_unit = reader.target_unit(r);
                             if let Some(target_unit) = target_unit_key {
                                 if !r_target_unit.is_empty() {

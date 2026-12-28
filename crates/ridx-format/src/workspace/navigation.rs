@@ -12,6 +12,7 @@
 
 mod alias_refs;
 pub mod blast_radius;
+mod by_macros;
 mod cross_definition;
 pub(crate) mod decl_lookup;
 mod exact_symbols;

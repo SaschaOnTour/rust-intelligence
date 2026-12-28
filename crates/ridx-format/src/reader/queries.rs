@@ -192,25 +192,20 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
     /// Find all references to a given symbol path (e.g. `thread::Builder::allow_leak`).
     /// References that are not uses of a name (`is_name_reference`) are left out.
     pub fn find_references(&self, target_path: &str) -> Vec<&RefEntry> {
-        let hash = fnv1a_64(target_path.as_bytes());
-        let ref_hashes = self.refs_by_target();
-        let refs = self.references();
-        let mut results = Vec::new();
+        self.references_to(target_path).into_iter().filter(|r| self.is_name_reference(r)).collect()
+    }
 
-        if let Ok(idx) = ref_hashes.binary_search_by_key(&hash, |e| e.hash()) {
-            let mut i = idx;
-            while i > 0 && ref_hashes[i - 1].hash() == hash {
-                i -= 1;
-            }
-            while i < ref_hashes.len() && ref_hashes[i].hash() == hash {
-                let r = &refs[ref_hashes[i].index() as usize];
-                if self.get_str(r.target_path_offset()) == target_path && self.is_name_reference(r) {
-                    results.push(r);
-                }
-                i += 1;
-            }
-        }
-        results
+    /// The references to `target_path` that the code of macros names, whatever stands at their places. That of a test harness is left out.
+    pub(crate) fn references_by_macros(&self, target_path: &str) -> Vec<&RefEntry> {
+        self.references_to(target_path).into_iter().filter(|r| r.is_by_macro() && !self.is_around_target(r)).collect()
+    }
+
+    fn references_to(&self, target_path: &str) -> Vec<&RefEntry> {
+        let hash = fnv1a_64(target_path.as_bytes());
+        let (by_hash, refs) = (self.refs_by_target(), self.references());
+        let first = by_hash.partition_point(|entry| entry.hash() < hash);
+        let of_hash = by_hash[first..].iter().take_while(|entry| entry.hash() == hash).map(|entry| &refs[entry.index() as usize]);
+        of_hash.filter(|r| self.get_str(r.target_path_offset()) == target_path).collect()
     }
 
     /// Finds the innermost TypeEntry at a cursor position `(file, line, col)`.

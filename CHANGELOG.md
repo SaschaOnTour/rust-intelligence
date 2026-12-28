@@ -11,6 +11,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 
 - After a trait rename, Go to Implementation on a method finds its implementations before the next index run.
+- Rename, Find References and highlights now include variables before `::` in `quote!`, `parse_quote!` and their `_spanned!` variants. In `impl #generics ::core::fmt::Display`, the path starts after `#generics`.
 - Rename and Find References now include code behind disabled features when asked from a macro body in an integration test. In `glam`, renaming `UVec3` there used to miss 31 uses in the library.
 - Type hierarchy keeps same-named types in different crates apart, including when a trait in another module shares the name of a struct.
 - Type hierarchy shows implementations for references and slices at the written type. When the index has only references for an impl, the server resolves its names in the module that contains it.

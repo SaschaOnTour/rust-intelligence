@@ -23,6 +23,20 @@ fn linked(code: &str, line: u32, col: u32) -> Vec<(u32, u32)> {
 }
 
 #[test]
+fn test_quote_interpolation_before_an_absolute_path() {
+    let code = "fn emit(generics: Tokens) {
+    quote! { impl #generics ::core::fmt::Display for A {} }
+    quote::quote! { impl #generics /* gap */ ::core::fmt::Debug for B {} }
+    let _ = generics::other;
+    other!(#generics::other);
+    macro_rules! path { ($generics:ident) => { $generics::other } }
+}";
+    for at in 0..3 {
+        assert_eq!(linked_word(code, "generics", at), occurrences(code, "generics", &[0, 1, 2]));
+    }
+}
+
+#[test]
 fn test_closure_parameter_shadows_the_outer_binding() {
     let code = "fn shadow(n: u64) -> u64 {\n    let v = n + 1;\n    let v = v * 2;\n    let f = |v: u64| v + 1;\n    f(v) + n\n}\n";
     assert_eq!(linked(code, 2, 9), vec![(2, 9), (3, 13)], "the first `v`");

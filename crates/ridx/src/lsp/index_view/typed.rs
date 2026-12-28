@@ -123,20 +123,7 @@ impl<'a> Texts<'a> {
     /// What the field or method at the byte `name` of `file` is.
     fn member(&self, file: &str, name: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(self.ws, file, name, Some(self.now));
-        let found = self.known_target(target?)?;
-        if let Ok(def) = &found {
-            if def.name == "clone" && self.ws.full_path(def) == "core::clone::Clone::clone" {
-                let ty = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).receiver_type(self.ws, file, name, self.now);
-                let owner = ty.and_then(|ty| self.known_target(ty)).and_then(|item| match item {
-                    Ok(def) => self.place_now(&def),
-                    Err(place) => Some(place),
-                });
-                if let Some(derived) = owner.and_then(|loc| self.derived_clone(&loc)) {
-                    return Some(Ok(derived));
-                }
-            }
-        }
-        Some(found)
+        self.known_target(target?)
     }
 
     /// What the name at byte `at` of `text`, the file `file`, declares: a definition of the index, or the place itself.

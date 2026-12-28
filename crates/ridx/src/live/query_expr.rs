@@ -201,20 +201,6 @@ impl LiveDb {
         self.in_body(ws, file.as_ref(), name, overlays, |body, _| body.target(body.member()?))
     }
 
-    /// The declaration of the nominal type before a method call, through references.
-    pub(crate) fn receiver_type(&mut self, ws: &WorkspaceIndex, file: &str, name: usize, overlays: &OverlayManager) -> Option<NameTarget> {
-        self.in_body(ws, Path::new(file), name, Some(overlays), |body, _| {
-            let st = body.parsed.tree();
-            let call = st.ancestors(st.covering(name)).find(|&n| st.kind(n) == K::MethodCallExpr)?;
-            let mut ty = body.type_of(&st.range(st.children(call).next()?))?;
-            if let InferTyKind::Ref { inner, .. } = body.entry.arena.kind(ty) {
-                ty = inner;
-            }
-            let InferTyKind::Adt { def, .. } = body.entry.arena.kind(ty) else { return None };
-            body.target(def)
-        })
-    }
-
     /// `found` for the names at the bytes `names` of the file that was asked about last. For the last name of a path like `Reader::open`,
     /// use the inferred receiver to refine a trait method, or fill in a missing definition.
     pub(super) fn with_functions_of_types(

@@ -53,8 +53,7 @@ fn callers(e: &mut Edited, mark: &str) -> Vec<String> {
 fn renamed(mark: &str, new: &str) -> Option<Edited> {
     let files = [("Cargo.toml", "[package]\nname='canvas'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", LIB), ("src/shapes.rs", SHAPES)];
     let mut e = Edited::of_files("ridx_after_rename", &files)?;
-    let file = if mark.contains("Circle") { &e.shapes } else { &e.lib }.clone();
-    let edits = e.renamed(&file, mark, new);
+    let edits = e.renamed(&e.lib.clone(), mark, new);
     for (file, text) in edits {
         e.edit(&file, &text);
     }
@@ -76,23 +75,6 @@ fn a_concrete_method_after_rename() {
         e.edit(&file, &text);
         assert!(!callers(&mut e, &format!("c.|{method}")).iter().any(|name| name == "by_path"));
     }
-}
-
-#[test]
-fn the_derived_method_after_rename() {
-    let _lock = lock_indexer_test();
-    let Some(mut e) = renamed("struct |Circle", "Disk") else { return };
-    let file = e.lib.clone();
-    let refs = e.ask("textDocument/references", &file, "x.|clone", json!({"context":{"includeDeclaration":true}}));
-    assert_eq!(refs["result"].as_array().unwrap().len(), 2, "{refs}");
-    assert!(refs["result"].as_array().unwrap().iter().any(|r| r["uri"].as_str().unwrap().ends_with("shapes.rs")), "{refs}");
-    assert_eq!(callers(&mut e, "x.|clone"), ["copy"]);
-    let types = e.shapes.clone();
-    e.edit(&types, &SHAPES.replace("Clone", "Clone, Debug"));
-    e.edit(&file, &format!("{LIB}pub fn extra(y: &Circle) -> Circle {{ y.clone() }}\n"));
-    assert_eq!(callers(&mut e, "y.|clone"), ["copy", "extra"]);
-    e.edit(&types, SHAPES);
-    assert_eq!(callers(&mut e, "y.|clone"), ["copy", "extra"]);
 }
 
 #[test]

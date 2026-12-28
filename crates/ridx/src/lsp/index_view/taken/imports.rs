@@ -16,7 +16,9 @@ use super::super::{
     Asked, IndexView, World,
 };
 use super::{documents_of, uri_to_path, K};
+use crate::live::LiveLocation;
 use crate::lsp::error::{LspError, LspResult};
+use crate::lsp::in_threads::in_threads;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition};
 use ridx_syntax::{use_leaves, NodeId, SyntaxTree};
 use std::path::Path;
@@ -92,14 +94,25 @@ fn constructor(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
     t.parent(t.covering(at)).is_some_and(|n| t.kind(n) == K::Struct && !t.child(n, K::TokenTree).is_some_and(|body| t.text(body).starts_with('{')))
 }
 
+/// What a name stands for: a definition of the index, or the place where new text declares it.
+type Found<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
+
+fn is_same(texts: &Texts<'_>, one: &Found<'_>, other: &Found<'_>) -> bool {
+    match (one, other) {
+        (Ok(one), Ok(other)) => texts.ws.is_same_declaration(one, other),
+        (Err(one), Err(other)) => one == other,
+        _ => false,
+    }
+}
+
 /// Resolve the value of a glob path separately. A function and a module can share a name.
-fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, path: &str) -> Option<ResolvedDefinition<'a>> {
+fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, path: &str) -> Option<Found<'a>> {
     let before = "\nfn r#written() { let _ = ";
     let name = before.len() + raw_names::token_at(path, path.len())?.start;
     let probe = format!("{before}{path}; }} ");
     let db = crate::lsp::navigation::live_db_for(texts.ws);
     let target = db.lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(texts.ws, file, at as u32, &probe, &[name as u32], Some(texts.now))?.pop()??;
-    texts.known_target(target)?.ok()
+    texts.known_target(target).filter(|found| found.as_ref().map_or(true, |def| value_item(def.kind)))
 }
 
 fn standard(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
@@ -146,14 +159,14 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             let prefix = path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
             if !leaf.is_glob {
                 if leaf.alias.or_else(|| path.last().cloned()).is_some_and(|r| raw_names::is_token_of(&t.src[r], name)) {
-                    let ty = texts.if_written(file, at, &prefix).and_then(Result::ok);
-                    if ty.as_ref().is_some_and(|d| type_item(d.kind)) {
+                    let ty = texts.if_written(file, at, &prefix);
+                    if ty.as_ref().is_some_and(|d| d.as_ref().map_or(true, |d| type_item(d.kind))) {
                         types.push((owner, at));
                     }
                     if is_module {
                         continue;
                     }
-                    if ty.as_ref().is_some_and(|d| constructor(texts, d)) || as_value(texts, file, at, &prefix).is_some_and(|d| value_item(d.kind)) {
+                    if ty.is_some_and(|d| d.is_ok_and(|d| constructor(texts, &d))) || as_value(texts, file, at, &prefix).is_some() {
                         values.push((owner, at));
                     }
                 }
@@ -162,17 +175,17 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             if owner != scope {
                 continue;
             }
-            let resolve = |n: &str| texts.if_written(file, at, &format!("{prefix}::{n}")).and_then(Result::ok);
+            let resolve = |n: &str| texts.if_written(file, at, &format!("{prefix}::{n}"));
             let original = if value_target { as_value(texts, file, at, &format!("{prefix}::{}", target.name)) } else { resolve(target.name) };
-            if original.is_some_and(|def| texts.ws.is_same_declaration(&def, target)) {
+            if original.is_some_and(|def| def.is_ok_and(|def| texts.ws.is_same_declaration(&def, target))) {
                 brings.push(at);
             } else {
                 if let Some(def) = resolve(name) {
-                    others.push((at, def));
+                    others.push((at, false, def));
                 }
                 if value_target || (t.src.contains(name) && target.kind == DefKind::Struct) {
-                    if let Some(d) = as_value(texts, file, at, &format!("{prefix}::{name}")).filter(|d| value_item(d.kind)) {
-                        others.push((at, d));
+                    if let Some(d) = as_value(texts, file, at, &format!("{prefix}::{name}")) {
+                        others.push((at, true, d));
                     }
                 }
             }
@@ -196,10 +209,11 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
     if root_use && scope == t.root() {
         for &at in &brings {
             // Two globs can supply the same name until something actually names it.
-            if let Some((other, _)) = others.iter().find(|(other, d)| (if value_target { value_item(d.kind) } else { type_item(d.kind) }) && visible(at, *other, value_target)) {
+            let is_of_kind = |value: bool, d: &Found<'_>| d.as_ref().map_or(value == value_target, |d| if value_target { value_item(d.kind) } else { type_item(d.kind) });
+            if let Some((other, ..)) = others.iter().find(|(other, value, d)| is_of_kind(*value, d) && visible(at, *other, value_target)) {
                 let path = format!("crate::{}", target.name);
-                let original = if value_target { as_value(texts, file, at, &path) } else { texts.if_written(file, at, &path).and_then(Result::ok) };
-                if original.is_some_and(|d| texts.ws.is_same_declaration(&d, target)) {
+                let original = if value_target { as_value(texts, file, at, &path) } else { texts.if_written(file, at, &path) };
+                if original.is_some_and(|d| d.is_ok_and(|d| texts.ws.is_same_declaration(&d, target))) {
                     return Some(*other);
                 }
             }
@@ -217,36 +231,47 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
         {
             return false;
         }
-        let Some(d) = texts.target_at(file, t.src, pos).and_then(Result::ok) else {
-            return false;
-        };
+        let Some(found) = texts.target_at(file, t.src, pos) else { return false };
+        // Of new text the namespace alone is known.
+        let is_kind = |of: &dyn Fn(&ResolvedDefinition<'_>) -> bool| found.as_ref().map_or(true, of);
         // `Array<COUNT>` is read as one with a type.
         let is_argument = value_target && parent == Some(K::PathType) && t.ancestors(path).nth(1).is_some_and(|n| t.kind(n) == K::TypeArg);
         let value = (is_argument || matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat))) && !super::items::qualified(t, path);
         if value {
-            if !(value_target || *has_constructor) || !(value_item(d.kind) || constructor(texts, &d)) {
+            // `Vec<UNIT>` with a struct that has a value, too.
+            if is_argument && found.as_ref().is_ok_and(|d| type_item(d.kind)) || !(value_target || *has_constructor) || !is_kind(&|d| value_item(d.kind) || constructor(texts, d)) {
                 return false;
             }
-        } else if value_target || !type_item(d.kind) {
+        } else if value_target || !is_kind(&|d| type_item(d.kind)) {
             return false;
         }
         brings.iter().any(|&at| {
             visible(at, pos, value)
-                && (others.iter().any(|(start, def)| !apart(*start, pos) && !apart(at, *start) && texts.ws.is_same_declaration(def, &d)) || (prelude(name) && standard(texts, &d)))
+                && (others.iter().any(|(start, _, def)| !apart(*start, pos) && !apart(at, *start) && is_same(texts, def, &found))
+                    || prelude(name) && found.as_ref().is_ok_and(|d| standard(texts, d)))
         })
     })
 }
 
 pub(super) fn check(view: &mut IndexView, asked: &Asked, text: &str, name: &str, answer: &serde_json::Value, world: &mut World<'_>) -> LspResult<()> {
     let Some((ws, at)) = world.mr.find_workspace_for_path(Path::new(&asked.file)).zip(asked.at) else { return Ok(()) };
-    if !prelude(name) && !ws.exact_symbols_by_name(name).iter().any(|s| type_item(s.kind) || value_item(s.kind)) {
-        return Ok(());
-    }
     let Some(word) = raw_names::token_at(text, super::super::byte_at(text, at)) else { return Ok(()) };
     let files = edited(world.mr, world.ov);
     let texts = Texts { ws, now: world.ov, files: &files };
     let Some(Ok(target)) = item_at(asked, (at, text, word.start), &texts, true) else { return Ok(()) };
     if !(type_item(target.kind) || matches!(target.kind, DefKind::Fn | DefKind::Const | DefKind::Static)) || !raw_names::is_token_of(&text[word], target.name) {
+        return Ok(());
+    }
+    let sources = view.sources.of(ws);
+    let new = view.left_out.new_files(ws, &mut view.sources);
+    // The index does not have a name of new text, nor one that only a `use a as Name` gives.
+    let is_indexed = || ws.exact_symbols_by_name(name).iter().any(|s| type_item(s.kind) || value_item(s.kind));
+    let is_in_new_text = || files.keys().any(|file| texts.text_now(file).is_some_and(|text| text.contains(name)));
+    let is_on_disk = || {
+        let all: Vec<&str> = sources.iter().map(|(file, _)| file.as_str()).chain(new.iter().map(String::as_str)).collect();
+        in_threads(&all, |file| std::fs::read_to_string(file).is_ok_and(|text| text.contains(name))).contains(&true)
+    };
+    if !prelude(name) && !is_indexed() && !is_in_new_text() && !is_on_disk() {
         return Ok(());
     }
     let root_use = documents_of(answer).into_iter().any(|(uri, edits)| {
@@ -256,13 +281,12 @@ pub(super) fn check(view: &mut IndexView, asked: &Asked, text: &str, name: &str,
     });
     let indexed = texts.target_of(Ok(target.clone()));
     let uses = Uses { texts, name: target.name, target: &indexed };
-    let sources = view.sources.of(ws);
     let mut candidates = std::collections::BTreeSet::new();
     candidates.extend(sources.iter().map(|(f, _)| f.as_str()));
     candidates.extend(files.keys().map(String::as_str));
-    let new = view.left_out.new_files(ws, &mut view.sources);
     candidates.extend(new.iter().map(String::as_str));
-    for file in candidates.into_iter().filter(|f| uses.can_be_in(f)) {
+    // No crate of the index has a new file, and its text tells what it can name.
+    for file in candidates.into_iter().filter(|f| new.iter().any(|new| new == f) || uses.can_be_in(f)) {
         let Some(src) = texts.text_now(file) else { continue };
         if !src.contains('*') || !src.contains("use") || (!src.contains(name) && !(root_use && src.contains("pub use"))) {
             continue;

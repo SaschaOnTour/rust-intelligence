@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Rename and Find References now include code behind disabled features when asked from a macro body in an integration test. In `glam`, renaming `UVec3` there used to miss 31 uses in the library.
+
 ## [0.6.1] - 2026-12-28
 
 ### Added

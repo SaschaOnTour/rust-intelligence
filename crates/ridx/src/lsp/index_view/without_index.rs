@@ -194,7 +194,9 @@ pub(super) fn item_at<'a>(asked: &Asked, (at, text, byte): (Place, &str, usize),
     let (name, known_in) = (raw_names::of_token(&text[word.clone()]), texts.ws.resolved_reader_file_ids(&asked.file));
     let col = text[text[..word.start].rfind('\n').map_or(0, |end| end + 1)..word.start].chars().count() as u32 + 1;
     // Where the index knows no name it goes by the spelling.
-    let known = before.filter(|before| texts.ws.is_known_at(&known_in, (before.0 + 1, col), name));
+    // A call can resolve a token of a macro body even when its definition file has no ordinary reference there.
+    let known = before
+        .filter(|before| texts.ws.is_known_at(&known_in, (before.0 + 1, col), name) || (text.contains("macro") && texts.ws.is_known_in_macro(&asked.file, before.0 + 1, col)));
     let known = known.and_then(|before| texts.ws.find_definition_at(&asked.file, before.0 + 1, col));
     known.map(Ok).or_else(|| if is_rename { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) })
 }

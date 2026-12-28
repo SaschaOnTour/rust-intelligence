@@ -10,6 +10,7 @@
 
 //! Check the final edits, including uses added for other configurations and files open in the editor.
 
+mod imports;
 mod items;
 mod locals;
 mod methods;
@@ -141,6 +142,7 @@ pub(super) fn check(view: &mut super::IndexView, msg: &Value, answer: &Value, wo
         return Ok(());
     }
     methods::check(view, &asked, &text, name, world)?;
+    imports::check(view, &asked, &text, name, answer, world)?;
     for (uri, edits) in documents_of(answer) {
         let file = uri_to_path(uri);
         let open = world.ov.get(&file);

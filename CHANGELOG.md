@@ -10,6 +10,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- After a trait rename, Go to Implementation on a method finds its implementations before the next index run.
 - Rename and Find References now include code behind disabled features when asked from a macro body in an integration test. In `glam`, renaming `UVec3` there used to miss 31 uses in the library.
 - A rename of a variable that a `quote!` uses in a pattern, as `#fields` in `Self::#name { #fields } => …`. The pattern was read as one that declares `fields`, and the rename left these places.
 - A rename of a module in the path of an attribute macro that is called like a lint level: `tools` in `#[macros::warn(tools::Empty)]`.

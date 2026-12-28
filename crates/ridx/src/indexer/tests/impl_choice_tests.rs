@@ -14,6 +14,42 @@
 use super::open_project::Project;
 use super::*;
 
+#[test]
+fn implementations_after_a_trait_rename() {
+    use super::edited_questions_tests::Edited;
+    let _lock = lock_indexer_test();
+    let lib = "pub mod shapes;
+use shapes::Circle;
+pub trait Draw {
+    fn draw(&self);
+}
+pub fn call(c: Circle, d: &dyn Draw) {
+    c.draw();
+    d.draw();
+    Draw::draw(&c);
+}
+";
+    let shapes = "use crate::Draw;
+pub struct Circle;
+impl Draw for Circle {
+    fn draw(&self) {}
+}
+pub struct Square;
+impl Draw for Square {
+    fn draw(&self) {}
+}
+";
+    let files = [("Cargo.toml", "[package]\nname='canvas'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", lib), ("src/shapes.rs", shapes)];
+    let Some(mut e) = Edited::of_files("ridx_renamed_trait", &files) else { return };
+    let file = e.lib.clone();
+    e.edit(&file, &lib.replace("Draw", "Paint"));
+    e.edit(&e.shapes.clone(), &shapes.replace("Draw", "Paint"));
+    for mark in ["fn |draw", "c.|draw", "d.|draw", "Paint::|draw"] {
+        let answer = e.ask("textDocument/implementation", &file, mark, serde_json::json!({}));
+        assert_eq!(e.lines(&answer["result"], &file, "draw"), ["shapes:4", "shapes:8"], "{mark}");
+    }
+}
+
 /// The same for a trait of the crate.
 const GIVE: &str = "pub trait Give<By> {
     type Out;

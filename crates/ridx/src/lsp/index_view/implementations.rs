@@ -127,20 +127,26 @@ impl<'a> Texts<'a> {
         if !matches!(kind, AssocFn | AssocConst | AssocTy) {
             return None;
         }
+        let current = |place: &crate::live::LiveLocation, declaration_only: bool| {
+            let file = name_of(&place.file);
+            let text = self.text_now(&file)?;
+            match trait_of(&ridx_syntax::parse(&text), byte_of_place(&text, place))? {
+                OfTrait::Declared(at) => self.declaration(&file, at),
+                OfTrait::Implements(_) if declaration_only => None,
+                OfTrait::Implements(at) => self.target_at(&file, &text, at),
+            }
+        };
         let of = match &item {
             Ok(def) => {
+                // Follow the declaration, not an impl that could now implement a different trait.
                 let declared = self.ws.find_trait_item_declaration(def);
-                let path = self.ws.full_path(declared.as_ref().unwrap_or(def));
-                Ok(self.ws.trait_over_derive(self.ws.find_definition_by_path(path.rsplit_once("::")?.0)?))
+                let member = declared.as_ref().unwrap_or(def);
+                self.on_kept_line(member).and_then(|place| current(&place, true)).or_else(|| {
+                    let path = self.ws.full_path(member);
+                    Some(Ok(self.ws.trait_over_derive(self.ws.find_definition_by_path(path.rsplit_once("::")?.0)?)))
+                })?
             }
-            Err(place) => {
-                let file = name_of(&place.file);
-                let text = self.text_now(&file)?;
-                match trait_of(&ridx_syntax::parse(&text), byte_of_place(&text, place))? {
-                    OfTrait::Declared(at) => self.declaration(&file, at)?,
-                    OfTrait::Implements(at) => self.target_at(&file, &text, at)?,
-                }
-            }
+            Err(place) => current(place, false)?,
         };
         let is_trait = of.as_ref().map_or_else(|place| self.new_at(place.clone()).kind, |def| def.kind) == Trait;
         if !is_trait {

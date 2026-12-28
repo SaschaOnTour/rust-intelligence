@@ -221,7 +221,7 @@ fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &F
 }
 
 /// `def` as an item of a hierarchy, where it is now. `disk`: tells whether its file changed there.
-fn item_of(def: &ResolvedDefinition<'_>, texts: &Texts<'_>, (conv, disk): (&mut PositionConverter, &mut PositionConverter)) -> Option<Value> {
+pub(super) fn item_of(def: &ResolvedDefinition<'_>, texts: &Texts<'_>, (conv, disk): (&mut PositionConverter, &mut PositionConverter)) -> Option<Value> {
     let (file, start) = place_of(def, conv);
     let end = (def.end_line.saturating_sub(1), conv.char_col_to_utf16_col(&file, def.end_line, def.end_col));
     let now = |moved: &Moved| moved.kept((start, end)).or_else(|| texts.declared_now(def)).or_else(|| moved.found((start, end)));

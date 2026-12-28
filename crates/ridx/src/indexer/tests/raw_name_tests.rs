@@ -108,7 +108,10 @@ struct Side<'a> {
 impl Side<'_> {
     fn ask(&mut self, method: &str, params: Value) -> Value {
         let answer = self.server.send(json!({ "method": method, "params": params }));
-        answer.get("error").map_or_else(|| answer["result"].clone(), |error| json!({ "error": error["message"] }))
+        // The name in quotes is the one that the index has, and which of the two crates a message names is no difference.
+        let bare = self.user.name.trim_start_matches("r#");
+        let plain = |message: &str| message.replace(&format!("'{}'", self.user.name), "'§'").replace(&format!("'{bare}'"), "'§'").replace("user_a", "OWN").replace("user_b", "OWN");
+        answer.get("error").map_or_else(|| answer["result"].clone(), |error| json!({ "error": plain(error["message"].as_str().unwrap_or_default()) }))
     }
 
     /// The answer to `method` at a place, with the calls of an item that a call hierarchy starts from.

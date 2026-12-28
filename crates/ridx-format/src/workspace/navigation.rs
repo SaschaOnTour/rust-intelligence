@@ -20,6 +20,7 @@ pub(crate) mod impl_parse;
 mod in_macros;
 mod macro_body_at;
 mod named_as;
+mod names_of_two;
 mod older_texts;
 mod owner_types;
 mod path_text;

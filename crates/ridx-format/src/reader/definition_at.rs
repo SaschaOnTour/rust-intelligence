@@ -106,7 +106,10 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
             // A shorthand (`Point { x }`) names the local and the field on one span: the local comes first, as
             // rust-analyzer's first definition of a field shorthand.
             let yields_to_local = |b: &RefEntry| DefKind::from(b.kind) == DefKind::Local && DefKind::from(r.kind) == DefKind::Field;
-            if best.is_none_or(|(b, best_size)| size < best_size || (size == best_size && !yields_to_local(b))) {
+            // `#[tokio::test]` puts the code that runs the test at the name which its last statement starts with.
+            let is_put_there = |one: &RefEntry, other: &RefEntry| one.written() == Written::OtherName && other.written() == Written::Name;
+            let is_better = |b: &RefEntry| is_put_there(b, r) || !yields_to_local(b) && !is_put_there(r, b);
+            if best.is_none_or(|(b, best_size)| size < best_size || (size == best_size && is_better(b))) {
                 best = Some((r, size));
             }
         }

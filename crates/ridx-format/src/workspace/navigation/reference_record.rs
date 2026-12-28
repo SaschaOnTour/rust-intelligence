@@ -12,6 +12,7 @@
 //! reference without a target unit points at, and the recording of a reference once. And what
 //! the index knows of a name that a rename found by the text.
 
+use super::names_of_two::are_apart;
 use super::*;
 use crate::format::{RefEntry, Written};
 use memmap2::Mmap;
@@ -42,7 +43,9 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             && ((t_kind == DefKind::Field) != (r_kind == DefKind::Field)
                 || (t_kind == DefKind::Local) != (r_kind == DefKind::Local)
                 || (t_kind == DefKind::TyParam) != (r_kind == DefKind::TyParam)
-                || (t_kind == DefKind::ConstParam) != (r_kind == DefKind::ConstParam))
+                || (t_kind == DefKind::ConstParam) != (r_kind == DefKind::ConstParam)
+                // A module and an exported macro have one path: `crate::parse_quote`.
+                || are_apart(t_kind, r_kind))
         {
             return false;
         }

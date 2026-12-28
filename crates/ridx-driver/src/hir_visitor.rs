@@ -12,10 +12,17 @@ use super::*;
 use ridx_format::Written;
 
 impl<'tcx> HirVisitor<'tcx> {
-    /// `is_macro`: the target is one. What it makes can be another item of the same path, recorded where it is called.
-    fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str, is_macro: bool) -> bool {
+    /// `kind`: that of the target. What a macro makes can be another item of its path, recorded where it is called, and a `use` can bring a type and a function of
+    /// one name.
+    fn first_reference(&mut self, file: &str, line: u32, col: u32, target: &str, kind: Option<hir::def::DefKind>) -> bool {
+        use hir::def::{DefKind, Namespace};
+        let namespace = match kind.filter(|kind| !matches!(kind, DefKind::Ctor(..))).and_then(|kind| kind.ns()) {
+            Some(Namespace::MacroNS) => 2,
+            Some(Namespace::ValueNS) => 1,
+            _ => 0,
+        };
         let (file_id, path_id) = self.writer.reference_key(file, target);
-        self.seen_refs.insert((file_id, line, col, path_id, is_macro))
+        self.seen_refs.insert((file_id, line, col, path_id, namespace))
     }
 
     /// Takes `span` for what a macro made around the code that comes, if one did. Returns what it was before.
@@ -61,7 +68,7 @@ impl<'tcx> HirVisitor<'tcx> {
         match res {
             Res::Def(kind, def_id) => {
                 let target_path = item_path(self.tcx, def_id);
-                if !self.first_reference(&file, s_line, s_col, &target_path, matches!(kind, hir::def::DefKind::Macro(_))) {
+                if !self.first_reference(&file, s_line, s_col, &target_path, Some(kind)) {
                     return;
                 }
                 let target_span = crate::given_names::declared_at(self.tcx, def_id);
@@ -97,7 +104,7 @@ impl<'tcx> HirVisitor<'tcx> {
             Res::Local(hir_id) => {
                 let written = self.written(span, self.tcx.hir_name(hir_id), false);
                 let name = self.tcx.hir_name(hir_id).to_string();
-                if !self.first_reference(&file, s_line, s_col, &name, false) {
+                if !self.first_reference(&file, s_line, s_col, &name, None) {
                     return;
                 }
                 let target_coords = resolve_span_coords(self.tcx, self.tcx.hir_span(hir_id), self.package_root.as_deref());

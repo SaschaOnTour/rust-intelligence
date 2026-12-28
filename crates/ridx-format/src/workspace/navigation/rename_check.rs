@@ -109,6 +109,9 @@ impl WorkspaceIndex {
         if def.kind == DefKind::Mod && def.reader_idx.is_some_and(|i| self.readers[i].crate_name() == def.path) {
             return Err(RenameRefusal::CrateName { name: def.path.to_string() });
         }
+        if def.kind == DefKind::ExternCrate {
+            return Err(RenameRefusal::CrateName { name: target_name.to_string() });
+        }
         if def.kind == DefKind::Fn && target_name == "main" && !def.path.strip_suffix("::main").unwrap_or("").contains("::") {
             if let Some((target_kind, target_title)) = self.cargo_main_entrypoint(&def.resolved_path()) {
                 return Err(RenameRefusal::CargoMainEntrypoint { target_kind, target_name: target_title });

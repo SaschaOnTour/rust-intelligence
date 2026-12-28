@@ -61,6 +61,14 @@ pub fn without_verbatim_prefix(path: &Path) -> &Path {
     after.filter(|after| after.as_bytes().get(1) == Some(&b':')).map_or(path, Path::new)
 }
 
+/// Whether `path` is of a file that a build script writes: Cargo has it write in `build/<package>-<hash>/out`, or in `build/<package>/<hash>/out`.
+pub fn is_in_out_dir(path: &Path) -> bool {
+    let names: Vec<_> = path.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    let ends_with_hash = |name: &str| name.len() >= 16 && name.is_char_boundary(name.len() - 16) && name[name.len() - 16..].bytes().all(|byte| byte.is_ascii_hexdigit());
+    names.windows(5).any(|of| of[0] == "build" && (of[2] == "out" && ends_with_hash(&of[1]) || of[3] == "out" && ends_with_hash(&of[2])))
+        || names.windows(4).any(|of| of[0] == "build" && of[2] == "out" && ends_with_hash(&of[1]))
+}
+
 /// [`canonicalize_best_effort`], remembered per path: lookups run per shard on every request, and a
 /// directory's links do not change while the server runs (a later file under it resolves the same way).
 pub fn canonicalize_cached(path: &Path) -> PathBuf {
@@ -108,6 +116,20 @@ mod tests {
     fn a_path_with_a_drive_needs_no_prefix() {
         for (path, plain) in [(r"\\?\C:\a\lib.rs", r"C:\a\lib.rs"), (r"C:\a\lib.rs", r"C:\a\lib.rs"), (r"\\?\UNC\host\a", r"\\?\UNC\host\a"), ("/a/lib.rs", "/a/lib.rs")] {
             assert_eq!(without_verbatim_prefix(Path::new(path)), Path::new(plain), "{path}");
+        }
+    }
+
+    #[test]
+    fn what_a_build_script_writes() {
+        for (path, is_it) in [
+            ("/ws/target/debug/build/app-0123456789abcdef/out/gen.rs", true),
+            ("/ws/target/debug/build/app/0123456789abcdef/out/more/gen.rs", true),
+            ("/ws/target/debug/build/app-0123456789abcdef/out", false),
+            ("/ws/target/debug/app-0123456789abcdef/out/gen.rs", false),
+            ("/ws/src/build/app/out/gen.rs", false),
+            ("/ws/src/build/more/app/out/gen.rs", false),
+        ] {
+            assert_eq!(is_in_out_dir(Path::new(path)), is_it, "{path}");
         }
     }
 

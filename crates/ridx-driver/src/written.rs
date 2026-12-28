@@ -13,7 +13,7 @@
 
 use super::HirVisitor;
 use ridx_format::{raw_names, Written};
-use rustc_span::{Span, Symbol};
+use rustc_span::{Ident, Span, Symbol};
 
 impl HirVisitor<'_> {
     /// What the source has at `span` for something called `name`. `is_named_there`: the text stands for that alone, and not for a type
@@ -25,7 +25,8 @@ impl HirVisitor<'_> {
         let (start, end) = (file.relative_position(span.lo()), file.relative_position(span.hi()));
         match file.src.as_deref().and_then(|text| text.get(start.0 as usize..end.0 as usize)) {
             Some(text) if raw_names::is_token_of(text, name.as_str()) => Written::Name,
-            Some(text) if is_named_there && !is_macro && !self.in_derived_impl && is_name(text) => Written::OtherName,
+            // An attribute can put its own code at the first word of a statement, as at `let`.
+            Some(text) if is_named_there && !is_macro && !self.in_derived_impl && is_name(text) && !Ident::new(Symbol::intern(text), span).is_reserved() => Written::OtherName,
             _ => Written::Unknown,
         }
     }

@@ -21,12 +21,20 @@ use ridx_format::raw_names::is_token_of;
 use ridx_format::{DefKind, WorkspaceIndex, Written};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::ops::Range;
 
 pub use super::prepare_rename::handle_prepare_rename;
 use super::prepare_rename::{get_cached_line, split_line_offsets, utf16_cols_on_line, utf16_to_char_col_in_line};
 
 fn to_utf16_col(ov: Option<&crate::overlay::DocumentOverlay>, conv: &mut PositionConverter, file: &str, line: u32, col: u32) -> u32 {
     ov.map(|o| o.char_col_to_utf16_col(line, col)).unwrap_or_else(|| conv.char_col_to_utf16_col(file, line, col))
+}
+
+/// The bytes of the columns `from` to `to`, from 1, in the line `line`, from 0, of `text`. `start` is where the line starts, when that is known.
+fn bytes_of(text: &str, start: Option<usize>, line: u32, (from, to): (u32, u32)) -> Range<usize> {
+    let start = start.unwrap_or_else(|| text.split_inclusive('\n').take(line as usize).map(str::len).sum());
+    let byte_of = |col: u32| text[start..].char_indices().nth(col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
+    byte_of(from)..byte_of(to)
 }
 
 pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
@@ -138,17 +146,16 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         }
                     }
 
-                    let mapped_line = if let Some(dov) = decl_ov.filter(|d| d.is_dirty()) {
+                    let mapped = if let Some(dov) = decl_ov.filter(|d| d.is_dirty()) {
                         dov.map_compiled_to_live(loc_refs.target_line, loc_refs.target_col)
-                            .map(|p| p.0)
                             .ok_or_else(|| LspError::request_failed("Cannot map symbol position in modified file"))?
                     } else {
-                        loc_refs.target_line
+                        (loc_refs.target_line, loc_refs.target_col)
                     };
 
-                    let (final_line, ident_col, decl_u16) = if let Some(dov) = decl_ov {
+                    let (final_line, cols, (sc, ec)) = if let Some(dov) = decl_ov {
                         let decl_lines_ref: Vec<&str> = dov.text.lines().collect();
-                        let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
+                        let (fl, ic) = declaration_ident_at(&decl_lines_ref, mapped, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
                             let own = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
@@ -158,7 +165,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let written = dov.get_ident_at(fl, ic).filter(|ident| is_token_of(ident, target_name));
                         let written = written.ok_or_else(|| LspError::request_failed(format!("Identifier at mapped location does not match '{target_name}'")))?;
                         let ec_char = ic + written.chars().count() as u32;
-                        (fl, ic, (dov.char_col_to_utf16_col(fl, ic), dov.char_col_to_utf16_col(fl, ec_char)))
+                        (fl, (ic, ec_char), (dov.char_col_to_utf16_col(fl, ic), dov.char_col_to_utf16_col(fl, ec_char)))
                     } else {
                         let entry = file_cache.entry(decl_str.to_string()).or_insert_with(|| {
                             let t = conv.text_of(decl_str).unwrap_or_default();
@@ -166,7 +173,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             (t, offs)
                         });
                         let decl_lines_ref: Vec<&str> = entry.1.iter().map(|&(s, e)| &entry.0[s..e]).collect();
-                        let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
+                        let (fl, ic) = declaration_ident_at(&decl_lines_ref, mapped, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
                             let own = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
@@ -178,16 +185,21 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let u16_pair = get_cached_line(entry, fl)
                             .map(|ls| utf16_cols_on_line(ls, ic, ec_char))
                             .unwrap_or_else(|| (to_utf16_col(None, conv, decl_str, fl, ic), to_utf16_col(None, conv, decl_str, fl, ec_char)));
-                        (fl, ic, u16_pair)
+                        (fl, (ic, ec_char), u16_pair)
                     };
-                    let _ = ident_col;
                     decl_final_line = Some(final_line);
-                    let (sc, ec) = decl_u16;
                     let sl = final_line.saturating_sub(1);
-                    changes_map.entry(decl_uri).or_default().push(json!({
-                        "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } },
-                        "newText": new_name
-                    }));
+                    let edits = changes_map.entry(decl_uri).or_default();
+                    if loc_refs.target_kind == DefKind::Local {
+                        // `Size { w, .. }` declares it and names a field.
+                        let text = decl_ov.map(|open| open.text.as_str()).or(file_cache.get(decl_str).map(|entry| entry.0.as_str())).unwrap_or_default();
+                        let of_file = shorthands.entry(decl_str.to_string()).or_insert_with(|| Shorthands::of(text));
+                        let name = bytes_of(text, None, sl, cols);
+                        let written = of_file.edits(name.clone(), &text[name], DefKind::Local, new_name).into_iter();
+                        edits.extend(written.map(|(range, new_text)| json!({ "range": super::alias_again::range_of(text, &range), "newText": new_text })));
+                    } else {
+                        edits.push(json!({ "range": { "start": { "line": sl, "character": sc }, "end": { "line": sl, "character": ec } }, "newText": new_name }));
+                    }
                 }
 
                 // A use of it under a name that a `use … as` gives stays.
@@ -306,9 +318,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     let sl = mapped_line.saturating_sub(1);
                     let text = cached_entry.as_deref().map(|entry| entry.0.as_str()).or(ref_ov.map(|open| open.text.as_str())).unwrap_or_default();
                     let start = cached_entry.as_deref().and_then(|entry| Some(entry.1.get(sl as usize)?.0));
-                    let start = start.unwrap_or_else(|| text.split_inclusive('\n').take(sl as usize).map(str::len).sum());
-                    let byte_of = |col: u32| text[start..].char_indices().nth(col as usize - 1).map_or(text.len(), |(byte, _)| start + byte);
-                    let (name, end) = (byte_of(mapped_col)..byte_of(end_col), byte_of(end_col));
+                    let name = bytes_of(text, start, sl, (mapped_col, end_col));
+                    let end = name.end;
                     let written = if matches!(loc_refs.target_kind, DefKind::Field | DefKind::Local) {
                         let of_file = shorthands.entry(r_str.to_string()).or_insert_with(|| Shorthands::of(text));
                         of_file.edits(name.clone(), &occ_str, loc_refs.target_kind, new_name)

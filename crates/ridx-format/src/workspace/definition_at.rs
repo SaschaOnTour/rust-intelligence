@@ -85,6 +85,31 @@ impl WorkspaceIndex {
         best.map(|(def, _)| def)
     }
 
+    /// The item, the field or the variant that the text declares by the name at a place where the index has more: a derive can read a field into a variable of its
+    /// name, or make an `OptBuilder` at the `Opt` of a struct. None where it has nothing else. `name`: what the text has there, and the column that it starts at.
+    fn item_by_its_name_at(
+        &self,
+        (reader_idx, file_id): (usize, u32),
+        (line, col): (u32, u32),
+        inner_ref: Option<&RefEntry>,
+        name: impl FnOnce() -> Option<(String, u32, u32)>,
+    ) -> Option<&DefEntry> {
+        let reader = &self.readers[reader_idx];
+        let of_line = self.unit_match.defs_in_file_up_to(reader_idx, file_id, line).iter().rev().take_while(|&&(_, start, _)| start == line);
+        let before = of_line.filter_map(|&(_, _, number)| reader.definitions().get(number as usize)).filter(|def| def.span().start_col() <= col);
+        let start = before.clone().map(|def| def.span().start_col()).max()?;
+        let there = before.filter(|def| def.span().start_col() == start);
+        let has_more = there.clone().nth(1).is_some() || inner_ref.is_some_and(|r| (r.span().start_line(), r.span().start_col()) == (line, start));
+        if !has_more {
+            return None;
+        }
+        let (name, from, _) = name()?;
+        let is_item = |kind: DefKind| !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::ConstParam | DefKind::LifetimeParam | DefKind::Use | DefKind::Impl);
+        let is_it = |def: &&DefEntry| from == start && is_item(DefKind::from(def.kind)) && !def.is_reexport() && is_token_of(&name, reader.get_str(def.name_offset()));
+        // A method that a macro makes for a field comes behind that.
+        there.filter(is_it).min_by_key(|def| (def.is_macro_expansion(), matches!(DefKind::from(def.kind), DefKind::Fn | DefKind::AssocFn)))
+    }
+
     pub(crate) fn find_indexed_definition_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
         let (exact, wide, fmod) = self.find_indexed_definition_candidates(file, line, col);
         exact.or(wide).or(fmod)
@@ -116,7 +141,9 @@ impl WorkspaceIndex {
         for &(i, fid) in pairs {
             let reader = &self.readers[i];
             let inner_ref = reader.find_innermost_ref_at_file_id(fid, line, col);
-            let def_inside = inner_ref.and_then(|r| self.definition_inside_reference_at(i, fid, line, col, r));
+            let ident = &mut cursor_ident_cache;
+            let own = self.item_by_its_name_at((i, fid), (line, col), inner_ref, || ident.get_or_insert_with(|| self.cursor_ident_at(file, line, col)).clone());
+            let def_inside = own.or_else(|| inner_ref.and_then(|r| self.definition_inside_reference_at(i, fid, line, col, r)));
             // A definition found only because its span holds the cursor (a function's whole body, a type parameter a
             // macro wrote over its whole invocation), with no reference there.
             let mut enclosing = false;

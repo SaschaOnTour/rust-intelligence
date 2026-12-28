@@ -18,7 +18,18 @@ impl WorkspaceIndex {
     /// Whether the name at this place of `file`, a line and a column from 1, is one that a `use … as` gives.
     pub fn has_another_name_at(&self, file: &str, line: u32, col: u32) -> bool {
         let is_other = |r: &RefEntry| r.written() == Written::OtherName;
-        self.resolved_reader_file_ids(file).into_iter().any(|(idx, fid)| self.readers[idx].references_at_start(fid, line, col).iter().any(is_other))
+        // `#[tokio::test]` puts names of its own at the place of the last statement.
+        let is_own = |r: &RefEntry| r.written() == Written::Name && !r.is_macro_expansion();
+        self.resolved_reader_file_ids(file).into_iter().any(|(idx, fid)| {
+            let there = self.readers[idx].references_at_start(fid, line, col);
+            there.iter().any(is_other) && !there.iter().any(is_own) || self.in_macro_at((idx, fid), (line, col)).any(is_other)
+        })
+    }
+
+    /// What a shard has of the name at a place in the body of a macro.
+    fn in_macro_at(&self, (idx, fid): (usize, u32), (line, col): (u32, u32)) -> impl Iterator<Item = &RefEntry> {
+        let is_there = move |r: &&RefEntry| (r.span().file_id(), r.span().start_line(), r.span().start_col()) == (fid, line, col);
+        self.readers[idx].names_in_macros().iter().filter(is_there)
     }
 
     /// The uses of all that the name at this place of `file`, a line and a column from 1, stands for: a `use` can bring in a type, a
@@ -27,7 +38,7 @@ impl WorkspaceIndex {
         let mut targets: Vec<ResolvedDefinition<'_>> = Vec::new();
         for (idx, fid) in self.resolved_reader_file_ids(file) {
             let reader = &self.readers[idx];
-            for r in reader.references_at_start(fid, line, col).iter().filter(|r| is_item_named(r)) {
+            for r in reader.references_at_start(fid, line, col).iter().chain(self.in_macro_at((idx, fid), (line, col))).filter(|r| is_item_named(r)) {
                 let target = self.finalize_reader_resolution(idx, reader.resolve_ref_definition(r));
                 let is_it = |known: &ResolvedDefinition<'_>| (known.path, known.kind, known.start_line, known.file) == (target.path, target.kind, target.start_line, target.file);
                 if !targets.iter().any(is_it) {
@@ -38,9 +49,26 @@ impl WorkspaceIndex {
         let (mut uses, mut seen) = (Vec::new(), HashSet::new());
         for target in &targets {
             uses.extend(self.references_of_item(target));
+            uses.extend(self.given_in_macros(target));
         }
         uses.retain(|r| seen.insert((r.resolved_path(), r.span.start_line(), r.span.start_col())));
         uses
+    }
+
+    /// Where the crates that compile `file` name the crate that their code calls `named` by another name which is given to it: a file, a line and a column from 1.
+    pub fn crate_by_other_names(&self, file: &str, named: &str) -> Vec<(PathBuf, u32, u32)> {
+        let of_unit = |(idx, _): (usize, u32)| {
+            let reader = &self.readers[idx];
+            // `Cargo.toml` can call it otherwise than it calls itself.
+            let linked = self.reader_extern_units.get(idx).and_then(|units| self.readers_for_unit_fast(units.get(named)?).first().copied());
+            let krate = if named == "self" { reader.crate_name() } else { linked.map_or(named, |idx| self.readers[idx].crate_name()) };
+            let is_it = |path: &str| path == krate || named == "self" && path.is_empty();
+            let is_crate = |r: &&RefEntry| DefKind::from(r.kind) == DefKind::Mod && r.written() == Written::OtherName && is_it(reader.get_str(r.target_path_offset()));
+            let named = reader.references().iter().filter(|r| !r.is_macro_expansion()).chain(reader.names_in_macros());
+            let places = named.filter(is_crate).map(|r| r.span());
+            places.map(|span| (self.path_of_file(idx, reader.get_file(span.file_id())), span.start_line(), span.start_col())).collect::<Vec<_>>()
+        };
+        self.resolved_reader_file_ids(file).into_iter().flat_map(of_unit).collect()
     }
 
     /// The item, by its path with the crate, that a crate has at this place of `file` by its own name. Of a file that several crates compile another one can have it

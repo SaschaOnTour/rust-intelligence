@@ -10,7 +10,7 @@
 
 //! What a `use` brings in, one by one.
 
-use crate::{NodeId, SyntaxTree, Token};
+use crate::{NodeId, SyntaxTree, Token, TokenKind};
 use core::ops::Range;
 
 /// One path of a `use`: `a::b::c as d` of `use a::{b::{c as d, self}, e::*};`.
@@ -29,6 +29,14 @@ pub fn use_leaves(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<UseLeaf> {
     let own = tree.own_tokens(item).find(|(_, token)| token.text(tree.src) == "use").map_or(0, |(_, token)| token.start);
     let tokens = tree.tokens_of(item);
     leaves_of(tree.src, &tokens[tokens.partition_point(|token| token.start < own)..])
+}
+
+/// `extern crate a as b;` as the path of a `use`. None of one without `as`.
+pub fn leaf_of_extern_crate(tree: &SyntaxTree<'_>, node: NodeId) -> Option<UseLeaf> {
+    let tokens: Vec<&Token> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia()).collect();
+    let start = tokens.windows(2).position(|two| two[0].kind == TokenKind::Extern && two[1].kind == TokenKind::Crate)?;
+    let [name, word, alias] = tokens.get(start + 2..start + 5)? else { return None };
+    (word.kind == TokenKind::As).then(|| UseLeaf { path: vec![name.range()], alias: Some(alias.range()), is_glob: false })
 }
 
 /// The paths of each `use …;` in the tokens of `node`, a call such as `cfg_if! { … }`: nothing of it is parsed.

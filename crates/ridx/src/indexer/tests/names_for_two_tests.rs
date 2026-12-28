@@ -93,6 +93,17 @@ fn a_parameter_in_place_of_a_constant() {
     assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["LIMIT"].into_iter());
 }
 
+/// The line of the pattern got a comment, and nothing else changed.
+#[test]
+fn a_constant_in_a_pattern_of_a_new_line() {
+    let _lock = lock_indexer_test();
+    let lib = "#![allow(non_upper_case_globals)]\npub const «zero»: u8 = 0;\npub fn uses(of: u8) -> u8 {\n    match of {\n        «zero» => {\n            «zero» + 1\n        }\n        _ => 42,\n    }\n}\n";
+    let Some((mut e, files)) = project_with("ridx_constant_in_new_line", &[MANIFEST], &[("src/lib.rs", lib), ("src/more.rs", "")]) else { return };
+    let now = lib.replace("«zero» => {", "«zero» => { // the first");
+    e.edit(&files[0].0, &super::new_item_tests::with_name(&now, "", ""));
+    assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["zero"].into_iter());
+}
+
 /// A module and a function have one name. The function can be renamed while no code needs the module by the lines that bring both.
 #[test]
 fn a_module_that_a_use_brings_with_a_function() {
@@ -123,6 +134,9 @@ fn a_module_that_a_use_brings_with_a_function() {
     write(&mut e, &lib_file, &format!("{lib}mod facade {{\n    pub use crate::again::*;\n}}\npub fn far() -> u32 {{\n    facade::area::size()\n}}\n"));
     let answer = e.ask("textDocument/rename", &lib_file, "pub fn ar|ea", json!({ "newName": "sum" }));
     assert!(answer["error"]["message"].as_str().is_some_and(|text| text.ends_with("stands for the module app::both::area too")), "{answer}");
+    write(&mut e, &lib_file, &lib);
+    // In the module that declares both no line has to bring them.
+    let lib = lib.replace("self::area::size()", "area::size()");
     write(&mut e, &lib_file, &lib);
     let renamed = e.renamed(&lib_file, "pub fn ar|ea", "sum");
     assert_eq!(renamed[&lib_file], lib.replace("pub fn area", "pub fn sum").replace("super::area()", "super::sum()").replace("both::area; area()", "both::sum; sum()"));

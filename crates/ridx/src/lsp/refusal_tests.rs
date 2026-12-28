@@ -151,7 +151,8 @@ fn a_request_for_unsaved_text_ends_when_its_build_failed() {
         assert!(session.release(&mut out).is_empty());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let errors: Vec<(Value, Value)> = answers(&out).into_iter().map(|answer| (answer["id"].clone(), answer["error"]["data"]["reason"].clone())).collect();
-    // The third one waits for an edit.
+    let mut errors: Vec<(Value, Value)> = answers(&out).into_iter().map(|answer| (answer["id"].clone(), answer["error"]["data"]["reason"].clone())).collect();
+    // The build can fail between the looks at the two. The third one waits for an edit.
+    errors.sort_by_key(|(id, _)| id.as_u64());
     assert_eq!(errors, [(json!(2), json!("sessionFailed")), (json!(3), json!("sessionFailed"))]);
 }

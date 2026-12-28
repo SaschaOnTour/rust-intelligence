@@ -49,8 +49,9 @@ impl WorkspaceIndex {
         is_item_of_module(def.kind) && self.exact_symbols_by_name(def.name).iter().any(|symbol| are_apart(def.kind, symbol.kind))
     }
 
-    /// Whether the file that has `brought`, a name in a `use`, uses its target by the name that this brings in: with no path in front.
-    fn is_used_through(&self, (idx, fid): (usize, u32), brought: &RefEntry) -> bool {
+    /// Whether the file that has `brought`, a name in a `use`, uses its target by the name that this brings in: with no path in front, and in another module than
+    /// `own`, that of the target.
+    fn is_used_through(&self, (idx, fid): (usize, u32), brought: &RefEntry, own: &str) -> bool {
         let reader = &self.readers[idx];
         // An exported macro has a path in the root of its crate and one in its module.
         let place = |r: &RefEntry| (r.target_line(), r.target_file_offset());
@@ -59,7 +60,10 @@ impl WorkspaceIndex {
         let is_it = |r: &&RefEntry| is_target(r) && start(r) != start(brought) && r.written() != Written::Unknown;
         let mut uses = reader.references_in_file(fid).iter().filter(is_it).peekable();
         let Some(text) = uses.peek().and_then(|_| self.read_source_file(&self.path_of_file(idx, reader.get_file(fid)).to_string_lossy())) else { return false };
-        uses.any(|r| !code_before(&text, r.span().start_line(), r.span().start_col()).ends_with("::"))
+        uses.any(|r| {
+            let is_alone = !code_before(&text, r.span().start_line(), r.span().start_col()).ends_with("::");
+            is_alone && self.module_at((idx, fid), r.span().start_line()).as_deref() != Some(own)
+        })
     }
 
     /// The modules of the workspace, beside its own, in which code finds `other`: a `use` brings it to each. `refs`: the names that are asked about, those in
@@ -96,14 +100,27 @@ impl WorkspaceIndex {
         found
     }
 
-    /// The modules that the item in front of a line is in, the innermost one first.
-    fn modules_around(&self, (idx, fid): (usize, u32), line: u32) -> Vec<String> {
+    /// The item in front of a line: its path, and whether it is a module.
+    fn item_before(&self, (idx, fid): (usize, u32), line: u32) -> Option<(String, bool)> {
         let reader = &self.readers[idx];
         let before = self.unit_match.defs_in_file_up_to(idx, fid, line).iter().rev().filter_map(|&(_, _, number)| reader.definitions().get(number as usize));
-        let mut paths = before.filter(|def| DefKind::from(def.kind) != DefKind::Use).map(|def| reader.get_str(def.path_offset()));
-        let path = paths.find(|path| !path.is_empty() && !path.contains(['<', '{'])).map(|path| reader.complete(path)).unwrap_or_default();
-        let parent = |path: &str| path.rsplit_once("::").map(|(module, _)| module.to_string());
-        std::iter::successors(parent(&path), |module| parent(module)).collect()
+        let mut items = before.map(|def| (DefKind::from(def.kind), reader.get_str(def.path_offset()))).filter(|(kind, _)| *kind != DefKind::Use);
+        let (kind, path) = items.find(|(_, path)| !path.is_empty() && !path.contains(['<', '{']))?;
+        Some((reader.complete(path).into_owned(), kind == DefKind::Mod))
+    }
+
+    /// The modules that a place behind an item can be in, the innermost one first.
+    fn modules_around(&self, there: (usize, u32), line: u32) -> Vec<String> {
+        let Some((path, is_module)) = self.item_before(there, line) else { return Vec::new() };
+        std::iter::successors(Some(path), |module| Some(module.rsplit_once("::")?.0.to_string())).skip(usize::from(!is_module)).collect()
+    }
+
+    /// The module that the item in front of a line is in. None behind the line of a module, which can be inside or not.
+    fn module_at(&self, there: (usize, u32), line: u32) -> Option<String> {
+        let (path, _) = self.item_before(there, line).filter(|(_, is_module)| !is_module)?;
+        let reader = &self.readers[there.0];
+        let is_module = |path: &str| path == reader.crate_name() || reader.definitions_at_path(&reader.recorded(path)).any(|(_, def)| DefKind::from(def.kind) == DefKind::Mod);
+        std::iter::successors(path.rsplit_once("::"), |(module, _)| module.rsplit_once("::")).map(|(module, _)| module).find(|module| is_module(module)).map(str::to_string)
     }
 
     /// The module that has the `use` with the name at a place.
@@ -138,7 +155,7 @@ impl WorkspaceIndex {
                         let file = r.resolved_path().display().to_string();
                         let refusal = RenameRefusal::NameOfTwo { name: def.name.to_string(), file, line, other: format!("{} {path}", word_for(other.kind)) };
                         // `use crate::render;` for the function brings the module `render` too, and nothing needs that.
-                        if self.is_used_through((idx, fid), entry) {
+                        if self.is_used_through((idx, fid), entry, path.rsplit_once("::").map_or("", |(own, _)| own)) {
                             return Err(refusal);
                         }
                         found_in.entry(path.clone()).or_insert_with(|| self.modules_with(&other, refs));

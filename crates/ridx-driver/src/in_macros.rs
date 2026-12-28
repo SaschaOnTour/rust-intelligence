@@ -177,8 +177,8 @@ impl<'tcx> HirVisitor<'tcx> {
     fn note_meaning(&mut self, span: Span, meaning: &Meaning, is_named_there: bool, is_declaration: bool) {
         let span = span.with_ctxt(SyntaxContext::root());
         let text = self.tcx.sess.source_map().span_to_snippet(span).unwrap_or_default();
-        let owner = || crate::in_literals::Owner { name: meaning.path.rsplit("::").nth(1).map(str::to_string), is_member: is_member(meaning.kind) };
-        let in_string = crate::in_literals::named(&text, span, meaning.name, &owner);
+        let owner = crate::in_literals::Owner { name: meaning.path.rsplit("::").nth(1).map(str::to_string), is_member: is_member(meaning.kind) };
+        let in_string = crate::in_literals::named(&text, span, meaning.name, Some(owner));
         if !in_string.is_empty() {
             return in_string.into_iter().for_each(|place| self.note_place(place, meaning, is_named_there, is_declaration));
         }

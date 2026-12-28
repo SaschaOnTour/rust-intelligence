@@ -386,6 +386,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
 
     // Traverse all item bodies for references and types
     tcx.hir_visit_all_item_likes_in_crate(visitor);
+    visitor.note_in_strings();
     visitor.note_macro_calls();
     expr_dump
 }

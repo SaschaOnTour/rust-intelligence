@@ -103,23 +103,14 @@ impl Files<'_> {
     }
 }
 
-/// Whether the token `at` of `source` is a string with code that a macro reads: `#[serde(default = "make")]`, and not `#[path = "made.rs"]`.
+/// Whether the token `at` of `source` is a string with code that a macro reads: `#[serde(default = "make")]`, and not `#[path = "made.rs"]` or `include!("made.rs")`.
 fn is_code(source: &str, tokens: &[Token], at: usize) -> bool {
-    let mut before = (0..at).rev().filter(|&at| !tokens[at].is_trivia());
-    let mut depth = 0;
-    // The bracket that is not closed there. No attribute has a `;`.
-    let open = before.find(|&at| {
-        depth += i32::from(tokens[at].kind == TokenKind::RBracket) - i32::from(tokens[at].kind == TokenKind::LBracket);
-        depth < 0 || tokens[at].kind == TokenKind::Semi
-    });
-    let Some(open) = open.filter(|&open| tokens[open].kind == TokenKind::LBracket) else { return false };
-    let mut signs = before.map(|at| tokens[at].kind);
-    let is_attribute = match signs.next() {
-        Some(TokenKind::Bang) => signs.next() == Some(TokenKind::Hash),
-        sign => sign == Some(TokenKind::Hash),
-    };
-    let name = tokens[open + 1..].iter().find(|token| !token.is_trivia()).map(|name| name.text(source));
-    matches!(tokens[at].kind, TokenKind::Str | TokenKind::RawStr) && is_attribute && !matches!(name, Some("path" | "doc"))
+    if !matches!(tokens[at].kind, TokenKind::Str | TokenKind::RawStr) {
+        return false;
+    }
+    let mut before = tokens[..at].iter().rev().filter(|token| !token.is_trivia()).map(|token| token.text(source));
+    let first = [before.next(), before.next(), before.next()].map(Option::unwrap_or_default);
+    !matches!(first, ["=", "path" | "doc", _] | ["(" | "[" | "{", "!", "include" | "include_str" | "include_bytes"])
 }
 
 /// Whether a token of `kind` is a comment or a string.

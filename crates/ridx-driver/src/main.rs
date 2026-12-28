@@ -167,6 +167,8 @@ struct HirVisitor<'tcx> {
     /// The names in macro calls that have a type.
     typed_names: std::collections::HashSet<rustc_span::Span>,
     in_macros: in_macros::Known,
+    /// The names in strings that are to be told at the end.
+    in_strings: Vec<in_literals::InString>,
     /// The fields that the sources declare, by where each name starts.
     fields: std::collections::HashMap<(rustc_span::BytePos, rustc_span::SyntaxContext), DefId>,
     /// The variables that macros read fields into, each with its field.

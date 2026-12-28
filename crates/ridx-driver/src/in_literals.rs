@@ -27,9 +27,12 @@ impl HirVisitor<'_> {
             Res::Local(id) => Some(self.tcx.hir_name(id)),
             _ => return,
         };
-        let in_string = name.map_or(Vec::new(), |name| self.in_string(span, name, res));
-        if !in_string.is_empty() {
-            return in_string.into_iter().for_each(|place| self.add_ref_at(place, res, is_named_there));
+        let in_string = name.filter(|_| !span.from_expansion()).and_then(|name| self.with_text(span, |text| (found(text, name.as_str()), name)));
+        if let Some((places, name)) = in_string.filter(|(places, _)| !places.is_empty()) {
+            // What a name stands for that has several things in front is told when all of them are known.
+            let is_one = places.windows(2).all(|two| two[0].1 == two[1].1);
+            let one = InString { span, name, res, is_named_there, in_derived_impl: self.in_derived_impl };
+            return if is_one { self.note_in_string(&one, None) } else { self.in_strings.push(one) };
         }
         if let (true, true, Res::Def(_, field)) = (is_variable, span.from_expansion(), res) {
             self.note_in_attributes(field, span);
@@ -42,9 +45,26 @@ impl HirVisitor<'_> {
         }
     }
 
-    /// The places of `name` in the string at `span`, if the sources have one there.
-    fn in_string(&self, span: Span, name: Symbol, res: Res) -> Vec<Span> {
-        self.with_text(span, |text| if span.from_expansion() { Vec::new() } else { named(text, span, name, &|| self.owner_of(res)) }).unwrap_or_default()
+    /// Records the names in the strings that were left for the end. When all with one name stand for one item, it is that at each place.
+    pub(crate) fn note_in_strings(&mut self) {
+        let mut all = std::mem::take(&mut self.in_strings);
+        let key = |one: &InString| (one.span.lo(), one.span.hi(), one.name.as_u32());
+        all.sort_by_key(key);
+        for alike in all.chunk_by(|one, other| key(one) == key(other)) {
+            let is_one = alike.iter().all(|one| one.res == alike[0].res);
+            for one in alike {
+                let owner = (!is_one).then(|| self.owner_of(one.res));
+                self.note_in_string(one, owner);
+            }
+        }
+    }
+
+    /// Records `one` at the places of its name, or at those that are of an item of `owner`.
+    fn note_in_string(&mut self, one: &InString, owner: Option<Owner>) {
+        let places = self.with_text(one.span, |text| named(text, one.span, one.name, owner)).unwrap_or_default();
+        let around = std::mem::replace(&mut self.in_derived_impl, one.in_derived_impl);
+        places.into_iter().for_each(|place| self.add_ref_at(place, one.res, one.is_named_there));
+        self.in_derived_impl = around;
     }
 
     /// What stands in front of a name of `res`, when the code has a path there.
@@ -68,6 +88,15 @@ impl HirVisitor<'_> {
     }
 }
 
+/// A name in a string, whose place the code has that a macro makes of it.
+pub(crate) struct InString {
+    span: Span,
+    name: Symbol,
+    res: Res,
+    is_named_there: bool,
+    in_derived_impl: bool,
+}
+
 /// What an item is in: the last name of that. `is_member`: a type, whose items can stand behind a `.`.
 #[derive(Default)]
 pub(crate) struct Owner {
@@ -75,8 +104,8 @@ pub(crate) struct Owner {
     pub is_member: bool,
 }
 
-/// Where `text`, which the sources have at `span`, has the name `name` for an item of `owner`, if it is a string or a doc comment.
-pub(crate) fn named(text: &str, span: Span, name: Symbol, owner: &dyn Fn() -> Owner) -> Vec<Span> {
+/// Where `text`, which the sources have at `span`, has the name `name`, if it is a string or a doc comment. With `owner` those places that are of an item of it.
+pub(crate) fn named(text: &str, span: Span, name: Symbol, owner: Option<Owner>) -> Vec<Span> {
     let at = |byte: usize| span.lo() + BytePos(byte as u32);
     names(text, name.as_str(), owner).into_iter().map(|name| Span::new(at(name.start), at(name.end), span.ctxt(), None)).collect()
 }
@@ -95,29 +124,34 @@ fn kind_of(literal: &str) -> Option<TokenKind> {
     })
 }
 
-/// Where the string or the doc comment `literal` has the name `name` for an item of `owner`: as an argument of a format string, or in the code that the string is.
-fn names(literal: &str, name: &str, owner: &dyn Fn() -> Owner) -> Vec<Range<usize>> {
+fn names(literal: &str, name: &str, owner: Option<Owner>) -> Vec<Range<usize>> {
+    let places = found(literal, name);
+    owner.map_or_else(|| places.iter().map(|(place, _)| place.clone()).collect(), |owner| of_one(places.clone(), &owner))
+}
+
+/// Where the string or the doc comment `literal` has the name `name`, each with what stands in front: as an argument of a format string, or in the code that the
+/// string is.
+fn found(literal: &str, name: &str) -> Vec<(Range<usize>, Before)> {
     let found = arguments(literal, name);
     // A string in code can be a format string itself: `convert = "format!(\"{name}\")"`.
     let is_inner = |place: &Range<usize>| literal[..place.start].matches('"').count().is_multiple_of(2);
     let can_be_code = found.iter().all(is_inner) && matches!(kind_of(literal), Some(TokenKind::Literal { .. }));
     let code = if can_be_code { in_code(literal, name) } else { Vec::new() };
     if code.is_empty() {
-        found
+        found.into_iter().map(|place| (place, Before::Nothing)).collect()
     } else {
-        of_one(code, owner)
+        code
     }
 }
 
 /// Those of `places`, each with what stands in front of it, that are of an item of `owner`: `T: foo::Trait + bar::Trait` has two items of one name.
-fn of_one(mut places: Vec<(Range<usize>, Before)>, owner: &dyn Fn() -> Owner) -> Vec<Range<usize>> {
+fn of_one(mut places: Vec<(Range<usize>, Before)>, owner: &Owner) -> Vec<Range<usize>> {
     if places.windows(2).any(|two| two[0].1 != two[1].1) {
-        let Owner { name, is_member } = owner();
-        let is_behind = |before: &Before| matches!((before, &name), (Before::Name(before), Some(name)) if before == name);
+        let is_behind = |before: &Before| matches!((before, &owner.name), (Before::Name(before), Some(name)) if before == name);
         // Without its owner it is an item of the module around, or of the value in front.
         let is_alone = |before: &Before| match before {
-            Before::Dot => is_member,
-            Before::Nothing => !is_member,
+            Before::Dot => owner.is_member,
+            Before::Nothing => !owner.is_member,
             Before::Name(before) => matches!(before.as_str(), "crate" | "self" | "super" | "Self"),
         };
         let has_any = places.iter().any(|(_, before)| is_behind(before));
@@ -169,7 +203,7 @@ fn in_code(literal: &str, name: &str) -> Vec<(Range<usize>, Before)> {
         match token.kind {
             TokenKind::Ident | TokenKind::RawIdent if raw_names::is_token_of(text, name) => found.push((from..from + text.len(), before.clone())),
             TokenKind::Literal { .. } => {
-                let inner = format_string::names(text).into_iter().filter(|inner| raw_names::is_token_of(&text[inner.clone()], name));
+                let inner = format_string::names(text).into_iter().filter(|inner| text[inner.clone()] == *name.trim_start_matches("r#"));
                 found.extend(inner.map(|inner| (from + inner.start..from + inner.end, Before::Nothing)));
             }
             _ => {}
@@ -223,7 +257,7 @@ mod tests {
     /// The places of `name` in `literal`, as `^` below it.
     fn marked(literal: &str, name: &str) -> String {
         let mut line = vec![' '; literal.chars().count()];
-        for place in names(literal, name, &Owner::default) {
+        for place in names(literal, name, None) {
             let start = literal[..place.start].chars().count();
             line[start..start + literal[place].chars().count()].fill('^');
         }
@@ -267,7 +301,7 @@ mod tests {
             assert_eq!(marked(literal, "name"), expected, "{literal}");
         }
         // A format string has it without `r#`, and code with it.
-        for (literal, expected) in [(r#""{type} type""#, "  ^^^^"), (r#""of(r#type)""#, "    ^^^^^^"), (r#""type""#, "")] {
+        for (literal, expected) in [(r#""{type} type""#, "  ^^^^"), (r#""of(r#type)""#, "    ^^^^^^"), (r#""type""#, ""), (r#""(r#type, \"{type}\")""#, "  ^^^^^^     ^^^^")] {
             assert_eq!(marked(literal, "r#type"), expected, "{literal}");
         }
     }
@@ -286,8 +320,8 @@ mod tests {
             (r#""a::name() + a::name()""#, "c.", "4 16"),
         ] {
             let (owner, member) = of.split_once('.').unwrap_or_default();
-            let owner = || Owner { name: Some(owner.to_string()).filter(|owner| !owner.is_empty()), is_member: !member.is_empty() };
-            let found: Vec<String> = names(literal, "name", &owner).into_iter().map(|place| place.start.to_string()).collect();
+            let owner = Owner { name: Some(owner.to_string()).filter(|owner| !owner.is_empty()), is_member: !member.is_empty() };
+            let found: Vec<String> = names(literal, "name", Some(owner)).into_iter().map(|place| place.start.to_string()).collect();
             assert_eq!(found.join(" "), expected, "{literal} of {of}");
         }
     }

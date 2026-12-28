@@ -190,6 +190,15 @@ fn one_name_of_several_items_in_a_string() {
     assert_renamed_twice(&mut e, &files, &["one.make", "two.make", "of.make", "make", "made"]);
 }
 
+/// It is in the module by a `use`, and is called with and without a path.
+#[test]
+fn one_item_by_two_ways_in_a_string() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod one {\n    pub fn «make»() -> u32 {\n        1\n    }\n}\nuse one::«make»;\n#[derive(macros::Read)]\npub struct Size {\n    #[code(\"one::«make»() + «make»()\")]\n    pub wide: u32,\n}\npub fn uses() -> u32 {\n    «make»()\n}\n";
+    let Some((mut e, files)) = project_with("ridx_two_ways_in_strings", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", READ)]) else { return };
+    assert_renamed_twice(&mut e, &files, &["make"]);
+}
+
 /// A format string has the names without `r#`, and code has them with it.
 #[test]
 fn a_raw_name_in_the_string_of_an_attribute() {
@@ -202,6 +211,8 @@ fn a_raw_name_in_the_string_of_an_attribute() {
     }
     assert_eq!(e.renamed(&file, "pub pl|ain", "r#mod")[&file], lib.replace("pub plain", "pub r#mod").replace("{plain}", "{mod}"));
     assert_eq!(e.renamed(&file, "fn ma|de", "r#mod")[&file], lib.replace("made", "r#mod"));
+    let hover = e.ask("textDocument/hover", &file, "{ty|pe}", json!({}));
+    assert!(hover["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("r#type: u32")), "{hover}");
 }
 
 #[test]

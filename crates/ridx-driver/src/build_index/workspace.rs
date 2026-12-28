@@ -125,6 +125,7 @@ pub(super) fn build_workspace_crate_index(tcx: TyCtxt<'_>, mut ctx: CrateIndexBu
         seen_refs: std::collections::HashSet::new(),
         typed_names: std::collections::HashSet::new(),
         in_macros: Default::default(),
+        in_strings: Vec::new(),
         fields: Default::default(),
         of_fields: Default::default(),
         in_attributes: Default::default(),

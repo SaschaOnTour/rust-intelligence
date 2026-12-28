@@ -16,6 +16,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Rename also refuses a name that a glob brings from text that is not indexed yet, or that only a `pub use a as Name` gives.
 - Find References and highlights, asked in a new file at an item that nothing used before, were empty.
 - A new test can use a shared module before the next index build. Go to Definition, Find References, Incoming Calls and Rename now follow its imports, including methods and fields.
+- Incoming and outgoing calls now agree on function values such as `let f = name;` and `map(name)` in saved and unsaved code. An import alone does not count.
 
 ## [0.6.1] - 2026-12-28
 

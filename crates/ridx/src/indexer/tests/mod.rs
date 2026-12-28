@@ -103,6 +103,7 @@ pub(crate) fn new_test_dir(prefix: &str) -> TestDir {
 
 mod alias_name_tests;
 pub mod builder_tests;
+mod caller_value_tests;
 pub mod cargo_tests;
 pub mod changed_on_disk_tests;
 pub mod changed_types_tests;

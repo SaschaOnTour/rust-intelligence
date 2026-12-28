@@ -36,13 +36,13 @@ fn test_call_hierarchy_incoming_and_outgoing() {
 
     let incoming = handle_call_hierarchy_incoming_calls(&incoming_req, Some(&ws), &overlay_mgr, &mut conv);
     let arr = incoming.as_array().unwrap();
-    // Actual calls from caller and turbo_caller, skipping function value assignment and non-function context static _C
+    // caller names add twice. The static initializer has no enclosing function.
     assert_eq!(arr.len(), 2);
     let caller_names: Vec<&str> = arr.iter().filter_map(|item| item["from"]["name"].as_str()).collect();
     assert!(caller_names.contains(&"caller"));
     assert!(caller_names.contains(&"turbo_caller"));
 
-    // Test outgoing calls from caller: calls add(1, 2) and Foo(1)
+    // The direct call and the binding of add both count.
     let caller_file = temp_dir.join("src/caller.rs");
     let caller_uri = path_to_uri(caller_file.to_str().unwrap());
     let outgoing_req = json!({
@@ -59,7 +59,9 @@ fn test_call_hierarchy_incoming_and_outgoing() {
     });
     let outgoing = handle_call_hierarchy_outgoing_calls(&outgoing_req, Some(&ws), &overlay_mgr, &mut conv);
     let out_arr = outgoing.as_array().unwrap();
-    assert_eq!(out_arr.len(), 1);
+    assert_eq!(out_arr.len(), 2);
+    let caller = arr.iter().find(|item| item["from"]["name"] == "caller").unwrap();
+    assert_eq!(caller["fromRanges"], json!([out_arr[0]["fromRanges"][0], out_arr[1]["fromRanges"][0]]));
     let names: Vec<&str> = out_arr.iter().filter_map(|it| it["to"]["name"].as_str()).collect();
     assert!(!names.contains(&"caller"));
     assert!(names.contains(&"add"));
@@ -180,7 +182,9 @@ fn test_call_hierarchy_outgoing_valid_uri_missing_range_saturates() {
 
     let outgoing = handle_call_hierarchy_outgoing_calls(&req, Some(&ws), &overlay_mgr, &mut conv);
     let arr = outgoing.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[1]["to"]["name"], "add");
+    assert_eq!(arr[1]["fromRanges"][0]["start"], json!({"line":2,"character":19}));
     assert_eq!(arr[0]["to"]["name"], "add");
     let from_ranges = arr[0]["fromRanges"].as_array().unwrap();
     assert_eq!(from_ranges.len(), 1);

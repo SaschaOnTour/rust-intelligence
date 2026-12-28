@@ -8,8 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! A function passed on as a value is a caller's use of it: incomingCalls lists the function whose body
-//! names it as an argument or element, not the one that only assigns it to a variable.
+//! Incoming calls include both callback arguments and bindings to function values.
 
 use super::item_position_tests::incoming_callers_of;
 use ridx_format::{DefKind, IndexWriter, RawDefinition, RawReference, WorkspaceIndex};
@@ -52,7 +51,7 @@ fn reference(file: &str, target_file: &str, line: u32, col: u32, macro_made: boo
 }
 
 #[test]
-fn a_function_passed_as_an_argument_makes_its_caller_but_an_assignment_and_a_macro_made_use_do_not() {
+fn arguments_and_assignments_count_but_a_macro_made_use_does_not() {
     let dir = std::env::temp_dir().join(format!("ridx_value_use_{}", std::process::id()));
     let _ = fs::create_dir_all(&dir);
     let (a_file, b_file) = (dir.join("a.rs"), dir.join("b.rs"));
@@ -71,6 +70,6 @@ fn a_function_passed_as_an_argument_makes_its_caller_but_an_assignment_and_a_mac
 
     let ws = WorkspaceIndex::open(&dir).unwrap();
     let callers = incoming_callers_of(&ws, "target", &a_file, 0, 3);
-    assert_eq!(callers, vec![("holder".to_string(), vec![1, 3])]);
+    assert_eq!(callers, vec![("holder".to_string(), vec![1, 2, 3])]);
     let _ = fs::remove_dir_all(&dir);
 }

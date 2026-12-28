@@ -23,7 +23,7 @@ use std::path::Path;
 #[cfg(test)]
 pub(crate) use super::scan::is_call_site;
 use super::scan::{find_definition_in_workspace, find_function_body_end_line, is_call_site_in_lines, is_fn_declaration_name, FunctionsOf};
-use super::value_use::is_function_value_use_in_lines;
+use super::value_use::{is_value, spelled};
 
 fn make_call_item(name: &str, kind: DefKind, sig: Option<&str>, uri: &str, coords: (u32, u32, u32, u32)) -> Value {
     let r = json!({
@@ -115,6 +115,9 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
         let content = overlay_mgr.get(r_str).map(|overlay| overlay.text.clone()).or_else(|| conv.text_of(r_str)).unwrap_or_default();
         let file_lines: Vec<&str> = content.lines().collect();
         let mut functions = FunctionsOf::new(ws, r_str, &content);
+        let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&content));
+        let args = super::value_use::Arguments::new();
+        let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&content));
         for r in refs {
             let span = r.span;
 
@@ -123,12 +126,24 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
                 continue;
             }
             let is_call = is_call_site_in_lines(&file_lines, span.end_line(), span.end_col());
-            if !is_call
-                && !(matches!(r.kind, DefKind::Fn | DefKind::AssocFn)
-                    && !r.is_macro_expansion
-                    && is_function_value_use_in_lines(&file_lines, item_name, span.start_line(), span.start_col(), span.end_line(), span.end_col()))
-            {
-                continue;
+            if !is_call {
+                if !matches!(r.kind, DefKind::Fn | DefKind::AssocFn) || r.is_macro_expansion || span.start_line() != span.end_line() {
+                    continue;
+                }
+                let Some(line) = file_lines.get(span.start_line().saturating_sub(1) as usize) else { continue };
+                let expected = item_name.rsplit("::").next().unwrap_or(item_name);
+                if !spelled(line, expected, span.start_col(), span.end_col())
+                    && !ws
+                        .find_definition_at(r_str, span.start_line(), span.start_col())
+                        .is_some_and(|d| matches!(d.kind, DefKind::Fn | DefKind::AssocFn) && d.name.rsplit("::").next() == Some(expected))
+                {
+                    continue;
+                }
+                let Some((byte, _)) = line.char_indices().nth(span.start_col().saturating_sub(1) as usize) else { continue };
+                let at = starts[span.start_line().saturating_sub(1) as usize] + byte;
+                if !is_value(&tree, at, &args) {
+                    continue;
+                }
             }
 
             let sc = conv.char_col_to_utf16_col(r_str, span.start_line(), span.start_col());
@@ -254,6 +269,10 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
     }
 
     let mut outgoing = Vec::new();
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&doc_text));
+    let args = super::value_use::Arguments::new();
+    let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&doc_text));
+    let functions = super::value_use::indexed_functions(ws, &file, start_line, end_line);
 
     for line_idx in start_line.saturating_sub(1)..end_line.min(lines.len() as u32) {
         let line_num = line_idx + 1;
@@ -278,12 +297,15 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
             // A word in a string literal or a comment is no call, even when `(` follows it (`"download ({})"` in a
             // `format!`, where the index finds the macro expansion's `must_use`).
             let in_text = crate::overlay::mapping::is_byte_in_string_or_comment(line_str, token.start);
-            if !is_call || is_decl || in_text || is_keyword_of_file(&line_str[token.clone()], &file) {
+            if is_decl || in_text || is_keyword_of_file(&line_str[token.clone()], &file) {
                 continue;
             }
             let (start_col, end_col) = raw_names::columns(line_str, &token);
+            if !is_call && (!functions.contains(&(line_num, start_col)) || !is_value(&tree, starts[line_idx as usize] + token.start, &args)) {
+                continue;
+            }
             let Some(def) = ws.find_definition_at(&file, line_num, start_col) else { continue };
-            if !matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) {
+            if !(matches!(def.kind, DefKind::Fn | DefKind::AssocFn) || (is_call && matches!(def.kind, DefKind::Variant | DefKind::VariantCtor))) {
                 continue;
             }
             let same_file = || def.file == file || canonicalize_cached(&def.resolved_path()) == canonicalize_cached(Path::new(&file));

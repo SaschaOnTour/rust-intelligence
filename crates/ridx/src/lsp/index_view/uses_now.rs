@@ -16,12 +16,11 @@ use super::givers::{other_names, Givers};
 use super::macro_bodies::NamesInMacros;
 use super::places::{nowhere, position, Place, Walk};
 use super::target::{Item, Target};
-use super::typed::{can_be_hidden, Same, Texts, Uses};
+use super::typed::{can_be_hidden, is_member, Same, Texts, Uses};
 use super::uses::{has_self, is_keyword, uri_of};
 use super::{byte_at, Answer, Asked, World};
 use crate::lsp::editing::alias_again::range_of;
 use crate::lsp::error::LspResult;
-use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, DefKind, WorkspaceIndex};
@@ -70,7 +69,7 @@ pub(super) fn now(
     let is_about_given = found.is_rename() && given.is_some();
     let mut names: Vec<String> = if is_about_given { given.into_iter().collect() } else { std::iter::once(name).chain(given).collect() };
     // It can be given to another item since.
-    let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| ws.full_path(item) != ws.full_path(&def));
+    let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| !ws.is_same_declaration(item, &def));
     let other = items.into_iter().find(|item| is_about_given && is_other(item));
     let items = if found.is_rename() { ws.items_of_rename(&def) } else { ws.items_of_references(&def) };
     let known = Target::Indexed(def, places, Some(items));
@@ -91,7 +90,6 @@ pub(super) fn now(
         let uses = Uses { texts, name, target: &target };
         for (file, moved) in files.iter().filter(|(file, _)| found.is_about(file, asked) && uses.can_be_in(file)).collect::<Vec<_>>() {
             let uri = uri_of(file, world.ov);
-            let is_imported_anew = world.ov.get(file).is_some_and(|open| open.imports_changed_for(name));
             let mut names = uses.in_new_text(file, moved, &mut conv);
             if let Some(former) = &former {
                 // New text of another crate still has the name for the item before.
@@ -105,10 +103,10 @@ pub(super) fn now(
                 let givers = givers.get_or_insert_with(|| Givers::of(texts, &target, name, &mut conv));
                 only_by(givers, (file, &moved.now), &mut names, |giver| renamed.contains(&(giver.file.clone(), giver.now)));
             }
-            let is_hidden = is_imported_anew || names.iter().any(|(_, same)| *same == Same::No);
+            let is_hidden = can_be_hidden(kind) && names.iter().any(|(_, same)| *same == Same::No);
             found.add((file, &uri, moved), kind, name, names)?;
-            if is_hidden && can_be_hidden(kind) {
-                drop_others(&mut found.value, &uri, &uses, (file, moved, is_imported_anew), &mut conv);
+            if is_hidden || moved.changed_imports().is_some_and(|changed| can_be_hidden(kind) || changed.reach_members()) {
+                drop_others(&mut found.value, &uri, &uses, (file, moved), &mut conv);
             }
         }
         // No code tells what the names are in the parts of macros that no call takes.
@@ -135,24 +133,32 @@ pub(super) fn edits_of(kind: DefKind, moved: &Moved, (start, end): (Place, Place
 }
 
 /// Takes out of `found` the places of `file` whose name stands for something else since: new text imports or declares another item of that
-/// name.
-fn drop_others(found: &mut Value, uri: &str, uses: &Uses<'_>, (file, moved, is_imported_anew): (&str, &Moved, bool), conv: &mut PositionConverter) {
+/// name, or leads to another module.
+fn drop_others(found: &mut Value, uri: &str, uses: &Uses<'_>, (file, moved): (&str, &Moved), conv: &mut PositionConverter) {
     let mut places = HashSet::new();
     starts(found, uri, &mut places);
     let of_file = places.into_iter().filter(|(of, place)| of == file && moved.line_before(place.0).is_some()).map(|(_, place)| place);
-    let of_file: Vec<(Place, u32)> = of_file.map(|place| (place, byte_at(&moved.now, place) as u32)).collect();
-    let bytes: Vec<u32> = of_file.iter().map(|(_, byte)| *byte).collect();
-    let texts = &uses.texts;
-    let targets = live_db_for(texts.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets(texts.ws, file, &bytes, Some(texts.now)).unwrap_or_default();
+    let of_file: Vec<(Place, usize)> = of_file.map(|place| (place, byte_at(&moved.now, place))).collect();
+    let (texts, imports) = (&uses.texts, moved.changed_imports());
+    let is_anew = |at: usize, is_member: bool| {
+        let line = moved.now[..at].rfind('\n').map_or(0, |end| end + 1);
+        let col = moved.now[line..at].chars().count() as u32 + 1;
+        imports.is_some_and(|imports| imports.reach_at(moved.now[line..].lines().next().unwrap_or_default(), col, is_member))
+    };
+    let (members, names): (Vec<_>, Vec<_>) = of_file.into_iter().partition(|&(_, at)| is_member(&moved.now, at));
+    let bytes: Vec<usize> = names.iter().map(|&(_, at)| at).collect();
+    let targets = texts.targets(file, None, (&bytes, false));
+    let members = members.into_iter().filter(|&(_, at)| is_anew(at, true)).map(|(place, at)| ((place, true), texts.target_at(file, &moved.now, at)));
+    let named = names.into_iter().zip(targets).map(|((place, at), target)| ((place, is_anew(at, false)), target));
     let mut others = Vec::new();
-    for ((place, _), target) in of_file.into_iter().zip(targets) {
+    for ((place, is_anew), target) in named.chain(members.collect::<Vec<_>>()) {
         // Without a new import only what new text declares can hide the item.
-        let is_other = match target.and_then(|target| texts.known_target(target)) {
-            Some(Err(place)) => texts.is_new(&place) && uses.is_target(Err(place), conv) == Same::No,
-            Some(found) => is_imported_anew && uses.is_target(found, conv) == Same::No,
+        let is_other = match target {
+            Some(Err(place)) => (is_anew || texts.is_new(&place)) && uses.is_target(Err(place), conv) == Same::No,
+            Some(found) => is_anew && uses.is_target(found, conv) == Same::No,
             None => false,
         };
-        if is_other {
+        if is_other && !uses.is_use_in_another_crate((file, &moved.now, byte_at(&moved.now, place)), conv) {
             others.push(position(place));
         }
     }

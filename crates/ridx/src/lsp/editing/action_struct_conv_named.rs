@@ -104,6 +104,7 @@ pub fn build_convert_to_named_struct_indexed(
     let name_byte = struct_name_byte(masked_doc, item.decl_start_byte, *open_delim_byte, &item.name)?;
     let (nl, nc) = byte_to_line_col(doc_text, starts, name_byte);
     let struct_refs = ws.find_direct_references_at(file, nl, nc).filter(|r| r.target_line == nl)?;
+    let of = ws.find_definition_at(file, nl, nc)?;
 
     let mut canon = Canon::default();
     let doc_key = canon.get(std::path::Path::new(file))?;
@@ -126,7 +127,7 @@ pub fn build_convert_to_named_struct_indexed(
         let at_field = ws.find_direct_references_at(file, fl, fc).filter(|r| r.target_line == fl && r.target_kind == ridx_format::DefKind::Field);
         let refs = match at_field {
             Some(r) => r.references,
-            None => ws.find_references_for_unit(&format!("{}::{idx}", struct_refs.target_path), struct_refs.target_unit_key),
+            None => ws.uses_of_tuple_field(&of, idx),
         };
         let n = idx.to_string();
         for r in &refs {

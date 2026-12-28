@@ -15,12 +15,13 @@ use super::closed::add_changed;
 use super::found::{starts, Found};
 use super::given::only_by;
 use super::givers::{place_in, Givers};
+use super::moved_modules::{modules_in, Lines};
 use super::places::span;
 use super::target::{Item, Target};
-use super::typed::{Same, Texts, Told, Uses};
+use super::typed::{self, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of, uri_of};
 use super::uses_left_out::Left;
-use super::{byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
+use super::{about, byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
 use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;
 use crate::lsp::error::{LspError, LspResult};
@@ -35,12 +36,25 @@ use std::sync::Arc;
 const NAMED: usize = 5;
 
 impl IndexView {
-    /// The answer of `handler` to a rename, with the uses in code that has no index.
+    /// The answer of `handler` to a rename, with the uses in code that has no index. All lines lead to the files that it moves.
     pub(super) fn rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
+        let mut found = Found::new(msg, answer);
+        self.follow_paths(&mut found, &Lines::default(), &mut world)?;
+        self.check_manifests(&found.value, &world)?;
+        self.check_new_programs(msg, &found.value, &mut world)?;
+        Ok(found.value)
+    }
+
+    fn rename_in_texts(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let mut left = Left::default();
         let answer = self.all_uses(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
         let answer = self.with_alternatives(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
-        let answer = self.with_visibilities(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        let mut answer = self.with_visibilities(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        for (file, at) in modules_in(&answer, &mut world) {
+            let question = about(msg, &uri_of(&file, world.ov), at);
+            answer = self.with_visibilities(&question, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
+        }
         let answer = self.with_matched(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
         let asked = Asked::of(msg);
         if let Some(name) = unchanged(&answer, &asked, &mut world) {
@@ -174,7 +188,7 @@ pub(super) fn name_of(ws: &WorkspaceIndex, world: &World<'_>, path: &Path) -> St
     open.unwrap_or_else(|| {
         let root = ws.workspace_root();
         let below = root.and_then(|root| Some(root.join(path.strip_prefix(canonicalize_best_effort(root)).ok()?)));
-        below.as_deref().unwrap_or(path).to_string_lossy().into_owned()
+        typed::name_of(below.as_deref().unwrap_or(path))
     })
 }
 

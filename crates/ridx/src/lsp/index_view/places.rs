@@ -213,6 +213,28 @@ pub(super) fn place_at(text: &str, at: usize) -> Place {
     (text[..start].matches('\n').count() as u32, character_of(&text[start..], at - start))
 }
 
+/// Gives the documents that `value` names other names, where `new` has one.
+pub(super) fn rename_documents(value: &mut Value, new: &impl Fn(&str) -> Option<String>) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| rename_documents(item, new)),
+        Value::Object(object) => {
+            for (key, value) in object.iter_mut() {
+                match (key.as_str(), value) {
+                    ("uri" | "targetUri", Value::String(uri)) => *uri = new(uri).unwrap_or(std::mem::take(uri)),
+                    ("changes", Value::Object(changes)) => {
+                        for (uri, edits) in std::mem::take(changes) {
+                            let document = changes.entry(new(&uri).unwrap_or(uri)).or_insert_with(|| json!([]));
+                            document.as_array_mut().into_iter().for_each(|all| all.extend(edits.as_array().into_iter().flatten().cloned()));
+                        }
+                    }
+                    (_, value) => rename_documents(value, new),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Every document that a message names.
 pub(super) fn documents(value: &Value, all: &mut std::collections::BTreeSet<String>) {
     match value {

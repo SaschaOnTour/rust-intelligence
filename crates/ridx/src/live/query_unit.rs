@@ -60,7 +60,8 @@ pub(super) fn score_unit(ws: &WorkspaceIndex, state: &mut LiveState, idx: usize)
 /// paths the listing misses, and the disk-resolving scan over every stored path of every unit is kept only for
 /// spellings the index cannot map (symlinked roots), because it costs one `canonicalize` per stored file.
 pub(super) fn find_best_unit(ws: &WorkspaceIndex, state: &mut LiveState, abs: &Path, canon: &Path, allow_unindexed: bool) -> Option<usize> {
-    if let Some(cands) = state.units_by_file.get(abs).or_else(|| (canon != abs).then(|| state.units_by_file.get(canon)).flatten()).cloned() {
+    if let Some(mut cands) = state.units_by_file.get(abs).or_else(|| (canon != abs).then(|| state.units_by_file.get(canon)).flatten()).cloned() {
+        cands.retain(|&there| !ws.is_outdated(there));
         if cands.len() == 1 {
             let idx = cands[0].0;
             state.ensure_meta(ws, idx);

@@ -21,7 +21,7 @@ use super::left_out::Configuration;
 use super::names_left_out::{NamesLeftOut, Units};
 use super::places::Span;
 use super::setting::{IsSet, Setting};
-use super::target::{Item, New, Target, NO_FILE};
+use super::target::{Item, New, Target};
 use super::typed::{file_of, is_item, name_of, Same, Texts, Told, Uses};
 use super::uses::{external_symbol, is_external, is_keyword, text_of, uri_of};
 use super::without_index::{is_seen_elsewhere, item_at, message, name_to_look_for, own_name};
@@ -101,9 +101,7 @@ impl IndexView {
         let is_off = || are_off(&conditions, &self.left_out.flags(ws, &asked.file).1) || texts.is_off(&asked.file, &text, word.start);
         let known = match known {
             // What only such code declares is new to the index, and so is the file that a module has there.
-            Err(error) if is_rename && (error.message.starts_with("No renameable symbol") || error.message.ends_with(NO_FILE)) && is_off() => {
-                (json!({ "changes": {} }), Some(error))
-            }
+            Err(error) if is_rename && error.message.starts_with("No renameable symbol") && is_off() => (json!({ "changes": {} }), Some(error)),
             known => (known?, None),
         };
         let (known, error) = known;
@@ -138,9 +136,6 @@ impl IndexView {
             }
             Err(place) => {
                 let mut new = texts.new_at(place);
-                if let Some(why) = new.refusal.filter(|_| is_rename && new.kind == DefKind::Mod) {
-                    return Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")));
-                }
                 new.also = self.left_out.places_of_module(&texts, &new);
                 Target::New(new)
             }
@@ -165,8 +160,13 @@ impl IndexView {
         // The names in each package, and in its files that are compiled with the same flags, by the conditions that they are behind.
         let text_now = |file: &str| texts.now.get(file).map(|open| open.text.clone()).or_else(|| std::fs::read_to_string(file).ok());
         let mut left_out: BTreeMap<(&Path, u64), ByConditions> = BTreeMap::new();
+        let of = match &target {
+            Target::Indexed(def, ..) => file_of(def),
+            Target::New(new) => name_of(&new.place.file),
+        };
         for file in with_name {
-            let can_be = |units: &&Units| uses.can_be_in_one(&file, &units.owners) || uses.is_in_library_of(&units.owners);
+            let is_of_crate = || is_item(kind) && self.left_out.are_of_one_crate(&file, &of);
+            let can_be = |units: &&Units| uses.can_be_in_one(&file, &units.owners) || uses.is_in_library_of(&units.owners) || is_of_crate();
             let Some(units) = self.left_out.units(ws, &file).filter(can_be) else { continue };
             let Some(moved) = files.get(&file).cloned().or_else(|| Some(Arc::new(as_it_is(units.is_indexed, text_now(&file)?)))) else { continue };
             let Some(package) = units.package.as_deref() else { continue };

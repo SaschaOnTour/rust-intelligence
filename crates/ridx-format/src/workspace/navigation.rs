@@ -18,6 +18,9 @@ mod exact_symbols;
 mod impl_lookup;
 pub(crate) mod impl_parse;
 mod in_macros;
+mod macro_body_at;
+mod named_as;
+mod older_texts;
 mod owner_types;
 mod path_text;
 pub(crate) mod qualified_path;
@@ -27,6 +30,8 @@ pub(crate) mod rename_check;
 mod rename_macro_ext;
 mod rename_pm_enum;
 mod rename_refs_ext;
+mod renamed_together;
+mod same_declaration;
 mod search;
 #[cfg(test)]
 mod tests;

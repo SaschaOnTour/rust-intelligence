@@ -237,7 +237,7 @@ pub fn handle_document_highlight(msg: &Value, workspace: Option<&WorkspaceIndex>
                 for r in loc_refs.references {
                     let r_path = super::type_definition_parse::on_disk(r.resolved_path());
                     let r_str = r_path.to_str().unwrap_or(r.file);
-                    if r_str == file || r_str.ends_with(&file) || file.ends_with(r_str) {
+                    if r_str == file || r_str.ends_with(&file) || file.ends_with(r_str) || ws.is_same_file(&r_path, std::path::Path::new(&file)) {
                         let span = r.span;
                         let sc = conv.char_col_to_utf16_col(&file, span.start_line(), span.start_col());
                         let ec = conv.char_col_to_utf16_col(&file, span.end_line(), span.end_col());

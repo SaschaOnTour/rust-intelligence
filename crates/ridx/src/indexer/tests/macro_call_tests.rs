@@ -12,6 +12,7 @@
 //! of `$e * 2`, had none.
 
 use super::failed_build_tests::{index_opts, write};
+use super::uses_left_out_tests::{assert_renamed, project};
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
@@ -96,4 +97,34 @@ fn test_every_written_macro_call_is_a_reference() {
     assert_eq!(calls("twice"), [lib(15, "twice!(")]);
     // Through a renamed import and by its path, from another crate.
     assert_eq!(calls("add_one"), [("main.rs".to_string(), 1, 13), ("main.rs".to_string(), 3, 13), ("main.rs".to_string(), 3, 32)]);
+}
+
+#[test]
+fn a_parameter_that_the_body_of_a_macro_declares() {
+    let _lock = lock_indexer_test();
+    let lib = "macro_rules! adders {
+    ($($name:ident)*) => {
+        $(pub fn $name(«by»: usize) -> usize {
+            «by» + 1
+        })*
+    };
+}
+adders!(one two);
+pub enum Kind {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+macro_rules! len_of {
+    ($of:ident $($kind:ident)*) => {
+        match $of {
+            $(Kind::$kind(«inside») => «inside».len(),)*
+        }
+    };
+}
+pub fn len(of: Kind) -> usize {
+    len_of!(of Text Bytes) + one(two(1))
+}
+";
+    let Some((mut e, files)) = project("ridx_macro_parameter", &[("src/lib.rs", lib), ("src/main.rs", "fn main() {}\n")]) else { return };
+    assert_renamed(&mut e, &files, ["by", "inside"].into_iter());
 }

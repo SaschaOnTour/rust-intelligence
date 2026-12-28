@@ -40,10 +40,15 @@ fn method_owner(path: &str) -> Option<&str> {
 }
 
 pub(crate) fn refs_by_path<'a>(ws: &'a WorkspaceIndex, target: &str) -> Result<Vec<WorkspaceReference<'a>>, Vec<String>> {
-    let Some((owner, name)) = target.rsplit_once("::") else { return Ok(ws.find_references(target)) };
+    // One item can be declared in several crates that compile its file.
+    let uses = |path: &str| match ws.find_definition_by_path(path) {
+        Some(def) if !matches!(def.kind, DefKind::Local | DefKind::Use) => ws.uses_of(&def),
+        _ => ws.find_references(path),
+    };
+    let Some((owner, name)) = target.rsplit_once("::") else { return Ok(uses(target)) };
     // Keep explicit paths intact. An exact field, however, can hide a method of the same name.
     if owner.is_empty() || name.is_empty() || owner.contains('<') || ws.find_definition_by_path(target).is_some_and(|d| d.kind != DefKind::Field) {
-        return Ok(ws.find_references(target));
+        return Ok(uses(target));
     }
     let mut matches = Vec::new();
     let mut best = 0;
@@ -68,7 +73,7 @@ pub(crate) fn refs_by_path<'a>(ws: &'a WorkspaceIndex, target: &str) -> Result<V
         }
     }
     match matches.as_slice() {
-        [] => Ok(ws.find_references(target)),
+        [] => Ok(uses(target)),
         [sym] => {
             let file = sym.resolved_path();
             if let Some(loc) = ws.find_references_at(&file.to_string_lossy(), sym.span.start_line(), sym.span.start_col()).filter(|loc| loc.target_path == sym.path) {

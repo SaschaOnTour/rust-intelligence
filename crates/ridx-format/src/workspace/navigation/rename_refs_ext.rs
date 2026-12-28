@@ -32,40 +32,11 @@ impl WorkspaceIndex {
         let fn_bounds = detect_enclosing_fn_bounds(self, def);
         let is_fn_local_dup = fn_bounds.is_some();
         if let Some((fn_start, fn_end)) = fn_bounds {
-            out_refs.retain(|r| r.file == def.file && r.span.start_line() >= fn_start && r.span.start_line() <= fn_end);
+            // Another package can write the name of the file in another way, or have it by a link.
+            let is_here =
+                |r: &WorkspaceReference<'_>| r.file == def.file || r.resolved_path() == def.resolved_path() || self.is_same_file(&r.resolved_path(), &def.resolved_path());
+            out_refs.retain(|r| (fn_start..=fn_end).contains(&r.span.start_line()) && is_here(r));
             seen_locs.retain(|(f, ln, _)| f == def.file && *ln >= fn_start && *ln <= fn_end);
-        }
-
-        let def_sr = def.reader_idx.and_then(|idx| self.source_roots.get(idx).and_then(|r| r.as_deref())).or(self.workspace_root.as_deref());
-        let def_pairs = self.resolved_reader_file_ids(def.file);
-        if def_pairs.len() > 1 && def.start_line > 0 && (out_refs.is_empty() || def.kind != DefKind::Fn) {
-            for &(i, fid) in &def_pairs {
-                if Some(i) == def.reader_idx || self.is_reader_external(i) {
-                    continue;
-                }
-                let sr = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
-                if sr != def_sr {
-                    continue;
-                }
-                let uk = self.unit_keys.get(i).and_then(|u| u.as_deref());
-                let other_r = &self.readers[i];
-                let o_defs = other_r.definitions();
-                for &(_, sl, d_idx) in self.unit_match.defs_in_file_up_to(i, fid, def.start_line).iter().rev().take_while(|&&(_, sl, _)| sl == def.start_line) {
-                    let Some(d) = o_defs.get(d_idx as usize) else { continue };
-                    if sl == def.start_line && DefKind::from(d.kind) == def.kind && other_r.get_str(d.name_offset()) == def.name {
-                        for r in other_r.find_references(other_r.get_str(d.path_offset())) {
-                            let (sp, f) = (r.span(), other_r.get_file(r.span().file_id()));
-                            if DefKind::from(r.kind) == def.kind
-                                && r.target_line() == def.start_line
-                                && fn_bounds.is_none_or(|(fs, fe)| f == def.file && sp.start_line() >= fs && sp.start_line() <= fe)
-                                && seen_locs.insert((f.to_string(), sp.start_line(), sp.start_col()))
-                            {
-                                out_refs.push(make_ref(other_r.crate_name(), f, sp, DefKind::from(r.kind), r.is_macro_expansion(), sr, uk));
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         let cache = self.rename_cache();

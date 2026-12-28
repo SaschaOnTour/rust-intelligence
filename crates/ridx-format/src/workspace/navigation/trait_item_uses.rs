@@ -69,7 +69,7 @@ impl WorkspaceIndex {
         }
         // Code a macro generates (a derive's `Clone::clone(&self.x)`) uses the item where no name of it is written.
         out_refs.retain(|r| !r.is_macro_expansion);
-        let traits = super::std_map::std_path_candidates(&global);
+        let of_trait = self.trait_named_as((Some(t_idx), &tr.recorded(&global)), &global);
         let mut seen: HashSet<(&str, u32, u32)> = out_refs.iter().map(|r| (r.file, r.span.start_line(), r.span.start_col())).collect();
         for (i, reader) in self.readers.iter().enumerate() {
             if self.is_reader_external(i) {
@@ -80,7 +80,7 @@ impl WorkspaceIndex {
             let found: Vec<&RefEntry> = targets
                 .iter()
                 .map(|&off| reader.get_str(off))
-                .filter(|p| qualified_trait_item(p).is_some_and(|(t, it)| it == item && super::trait_impl_refs::is_one_of(reader, t, &traits)))
+                .filter(|p| qualified_trait_item(p).is_some_and(|(t, it)| it == item && self.is_named(i, t, &of_trait)))
                 .flat_map(|p| reader.find_references(p))
                 .collect();
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
@@ -88,7 +88,8 @@ impl WorkspaceIndex {
             for r in found {
                 let span = r.span();
                 let file = reader.get_file(span.file_id());
-                if !r.is_macro_expansion() && seen.insert((file, span.start_line(), span.start_col())) {
+                let is_name = !r.is_macro_expansion() && !self.is_outdated((i, span.file_id()));
+                if is_name && seen.insert((file, span.start_line(), span.start_col())) {
                     out_refs.push(WorkspaceReference {
                         crate_name: reader.crate_name(),
                         file,

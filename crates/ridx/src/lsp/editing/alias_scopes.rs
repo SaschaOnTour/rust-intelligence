@@ -158,16 +158,14 @@ impl<'a, 't> Scopes<'a, 't> {
         let text = self.files[number].text;
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else { return BTreeSet::new() };
         let (line, col) = text.place_of(last);
-        let paths = match self.ws.module_named_at(&text.file, line, col) {
-            Some(path) => vec![path],
+        let mut paths = self.ws.modules_named_at(&text.file, line, col);
+        if paths.is_empty() {
             // The index has nothing for `crate`, `self` and `super` in front of a name.
-            None => {
-                let around = self.files[number].scopes_around(first).last().map_or(0, |&(module, _)| module);
-                let around = self.modules.iter().filter(|(_, module)| *module == (number, around)).map(|(path, _)| path.clone());
-                let word = |start: usize| raw_names::token_at(&text.text, start).map_or("", |name| &text.text[name]);
-                around.filter_map(|around| path.iter().try_fold(around, |from, &name| step(&from, word(name)))).collect()
-            }
-        };
+            let around = self.files[number].scopes_around(first).last().map_or(0, |&(module, _)| module);
+            let around = self.modules.iter().filter(|(_, module)| *module == (number, around)).map(|(path, _)| path.clone());
+            let word = |start: usize| raw_names::token_at(&text.text, start).map_or("", |name| &text.text[name]);
+            paths = around.filter_map(|around| path.iter().try_fold(around, |from, &name| step(&from, word(name)))).collect();
+        }
         self.modules.iter().filter(|(path, _)| paths.contains(path)).flat_map(|&(_, scope)| self.of_scope(scope)).collect()
     }
 

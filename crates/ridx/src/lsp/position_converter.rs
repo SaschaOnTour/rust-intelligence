@@ -12,6 +12,7 @@
 
 use super::editing::shorthand::Shorthands;
 use super::in_threads::in_threads;
+use crate::overlay::imports::ChangedImports;
 use crate::overlay::LineMap;
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap};
@@ -29,11 +30,12 @@ pub(crate) struct Moved {
     /// Whether the index does not have the file. Both texts are the one of now then.
     pub is_unindexed: bool,
     shorthands: OnceLock<Shorthands>,
+    imports: OnceLock<Option<ChangedImports>>,
 }
 
 impl Moved {
     pub fn new(indexed: String, now: String) -> Self {
-        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, shorthands: OnceLock::new() }
+        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, shorthands: OnceLock::new(), imports: OnceLock::new() }
     }
 
     /// A file that the index does not have, with the text `now`.
@@ -44,6 +46,11 @@ impl Moved {
     /// The names of `now` that are a field and its value at once.
     pub(in crate::lsp) fn shorthands(&self) -> &Shorthands {
         self.shorthands.get_or_init(|| Shorthands::of(&self.now))
+    }
+
+    /// What `now` brings into scope otherwise.
+    pub fn changed_imports(&self) -> Option<&ChangedImports> {
+        self.imports.get_or_init(|| if self.is_same() { None } else { ChangedImports::between(Some(&self.indexed), &self.now) }).as_ref()
     }
 
     pub fn is_same(&self) -> bool {

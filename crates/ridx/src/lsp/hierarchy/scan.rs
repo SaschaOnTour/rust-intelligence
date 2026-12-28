@@ -279,23 +279,7 @@ pub(crate) fn get_impl_line_from_file(path: &Path, line_1based: u32) -> Option<S
     get_impl_line(&refs, target_idx)
 }
 
-pub(crate) fn find_definition_path_in_workspace<'a>(ws: &'a WorkspaceIndex, file_str: &str, start_line: u32) -> Option<&'a str> {
-    if file_str.is_empty() {
-        return None;
-    }
-    for idx in ws.reader_indices_for_file(file_str) {
-        let Some(target) = ws.target_file_for_reader(idx, file_str) else {
-            continue;
-        };
-        let reader = &ws.readers()[idx];
-
-        if let Some(fid) = reader.find_file_id(target.as_ref()) {
-            if let Some(def) =
-                reader.definitions().iter().find(|d| d.span.file_id == fid && matches!(DefKind::from(d.kind), DefKind::Fn | DefKind::AssocFn) && d.span.start_line == start_line)
-            {
-                return Some(reader.get_str(def.path_offset));
-            }
-        }
-    }
-    None
+pub(crate) fn find_definition_in_workspace<'a>(ws: &'a WorkspaceIndex, file_str: &str, start_line: u32) -> Option<ridx_format::ResolvedDefinition<'a>> {
+    let files = if file_str.is_empty() { Vec::new() } else { ws.resolved_reader_file_ids(file_str) };
+    files.into_iter().find_map(|(idx, fid)| ws.function_on_line((idx, fid), start_line))
 }

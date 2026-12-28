@@ -60,6 +60,13 @@ pub struct LiveLocation {
     pub live: bool,
 }
 
+impl LiveLocation {
+    /// Whether it is the start of a file, where no name is: that of a module.
+    pub fn is_file(&self) -> bool {
+        (self.line, self.col, self.end_line, self.end_col) == (1, 1, 1, 1)
+    }
+}
+
 /// Inferred type at cursor formatted in rustc/RA style together with component type definitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveTy {
@@ -101,6 +108,8 @@ pub struct LiveDb {
     /// The last dot completion, under the file, offset, unit, maps of new items and text hash it was made for:
     /// a request repeated on unchanged text (a re-trigger, a retried cancelled request) is answered from it.
     dot_memo: Option<(DotKey, DotCompletion)>,
+    /// The unit that names of a file are looked up in, when that is not to be the first one that compiles it.
+    pub(super) of_unit: Option<usize>,
 }
 
 type DotKey = (PathBuf, u32, usize, (u64, u64), u64);
@@ -251,12 +260,17 @@ impl LiveDb {
         query_use_start(ws, self.engine.as_ref()?, r_idx, (fid, &canon), byte_offset, name)
     }
 
+    /// Has the names of files looked up in `unit`, which compiles them, or again in the first one that does.
+    pub(crate) fn ask_in(&mut self, unit: Option<usize>) {
+        self.of_unit = unit;
+    }
+
     /// Reads `file` and gets the unit ready that compiles its byte `byte_offset`: the number of the unit, and the file's.
     pub(super) fn activate(&mut self, ws: &WorkspaceIndex, file: &Path, byte_offset: u32, overlays: Option<&OverlayManager>) -> Option<(usize, FileId, PathBuf)> {
         self.sync_engine(ws);
         let engine = self.engine.as_mut()?;
         let (file_unit, fid, canon) = engine.locate_and_parse_file(ws, file, &self.manual_overlays, overlays)?;
-        let r_idx = engine.unit_for_cursor(ws, file_unit, &canon, byte_offset);
+        let r_idx = self.of_unit.unwrap_or_else(|| engine.unit_for_cursor(ws, file_unit, &canon, byte_offset));
         engine.activate_unit_and_def_map(ws, r_idx, fid, &canon, &self.manual_overlays, overlays)?;
         Some((r_idx, fid, canon))
     }
@@ -270,8 +284,8 @@ impl LiveDb {
     #[inline]
     pub(crate) fn units_for_file(&mut self, ws: &WorkspaceIndex, file: &Path) -> Option<Vec<(usize, u32)>> {
         let engine = self.sync_engine(ws);
-        if let Some(v) = engine.state.units_by_file.get(file) {
-            return Some(v.clone());
+        if let Some(units) = engine.state.units_by_file.get(file) {
+            return Some(units.iter().copied().filter(|&there| !ws.is_outdated(there)).collect());
         }
         if engine.state.units_complete
             && engine.src.canon_root == engine.src.ws_root

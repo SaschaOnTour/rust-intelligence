@@ -164,6 +164,11 @@ impl<'a> Texts<'a> {
     pub fn name_of(&self, item: &Item<'_>) -> Option<String> {
         match item {
             Ok(def) => Some(own_name(def).to_string()),
+            // A module with a file of its own is at the start of that, where no name is.
+            Err(place) if place.is_file() => {
+                let own = if place.file.ends_with("mod.rs") { place.file.parent()? } else { &place.file };
+                Some(own.file_stem()?.to_str()?.to_string())
+            }
             Err(place) => {
                 let text = self.text_now(&name_of(&place.file))?;
                 raw_names::token_at(&text, byte_of_place(&text, place)).map(|name| raw_names::of_token(&text[name]).to_string())

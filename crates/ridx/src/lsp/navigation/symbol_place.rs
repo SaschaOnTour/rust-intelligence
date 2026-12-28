@@ -15,7 +15,7 @@ use super::{place, type_definition_parse};
 use crate::lsp::protocol::{uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::workspace::WorkspaceSymbol;
-use ridx_format::{item_path, DefKind, WorkspaceIndex};
+use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -73,9 +73,8 @@ impl Asked<'_> {
     /// item of a trait.
     pub(super) fn member_place(&self, anchor: usize, member: &str, kinds: &[DefKind], conv: &mut PositionConverter) -> Option<Value> {
         let (line, col) = self.index_position(anchor)?;
-        let path = format!("{}::{member}", self.ws.full_path(&self.ws.find_definition_at(self.file, line, col)?));
-        let is_it = |s: &WorkspaceSymbol| s.name == member && kinds.contains(&s.kind) && item_path::full(s.path, s.crate_name) == path;
-        self.of_symbol(&self.ws.search_symbols(member).into_iter().find(is_it)?, conv)
+        let of = self.ws.find_definition_at(self.file, line, col)?;
+        place::of_definition(self.ws, &self.ws.member_of(&of, member, kinds)?, self.overlays, conv)
     }
 }
 

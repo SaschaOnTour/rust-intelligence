@@ -12,12 +12,12 @@
 //! associated type projections (`Self::Assoc`, `T::Assoc`, `<T as Trait>::Assoc`),
 //! and associated type equality/bound bindings (`Trait<Assoc = ...>`, `Trait<Assoc: ...>`).
 
-use super::trait_impl_refs::{is_one_of, path_matches_trait, strip_generics};
+use super::named_as::NamedAs;
+use super::trait_impl_refs::{path_matches_trait, strip_generics};
 use super::*;
 use crate::raw_names::{columns, path_start, places, plain, token_at};
 use crate::workspace::cursor_path::{is_ident_byte, is_in_string_or_comment, strip_generics_and_refs};
 use crate::workspace::cursor_path_assoc::{scan_enclosing_impl_or_trait_headers, scan_type_param_bounds};
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 fn trait_name_matches(candidate: &str, raw_parent: &str, local_trait: &str, global_trait: &str, trait_short: &str, std_cands: &[String]) -> bool {
@@ -93,7 +93,7 @@ impl WorkspaceIndex {
         &'a self,
         def: &ResolvedDefinition<'a>,
         item_name: &'a str,
-        traits: &[String],
+        of_trait: &NamedAs,
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
@@ -113,10 +113,10 @@ impl WorkspaceIndex {
                 continue;
             };
             let named_trait = super::qualified_path::extract_impl_trait(tp).or((!prefix.starts_with('<') && !prefix.contains("<impl ")).then_some(prefix));
-            if named_trait.is_some_and(|tr| is_one_of(reader, strip_generics(tr), traits)) {
+            if named_trait.is_some_and(|tr| self.is_named(i, strip_generics(tr), of_trait)) {
                 let span = r.span();
                 let file = reader.get_file(span.file_id());
-                if seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
+                if !self.is_outdated((i, span.file_id())) && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
                     let source_root = self.source_roots.get(i).and_then(|s| s.as_deref()).or(self.workspace_root.as_deref());
                     let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
                     out_refs.push(WorkspaceReference {
@@ -143,13 +143,13 @@ impl WorkspaceIndex {
         raw_parent: &str,
         local_trait: &str,
         global_trait: &str,
-        std_cands: &[String],
+        of_trait: &NamedAs,
         assoc_files: &mut Vec<(usize, u32)>,
         seen_locs: &mut HashSet<(String, u32, u32)>,
         out_refs: &mut Vec<WorkspaceReference<'a>>,
     ) {
         let trait_short = local_trait.rsplit("::").next().unwrap_or(local_trait);
-        let mut all_cands: Vec<String> = std_cands.to_vec();
+        let mut all_cands: Vec<String> = of_trait.paths.clone();
         let trait_def_file = self.find_definition_by_path(global_trait).map(|d| d.file);
         for f in [Some(def.file), trait_def_file].into_iter().flatten() {
             if let Some(def_content) = self.read_source_file(f) {
@@ -195,6 +195,9 @@ impl WorkspaceIndex {
                 }
             }
         }
+        // Another package can have a trait of the name. A procedural macro uses no crate that it writes code for.
+        let is_of_macros = |i: usize| cache.proc_macro_files.iter().any(|file| file.reader_idx == Some(i));
+        assoc_files.retain(|&(i, _)| self.can_use(i, of_trait) || is_of_macros(i));
         assoc_files.sort_unstable();
         assoc_files.dedup();
 
@@ -237,10 +240,11 @@ impl WorkspaceIndex {
             let unit_key = self.unit_keys.get(r_idx).and_then(|u| u.as_deref());
             let lines: Vec<&str> = content.lines().collect();
             // Of `Self::In` in compiled code the index tells which trait has that `In`. The text tells of the others.
-            let (known_in, own_path) = (self.resolved_reader_file_ids(file), self.full_path(def));
+            let known_in = self.resolved_reader_file_ids(file);
             let is_of_another = |line: u32, col: u32| {
-                let known = self.named_at(&known_in, (line, col), item_name);
-                let is_other = |(kind, path): &(DefKind, Cow<'_, str>)| *kind == DefKind::AssocTy && *path != own_path && super::qualified_path::extract_impl_trait(path).is_none();
+                let known: Vec<_> = known_in.iter().flat_map(|&there| self.items_named_at(there, (line, col), item_name)).collect();
+                let is_implemented = |known: &ResolvedDefinition<'_>| super::qualified_path::extract_impl_trait(known.path).is_some();
+                let is_other = |known: &ResolvedDefinition<'_>| known.kind == DefKind::AssocTy && !is_implemented(known) && !self.is_same_declaration(known, def);
                 !known.is_empty() && known.iter().all(is_other)
             };
 

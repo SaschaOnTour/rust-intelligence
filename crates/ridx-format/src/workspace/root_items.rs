@@ -93,7 +93,7 @@ impl WorkspaceIndex {
 
     /// The readers of the crates that `file` is part of; for a file that no crate has yet, that of its package's library.
     fn crates_of_file(&self, file: &str) -> Vec<usize> {
-        let of_package = self.reader_indices_for_file(file);
+        let of_package = self.readers_of_file(file);
         let having: Vec<usize> = of_package.iter().copied().filter(|&idx| self.target_file_id_for_reader(idx, file).is_some()).collect();
         if having.is_empty() {
             self.reader_index_from_indices(&of_package, file).into_iter().collect()
@@ -167,7 +167,12 @@ impl WorkspaceIndex {
     pub(super) fn imported(&self, import: &ResolvedDefinition<'_>, depth: u8) -> Option<ResolvedDefinition<'_>> {
         let target = import.signature.map(|sig| sig.trim_end_matches("::*")).filter(|target| !target.is_empty())?;
         let find = |path: &str| self.find_definition_by_path_depth(path, depth).filter(|d| !matches!(d.kind, DefKind::Use | DefKind::Local));
-        find(&self.complete_path(import.reader_idx, target)).or_else(|| {
+        // Other packages can have a crate of this name.
+        let own = import.reader_idx.and_then(|idx| {
+            let entry = self.readers[idx].find_definition_by_path(target).filter(|entry| !matches!(DefKind::from(entry.kind), DefKind::Use | DefKind::Local))?;
+            Some(self.make_resolved_definition(idx, entry))
+        });
+        own.or_else(|| find(&self.complete_path(import.reader_idx, target))).or_else(|| {
             let (module, _) = import.path.rsplit_once("::")?;
             find(&format!("{module}::{}", target.strip_prefix("self::").unwrap_or(target)))
         })
@@ -179,7 +184,7 @@ impl WorkspaceIndex {
         if self.is_crate_root(&def) {
             self.crate_root(idx)
         } else {
-            Some(def)
+            Some(self.up_to_date(def))
         }
     }
 

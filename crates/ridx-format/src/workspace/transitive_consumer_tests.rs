@@ -104,7 +104,7 @@ fn sibling_build_workspace() -> (tempfile::TempDir, WorkspaceIndex) {
     let a2 = write_shard(&sub, "a", "unit_a2", true, None);
     let b = write_shard(dir.path(), "b", "unit_b", false, None);
     let c = write_shard(dir.path(), "c", "unit_c", false, Some("src/via_b.rs"));
-    let infos = [("a", &a), ("a2", &a2), ("b", &b), ("c", &c)].map(|(n, p)| (p.clone(), Some(root.join(n)), Some(format!("unit_{n}"))));
+    let infos = [("a", "a", &a), ("a2", "a", &a2), ("b", "b", &b), ("c", "c", &c)].map(|(n, folder, p)| (p.clone(), Some(root.join(folder)), Some(format!("unit_{n}"))));
     let mut ws = create_test_workspace(infos.iter().map(|(p, r, u)| (p.as_path(), r.clone(), u.clone(), Some(TargetKind::Lib), false)).collect(), root.clone());
     ws.reader_dependencies[2] = vec!["unit_a2".to_string()];
     ws.reader_dependencies[3] = vec!["unit_b".to_string()];

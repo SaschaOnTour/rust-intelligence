@@ -22,9 +22,11 @@ use crate::overlay::OverlayManager;
 use ridx_format::WorkspaceIndex;
 use serde_json::Value;
 
+/// The [`LiveDb`] of a workspace. Who tells it what the next questions are about holds it until then.
+pub(crate) type SharedLiveDb = Arc<Mutex<LiveDb>>;
 /// The [`LiveDb`]s of the workspaces served lately, most recent last, each under its workspace's instance id.
-type LiveDbs = Mutex<Vec<(u64, Arc<Mutex<LiveDb>>)>>;
-static LIVE_DBS: OnceLock<LiveDbs> = OnceLock::new();
+type LiveDbs = Vec<(u64, SharedLiveDb)>;
+static LIVE_DBS: OnceLock<Mutex<LiveDbs>> = OnceLock::new();
 /// How many workspaces keep their [`LiveDb`]: a multi-root server's roots, without one evicting the other's on
 /// every request it alternates between them. The tests of one process run a server each.
 const LIVE_DB_SLOTS: usize = if cfg!(test) { 32 } else { 4 };
@@ -32,19 +34,17 @@ const LIVE_DB_SLOTS: usize = if cfg!(test) { 32 } else { 4 };
 /// The [`LiveDb`] of `ws` every handler shares, so a file is parsed and a function inferred once. One
 /// database serves one workspace; requests alternating between workspaces keep each one's database instead of
 /// rebuilding a single shared one each time.
-pub(crate) fn live_db_for(ws: &WorkspaceIndex) -> Arc<Mutex<LiveDb>> {
-    let id = ws.instance_id();
-    let mut dbs = LIVE_DBS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pos) = dbs.iter().position(|(i, _)| *i == id) {
-        let entry = dbs.remove(pos);
-        let db = Arc::clone(&entry.1);
-        dbs.push(entry);
-        return db;
+pub(crate) fn live_db_for(ws: &WorkspaceIndex) -> SharedLiveDb {
+    live_db_of(&mut LIVE_DBS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()), ws.instance_id())
+}
+
+/// The one of the workspace `id`. A new one takes the place of the oldest that nobody holds.
+fn live_db_of(dbs: &mut LiveDbs, id: u64) -> SharedLiveDb {
+    let known = dbs.iter().position(|(i, _)| *i == id).map(|pos| dbs.remove(pos));
+    if known.is_none() && dbs.len() >= LIVE_DB_SLOTS {
+        dbs.iter().position(|(_, db)| Arc::strong_count(db) == 1).map(|pos| dbs.remove(pos));
     }
-    if dbs.len() >= LIVE_DB_SLOTS {
-        dbs.remove(0);
-    }
-    let db = Arc::new(Mutex::new(LiveDb::new()));
+    let (_, db) = known.unwrap_or_else(|| (id, Arc::new(Mutex::new(LiveDb::new()))));
     dbs.push((id, Arc::clone(&db)));
     db
 }
@@ -166,7 +166,17 @@ pub(super) fn resolve_inferred_type(
 
 #[cfg(test)]
 mod tests {
-    use super::byte_offset_at;
+    use super::{byte_offset_at, live_db_of, LIVE_DB_SLOTS};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_database_that_is_held_stays() {
+        let mut dbs = Vec::new();
+        let held = live_db_of(&mut dbs, 0);
+        (1..100).for_each(|id| drop(live_db_of(&mut dbs, id)));
+        assert_eq!(dbs.len(), LIVE_DB_SLOTS);
+        assert!(Arc::ptr_eq(&held, &live_db_of(&mut dbs, 0)));
+    }
 
     #[test]
     fn test_byte_offset_at_counts_characters_not_bytes() {

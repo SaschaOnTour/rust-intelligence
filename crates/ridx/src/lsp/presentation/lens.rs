@@ -112,21 +112,13 @@ fn lens_kind_label(kind: DefKind) -> &'static str {
     }
 }
 
-/// The lenses of `file` from the readers that own it. Every reader's `find_file_id` accepts suffix
-/// matches, so asking all readers with an absolute path would also return the `src/lib.rs` of
-/// every dependency shard. Several units of one crate (lib, lib test, bin) index the same file:
+/// The lenses of `file` from the readers that have it. Several units of one crate (lib, lib test, bin) index the same file:
 /// one lens per (range, name), first occurrence kept.
 fn index_lenses<'a>(ws: &'a WorkspaceIndex, file: &str, text: &mut LensText) -> Vec<IndexLens<'a>> {
     let mut out = Vec::new();
     let mut seen: HashSet<(u32, u32, u32, &str)> = HashSet::new();
-    for idx in ws.reader_indices_for_file(file) {
-        let Some(target) = ws.target_file_for_reader(idx, file) else {
-            continue;
-        };
+    for (idx, fid) in ws.resolved_reader_file_ids(file) {
         let r = &ws.readers()[idx];
-        let Some(fid) = r.find_file_id(target.as_ref()) else {
-            continue;
-        };
         for def in r.definitions() {
             if def.span.file_id != fid || !LENS_KINDS.contains(&DefKind::from(def.kind)) || def.is_macro_expansion() {
                 continue;

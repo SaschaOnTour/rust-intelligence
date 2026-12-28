@@ -31,6 +31,8 @@ pub enum RenameRefusal {
     ProcMacroStringCoupled { name: String, crate_name: String },
     /// The name stands for something else as well in the body of a macro: which of them depends on the call.
     NameInMacro { name: String, file: String, line: u32, other: String },
+    /// A file that several crates compile has the name, and in one of them it stands for something else.
+    NameInSharedFile { name: String, file: String, line: u32, other: String },
     /// The body of a macro of a dependency has the name.
     NameInOtherMacro { name: String, file: String, line: u32 },
     /// An unindexed Cargo target references a method name shared by multiple in-scope owners.
@@ -59,6 +61,9 @@ impl RenameRefusal {
             }
             Self::NameInMacro { name, file, line, other } => {
                 format!("Cannot rename '{name}': the name in the body of a macro, line {line} of {file}, stands for {other}, too")
+            }
+            Self::NameInSharedFile { name, file, line, other } => {
+                format!("Cannot rename '{name}': another crate compiles {file} too, and there the name in line {line} stands for {other}")
             }
             Self::NameInOtherMacro { name, file, line } => {
                 format!("Cannot rename '{name}': a macro of a dependency that is called there has the name in its body, line {line} of {file}")

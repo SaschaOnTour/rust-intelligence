@@ -22,9 +22,9 @@ use super::typed::{file_of, name_of, Same, Texts, Told, Uses};
 use super::{byte_at, byte_of_place, Asked, Place};
 use crate::live::{FlagsThere, LiveLocation, NameAt, SettingTexts};
 use crate::lsp::is_new_file;
-use crate::lsp::navigation::live_db_for;
+use crate::lsp::navigation::{live_db_for, SharedLiveDb};
 use crate::lsp::position_converter::{Moved, PositionConverter};
-use ridx_format::{raw_names, DefKind, WorkspaceIndex};
+use ridx_format::{raw_names, DefKind};
 use ridx_syntax::SyntaxKind as K;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -33,16 +33,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// Files as they are in a setting, for what the live engine is asked until this is dropped.
-pub(super) struct Configuration<'a> {
-    ws: &'a WorkspaceIndex,
+pub(super) struct Configuration {
+    live: SharedLiveDb,
     /// The ones that have another text there.
     texts: Arc<SettingTexts>,
 }
 
-impl<'a> Configuration<'a> {
+impl Configuration {
     /// The one with `texts`, those that the files have in `setting`, a setting of the package in the folder `package` beside the flags with the number
     /// `flags`. `asked`: the files that it is asked about.
-    pub fn new<'f>(of: &Texts<'a>, (package, flags): (Option<&Path>, u64), (setting, texts): (&Setting, Arc<SettingTexts>), asked: impl Iterator<Item = &'f str>) -> Self {
+    pub fn new<'f>(of: &Texts<'_>, (package, flags): (Option<&Path>, u64), (setting, texts): (&Setting, Arc<SettingTexts>), asked: impl Iterator<Item = &'f str>) -> Self {
         let there = package.zip(Some(setting.clone())).map(|(package, setting)| {
             let is_set = Box::new(move |name: &str, value: Option<&str>| setting.value(&(name.to_string(), value.map(str::to_string))));
             FlagsThere { package: package.to_path_buf(), is_set }
@@ -50,9 +50,8 @@ impl<'a> Configuration<'a> {
         let mut key = DefaultHasher::new();
         (flags, setting, texts.keys().collect::<Vec<_>>()).hash(&mut key);
         let live = live_db_for(of.ws);
-        let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
-        live.enter_setting(of.ws, (key.finish(), Arc::clone(&texts), there), &asked.collect::<Vec<_>>(), Some(of.now));
-        Self { ws: of.ws, texts }
+        live.lock().unwrap_or_else(|e| e.into_inner()).enter_setting(of.ws, (key.finish(), Arc::clone(&texts), there), &asked.collect::<Vec<_>>(), Some(of.now));
+        Self { live, texts }
     }
 
     /// The text that `file` has there, when that is another one.
@@ -62,7 +61,7 @@ impl<'a> Configuration<'a> {
 
     /// The one where `conditions` hold in the package of `file`. `files`: the ones that can have another text there, with those of now. `None` when none
     /// has.
-    fn of_files(of: &Texts<'a>, conditions: BTreeSet<Condition>, file: &str, files: BTreeMap<String, String>) -> Option<Self> {
+    fn of_files(of: &Texts<'_>, conditions: BTreeSet<Condition>, file: &str, files: BTreeMap<String, String>) -> Option<Self> {
         let is_set = flags_of(of.ws, file);
         let package = of.ws.reader_indices_for_file(file).first().and_then(|unit| of.ws.source_root_at(*unit));
         let features = package.map(Features::of).unwrap_or_default();
@@ -73,9 +72,9 @@ impl<'a> Configuration<'a> {
     }
 }
 
-impl Drop for Configuration<'_> {
+impl Drop for Configuration {
     fn drop(&mut self) {
-        live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).leave_setting();
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).leave_setting();
     }
 }
 
@@ -161,7 +160,7 @@ impl Uses<'_> {
     /// What the names at `spans` of `moved`, the file `file`, are in the configuration `there`. See [`Self::told_or_never`].
     pub fn told_there(
         &self,
-        there: &Configuration<'_>,
+        there: &Configuration,
         (file, moved): (&str, &Moved),
         spans: &HashSet<Span>,
         conv: &mut PositionConverter,

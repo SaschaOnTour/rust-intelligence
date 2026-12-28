@@ -17,18 +17,18 @@ use std::path::Path;
 
 pub fn lsp_symbol_kind(kind: DefKind) -> u32 {
     match kind {
-        DefKind::Fn => 12,     // Function
-        DefKind::AssocFn => 6, // Method
-        DefKind::Struct | DefKind::StructCtor => 23,
-        DefKind::Enum => 10,                           // Enum
-        DefKind::Variant | DefKind::VariantCtor => 22, // EnumMember
-        DefKind::Trait => 11,                          // Interface
-        DefKind::Mod => 2,                             // Module
-        DefKind::Const | DefKind::AssocConst => 14,    // Constant
-        DefKind::Static => 13,                         // Variable
-        DefKind::Local => 13,                          // Variable
-        DefKind::Field => 8,                           // Field
-        DefKind::TyAlias => 26,                        // TypeParameter
+        DefKind::Fn => 12,                                            // Function
+        DefKind::AssocFn => 6,                                        // Method
+        DefKind::Struct | DefKind::Union | DefKind::StructCtor => 23, // Struct
+        DefKind::Enum => 10,                                          // Enum
+        DefKind::Variant | DefKind::VariantCtor => 22,                // EnumMember
+        DefKind::Trait => 11,                                         // Interface
+        DefKind::Mod => 2,                                            // Module
+        DefKind::Const | DefKind::AssocConst => 14,                   // Constant
+        DefKind::Static => 13,                                        // Variable
+        DefKind::Local => 13,                                         // Variable
+        DefKind::Field => 8,                                          // Field
+        DefKind::TyAlias => 26,                                       // TypeParameter
         _ => 13,
     }
 }
@@ -39,9 +39,9 @@ pub(crate) const MACRO_KIND: u32 = 100;
 pub fn lsp_completion_kind(kind: DefKind) -> u32 {
     match kind {
         DefKind::Macro => MACRO_KIND,
-        DefKind::Fn => 3,      // Function
-        DefKind::AssocFn => 2, // Method
-        DefKind::Struct | DefKind::StructCtor => 22,
+        DefKind::Fn => 3,                                             // Function
+        DefKind::AssocFn => 2,                                        // Method
+        DefKind::Struct | DefKind::Union | DefKind::StructCtor => 22, // Struct
         DefKind::Enum => 13,                                          // Enum
         DefKind::Variant | DefKind::VariantCtor => 20,                // EnumMember
         DefKind::Trait => 8,                                          // Interface
@@ -223,9 +223,9 @@ mod tests {
             assert!(lsp_symbol_kind(kind) > 0);
             assert!(lsp_completion_kind(kind) > 0);
         }
-        // What `Some(x)` names is the constructor of the variant.
-        for (constructor, item) in [(DefKind::VariantCtor, DefKind::Variant), (DefKind::StructCtor, DefKind::Struct)] {
-            assert_eq!((lsp_symbol_kind(constructor), lsp_completion_kind(constructor)), (lsp_symbol_kind(item), lsp_completion_kind(item)));
+        // What `Some(x)` names is the constructor of the variant. The protocol has no kind for a union.
+        for (one, item) in [(DefKind::VariantCtor, DefKind::Variant), (DefKind::StructCtor, DefKind::Struct), (DefKind::Union, DefKind::Struct)] {
+            assert_eq!((lsp_symbol_kind(one), lsp_completion_kind(one)), (lsp_symbol_kind(item), lsp_completion_kind(item)));
         }
     }
 

@@ -184,7 +184,8 @@ fn sorted_entries(ws: &WorkspaceIndex, readers: &[usize]) -> Vec<SymEntry> {
     let mut seen = HashSet::new();
     for &i in readers {
         let reader = &ws.readers[i];
-        for (d_idx, def) in reader.definitions().iter().enumerate() {
+        let outdated = ws.outdated_in(i);
+        for (d_idx, def) in reader.definitions().iter().enumerate().filter(|(_, def)| !outdated.contains(&def.span().file_id())) {
             let kind = DefKind::from(def.kind);
             let name = reader.get_str(def.name_offset());
             // No globs or `self`; which of the others are symbols `kind_of_import` tells.

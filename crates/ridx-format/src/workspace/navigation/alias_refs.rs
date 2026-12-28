@@ -43,21 +43,57 @@ impl WorkspaceIndex {
         uses
     }
 
-    /// The uses of `item`, by whatever name, without those that go with it in a rename.
-    pub fn references_of_item<'a>(&'a self, item: &ResolvedDefinition<'a>) -> Vec<WorkspaceReference<'a>> {
-        match self.is_crate_root(item) {
-            true => self.uses_of_crate(item),
-            false => self.find_references_for_unit_with_target(item.path, item.unit_key, Some((item.file, item.start_line, item.kind, item.name))),
-        }
+    /// The item, by its path with the crate, that a crate has at this place of `file` by its own name. Of a file that several crates compile another one can have it
+    /// from a `use … as`.
+    pub fn named_itself_at(&self, file: &str, line: u32, col: u32) -> Option<String> {
+        self.sharing_asked(file).iter().find_map(|&(idx, fid)| {
+            let reader = &self.readers[idx];
+            let named = reader.references_at_start(fid, line, col).iter().find(|r| r.written() == Written::Name && !r.is_macro_expansion())?;
+            Some(reader.complete(reader.get_str(named.target_path_offset())).into_owned())
+        })
     }
 
-    /// The module that the name at this place stands for, by its path with the crate.
-    pub fn module_named_at(&self, file: &str, line: u32, col: u32) -> Option<String> {
-        self.resolved_reader_file_ids(file).into_iter().find_map(|(idx, fid)| {
+    /// What the name at this place of `file`, a line and a column from 1, stands for in a crate that has it from another `use … as` than those of the shards
+    /// `givers`, and from no crate of these.
+    pub fn given_by_none_of(&self, givers: &[usize], file: &str, (line, col): (u32, u32)) -> Option<String> {
+        self.sharing_asked(file).iter().find_map(|&(idx, fid)| {
+            let has_it = |&giver: &usize| self.are_of_one_crate(idx, giver) || self.is_reader_in_dep_graph(&[idx], giver);
             let reader = &self.readers[idx];
-            let module = reader.references_at_start(fid, line, col).iter().find(|r| DefKind::from(r.kind) == DefKind::Mod && !r.is_macro_expansion())?;
-            Some(reader.complete(reader.get_str(module.target_path_offset())).into_owned())
+            let given = reader.references_at_start(fid, line, col).iter().find(|r| r.written() == Written::OtherName && !r.is_macro_expansion())?;
+            (!givers.iter().any(has_it)).then(|| reader.complete(reader.get_str(given.target_path_offset())).into_owned())
         })
+    }
+
+    /// Whether a crate has the name at this place of `file`, a line and a column from 1, from a `use … as` of the shards `givers`, and none of its own of the
+    /// shards `others`, which were found to give it.
+    pub fn is_given_apart(&self, file: &str, (line, col): (u32, u32), givers: &[usize], others: &[usize]) -> bool {
+        self.sharing_asked(file).iter().any(|&(idx, fid)| {
+            let is_given = self.readers[idx].references_at_start(fid, line, col).iter().any(|r| r.written() == Written::OtherName && !r.is_macro_expansion());
+            let is_own = |giver: &usize| self.are_of_one_crate(idx, *giver);
+            is_given && givers.iter().any(is_own) && !others.iter().any(is_own)
+        })
+    }
+
+    /// Whether several crates compile `file`.
+    pub fn are_several_at(&self, file: &str) -> bool {
+        self.sharing_asked(file).len() > 1
+    }
+
+    /// The uses of `item`, by whatever name, without those that go with it in a rename.
+    pub fn references_of_item<'a>(&'a self, item: &ResolvedDefinition<'a>) -> Vec<WorkspaceReference<'a>> {
+        self.uses_of(item)
+    }
+
+    /// The module that the name at this place stands for, by its path with the crate: one for each crate that has another one there, as `crate` in a file of several.
+    pub fn modules_named_at(&self, file: &str, line: u32, col: u32) -> Vec<String> {
+        let mut paths = Vec::new();
+        for (idx, fid) in self.resolved_reader_file_ids(file) {
+            let reader = &self.readers[idx];
+            let module = reader.references_at_start(fid, line, col).iter().find(|r| DefKind::from(r.kind) == DefKind::Mod && !r.is_macro_expansion());
+            let path = module.map(|module| reader.complete(reader.get_str(module.target_path_offset())).into_owned());
+            paths.extend(path.filter(|path| !paths.contains(path)));
+        }
+        paths
     }
 }
 

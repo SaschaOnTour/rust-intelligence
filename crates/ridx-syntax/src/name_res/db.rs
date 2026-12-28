@@ -253,6 +253,12 @@ pub trait ItemDb {
         true
     }
 
+    /// Whether the indexed module `module` can be the one that `file` declares between braces now: `mod common { … }` in place of `mod common;` is another one when
+    /// other crates have the file that this led to.
+    fn is_inline_in(&self, _module: GlobalDefId, _file: FileId) -> bool {
+        true
+    }
+
     /// Underlying [`ImplTargetKey`] of an indexed `type Alias = Target;` (`None` if not an alias or unknown).
     fn type_alias_target(&self, _alias_def: GlobalDefId) -> Option<ImplTargetKey> {
         None

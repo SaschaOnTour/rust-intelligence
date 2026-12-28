@@ -13,10 +13,10 @@
 use super::impl_parse::{
     contains_ident_token, has_multiple_generic_params, is_builtin_derive_trait, is_impl_inside_fn, is_nominal_type_syntax, parse_impl_def_path, strip_tail_generics,
 };
-use super::trait_impl_refs::{is_one_of, strip_generics};
+use super::trait_impl_refs::strip_generics;
 use super::*;
 use crate::format::{join_resolving_overlap, Span};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// An implementation already reported: resolved file, start line and start column. The column keeps apart the impls
 /// one `#[derive(PartialEq, Debug)]` line produces; the same impl seen from several compilation units shares all three.
@@ -58,10 +58,14 @@ impl WorkspaceIndex {
         let raw_base = strip_tail_generics(def.path);
         let def_crate = def.reader_idx.and_then(|idx| self.readers.get(idx).map(|r| r.crate_name())).unwrap_or_else(|| super::qualified_path::extract_root_crate(raw_base));
         let is_def_external = def.reader_idx.is_some_and(|idx| self.is_reader_external(idx));
-        let targets = super::std_map::std_path_candidates(&self.complete_path(def.reader_idx, raw_base));
+        let mut targets = super::std_map::std_path_candidates(&self.complete_path(def.reader_idx, raw_base));
+        let declared = self.declarations_of(def);
+        targets.extend(declared.iter().skip(1).map(|twin| self.complete_path(twin.reader_idx, strip_tail_generics(twin.path)).into_owned()));
+        let named = self.named_as(targets, &declared);
         let def_resolved_file = def.resolved_path();
         let def_file_readers: HashSet<usize> = self.candidate_reader_indices_for_file(def_resolved_file.to_str().unwrap_or(def.file)).into_iter().collect();
         let def_is_fn_local = def.reader_idx.is_some_and(|idx| is_impl_inside_fn(&self.readers[idx], def.path, def.path));
+        let mut modules = HashMap::new();
 
         for (i, reader) in self.readers.iter().enumerate() {
             let r_crate = reader.crate_name();
@@ -96,10 +100,11 @@ impl WorkspaceIndex {
             };
             // Another target or version of the crate declares items of its own at the same paths.
             let declares = |path: &str| reader.find_definition_by_path(&reader.recorded(path)).is_some_and(|d| !d.is_reexport());
-            let is_target = |path: &str| is_one_of(reader, path, &targets) && (is_local_reader || r_crate != def_crate || !declares(path));
+            let is_target = |path: &str| self.is_named(i, path, &named) && (!is_def_external || is_local_reader || r_crate != def_crate || !declares(path));
 
+            let outdated = self.outdated_in(i);
             for impl_def in reader.definitions() {
-                if DefKind::from(impl_def.kind) != DefKind::Impl {
+                if DefKind::from(impl_def.kind) != DefKind::Impl || outdated.contains(&impl_def.span().file_id()) {
                     continue;
                 }
                 let raw_impl = reader.get_str(impl_def.path_offset());
@@ -143,7 +148,8 @@ impl WorkspaceIndex {
                 let adj_span = self.resolve_impl_target_span(reader, impl_def, trait_opt, self_ty, def, &resolved_file_buf);
                 // One impl seen through several units counts once; several impls at one place (`#[derive(A, B)]`)
                 // count each.
-                let seen_key = format!("{}#{raw_impl}", resolved_file_buf.to_string_lossy());
+                let made = if impl_def.is_macro_expansion() { self.path_below_file((i, impl_def.span().file_id()), raw_impl, &mut modules) } else { String::new() };
+                let seen_key = format!("{}#{made}", self.shared_path(&resolved_file_buf).unwrap_or(&resolved_file_buf).display());
                 if seen_locs.insert((seen_key, adj_span.start_line(), adj_span.start_col())) {
                     out.push(WorkspaceReference {
                         crate_name: r_crate,
@@ -284,10 +290,10 @@ impl WorkspaceIndex {
         let declared = self.find_trait_item_declaration(def);
         let def = declared.as_ref().unwrap_or(def);
         let Some((raw_parent, item_name)) = def.path.rsplit_once("::") else { return };
-        let Some((_, _, global_trait)) = self.resolve_workspace_trait_container(raw_parent, def.reader_idx, false) else {
+        let Some((trait_idx, local_trait, global_trait)) = self.resolve_workspace_trait_container(raw_parent, def.reader_idx, false) else {
             return;
         };
-        let traits = super::std_map::std_path_candidates(&global_trait);
+        let of_trait = self.trait_named_as((trait_idx, &local_trait), &global_trait);
 
         for (i, reader) in self.readers.iter().enumerate() {
             if self.is_reader_external(i) {
@@ -295,17 +301,22 @@ impl WorkspaceIndex {
             }
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
             let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
+            let outdated = self.outdated_in(i);
+            let is_it = |entry: &DefEntry| {
+                let is_item = DefKind::from(entry.kind) == def.kind && !entry.is_macro_expansion() && reader.get_str(entry.name_offset()) == item_name;
+                is_item && !outdated.contains(&entry.span().file_id())
+            };
             for de in reader.deref_entries() {
                 let tgt = reader.get_str(de.target_type_offset);
-                if !is_one_of(reader, strip_generics(tgt), &traits) {
+                if !self.is_named(i, strip_generics(tgt), &of_trait) {
                     continue;
                 }
                 for impl_def in reader.find_definitions_by_owner(reader.get_str(de.source_type_offset)) {
-                    if DefKind::from(impl_def.kind) != def.kind || impl_def.is_macro_expansion() || reader.get_str(impl_def.name_offset()) != item_name {
+                    if !is_it(impl_def) {
                         continue;
                     }
                     let impl_path = reader.get_str(impl_def.path_offset());
-                    if super::qualified_path::extract_impl_trait(impl_path).is_some_and(|tr| !is_one_of(reader, strip_generics(tr), &traits)) {
+                    if super::qualified_path::extract_impl_trait(impl_path).is_some_and(|tr| !self.is_named(i, strip_generics(tr), &of_trait)) {
                         continue;
                     }
                     let span = impl_def.span();
@@ -327,14 +338,14 @@ impl WorkspaceIndex {
                 }
             }
             for impl_def in reader.definitions() {
-                if DefKind::from(impl_def.kind) != def.kind || impl_def.is_macro_expansion() || reader.get_str(impl_def.name_offset()) != item_name {
+                if !is_it(impl_def) {
                     continue;
                 }
                 let impl_path = reader.get_str(impl_def.path_offset());
                 let Some(impl_trait) = super::qualified_path::extract_impl_trait(impl_path) else {
                     continue;
                 };
-                if !is_one_of(reader, strip_generics(impl_trait), &traits) {
+                if !self.is_named(i, strip_generics(impl_trait), &of_trait) {
                     continue;
                 }
                 let span = impl_def.span();

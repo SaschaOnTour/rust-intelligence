@@ -15,7 +15,7 @@
 use super::alias_scopes::Scopes;
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::{DocumentOverlay, OverlayManager};
-use ridx_format::{canonicalize_cached, raw_names, WorkspaceIndex, WorkspaceReference, Written};
+use ridx_format::{canonicalize_cached, raw_names, RenameRefusal, WorkspaceIndex, WorkspaceReference, Written};
 use ridx_syntax::{use_leaves, use_leaves_in_tokens, NodeId, SyntaxKind, SyntaxTree, UseLeaf};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
@@ -193,7 +193,12 @@ fn is_known(ws: &WorkspaceIndex, (file, line, col): (&str, u32, u32), ov: &Overl
 
 /// Where the name at a line and a column of `file` is written that a `use … as` gives. None of any other name. An error when it cannot be
 /// told.
-fn places(ws: &WorkspaceIndex, (file, line, col): (&str, u32, u32), ov: &OverlayManager, conv: &mut PositionConverter) -> Option<Result<Places, String>> {
+fn places(ws: &WorkspaceIndex, at: (&str, u32, u32), ov: &OverlayManager, conv: &mut PositionConverter) -> Option<Result<Places, String>> {
+    places_from(ws, at, ov, conv, true)
+}
+
+/// The same. `is_first`: another place can tell more.
+fn places_from(ws: &WorkspaceIndex, (file, line, col): (&str, u32, u32), ov: &OverlayManager, conv: &mut PositionConverter, is_first: bool) -> Option<Result<Places, String>> {
     let asked = Text::of(file, ov, conv)?;
     let word = raw_names::token_at(&asked.text, asked.byte_at(line, col)?)?;
     let name = asked.plain(&word).to_string();
@@ -208,13 +213,77 @@ fn places(ws: &WorkspaceIndex, (file, line, col): (&str, u32, u32), ov: &Overlay
     }
     let files: Vec<Parsed<'_>> = texts.texts.iter().map(Parsed::new).collect();
     let places = Scopes::new(ws, &files, &name, &known).places_of((0, start));
+    // In a file of several crates the name stands for something of each: all of their uses are found from there.
+    let is_shared = |place: &&(usize, usize)| place.0 != 0 && is_given_there(&files, place) && ws.are_several_at(&files[place.0].text.file);
+    let giver = places.as_ref().ok().filter(|_| is_first).and_then(|places| places.iter().find(is_shared));
+    if let Some(&(number, byte)) = giver {
+        let (line, col) = files[number].text.place_of(byte);
+        let found = places_from(ws, (&files[number].text.file, line, col), ov, conv, false);
+        return found.or_else(|| Some(places.map(|places| by_file(&files, places))));
+    }
+    // A crate that has the name from one of these `use`s can have it at a place that was found to be another one's.
+    let of_others = |places: &HashSet<(usize, usize)>| {
+        let left = known.iter().filter(|(place, &written)| written == Written::OtherName && !places.contains(place) && is_name_at(&files, place, &name));
+        let conflicts = left.filter(|(place, _)| {
+            let given = Scopes::new(ws, &files, &name, &known).places_of(**place).unwrap_or_default();
+            let (file, (line, col)) = (&files[place.0].text.file, files[place.0].text.place_of(place.1));
+            let givers = |places: &HashSet<(usize, usize)>| -> Vec<usize> {
+                let of_text = places.iter().filter(|place| is_given_there(&files, place)).flat_map(|&(number, _)| ws.resolved_reader_file_ids(&files[number].text.file));
+                of_text.map(|(idx, _)| idx).collect()
+            };
+            ws.is_given_apart(file, (line, col), &givers(places), &givers(&given))
+        });
+        conflicts.map(|(place, _)| (files[place.0].text.file.clone(), files[place.0].text.place_of(place.1).0)).min()
+    };
+    if let Some((file, line)) = places.as_ref().ok().and_then(of_others) {
+        return Some(Err(RenameRefusal::NameInSharedFile { name: name.clone(), file, line, other: format!("another `use … as {name}`") }.message()));
+    }
     let is_asked = places.as_ref().map_or(true, |places| places.contains(&(0, word.start)));
-    is_asked.then(|| places.map(|places| by_file(&files, places)))
+    let checked = |places: HashSet<(usize, usize)>| match check_shared(ws, &files, &name, &places) {
+        Ok(()) => Ok(by_file(&files, places)),
+        Err((_, refusal)) if !is_first => Err(refusal),
+        // Its other crates have the name from a `use` of their own, and from there all of these are found.
+        Err(((number, byte), refusal)) => {
+            let (line, col) = files[number].text.place_of(byte);
+            let found = places_from(ws, (&files[number].text.file, line, col), ov, conv, false).and_then(Result::ok);
+            let asked = by_file(&files, HashSet::from([(0, word.start)]));
+            let has_asked = |found: &Places| asked.iter().all(|(file, ranges)| found.get(file).is_some_and(|all| ranges.iter().all(|range| all.contains(range))));
+            found.filter(has_asked).ok_or(refusal)
+        }
+    };
+    is_asked.then(|| places.and_then(checked))
+}
+
+fn is_name_at(files: &[Parsed<'_>], &(number, byte): &(usize, usize), name: &str) -> bool {
+    let text = files[number].text;
+    raw_names::token_at(&text.text, byte).is_some_and(|token| text.plain(&token) == name)
+}
+
+/// Whether the `use` of one of `files` gives the name at a byte.
+fn is_given_there(files: &[Parsed<'_>], &(number, byte): &(usize, usize)) -> bool {
+    files[number].imports.iter().any(|import| import.leaf.alias.as_ref().is_some_and(|alias| alias.start == byte))
+}
+
+/// Refuses to change one of `places` where another crate that compiles the file has something else of the name `name`, or has it from a `use` that is not
+/// among them. The refusal comes with the place.
+fn check_shared(ws: &WorkspaceIndex, files: &[Parsed<'_>], name: &str, places: &HashSet<(usize, usize)>) -> Result<(), ((usize, usize), String)> {
+    let givers = places.iter().filter(|place| is_given_there(files, place)).flat_map(|&(number, _)| ws.resolved_reader_file_ids(&files[number].text.file));
+    let givers: Vec<usize> = givers.map(|(idx, _)| idx).collect();
+    for &(number, byte) in places {
+        let (file, (line, col)) = (&files[number].text.file, files[number].text.place_of(byte));
+        if let Some(other) = ws.named_itself_at(file, line, col).or_else(|| ws.given_by_none_of(&givers, file, (line, col))) {
+            return Err(((number, byte), RenameRefusal::NameInSharedFile { name: name.to_string(), file: file.clone(), line, other }.message()));
+        }
+    }
+    Ok(())
 }
 
 /// The place of the name `word` or of what gives it, and the uses of its item. None of an item's own name.
 fn uses_of<'w>(ws: &'w WorkspaceIndex, asked: &Text, word: &Range<usize>) -> Option<(usize, Vec<WorkspaceReference<'w>>)> {
     let (line, col) = asked.place_of(word.start);
+    if ws.named_itself_at(&asked.file, line, col).is_some() {
+        return None;
+    }
     match ws.has_another_name_at(&asked.file, line, col) {
         true => Some((word.start, ws.references_of_name_at(&asked.file, line, col))),
         false => given_to(ws, asked, word),

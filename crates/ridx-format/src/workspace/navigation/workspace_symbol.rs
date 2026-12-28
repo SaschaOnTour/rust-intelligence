@@ -40,8 +40,9 @@ fn is_type_or_mod_ws_kind(kind: DefKind) -> bool {
 impl<'a> WorkspaceSymbol<'a> {
     /// What tells it from others. The name is a part of that: a crate root is listed under its crate's name and its target's dashed name
     /// (`search_stdin`, `search-stdin`), both at the root file's first position.
-    fn place(&self) -> (std::path::PathBuf, u32, u32, &'a str) {
-        (self.resolved_path(), self.span.start_line(), self.span.start_col(), self.name)
+    fn place(&self, ws: &WorkspaceIndex) -> (std::path::PathBuf, u32, u32, &'a str) {
+        let path = self.resolved_path();
+        (ws.shared_path(&path).map_or(path.clone(), Path::to_path_buf), self.span.start_line(), self.span.start_col(), self.name)
     }
 }
 
@@ -79,10 +80,10 @@ impl WorkspaceIndex {
         // Of those with this name, too, the types come first.
         let (named, is_named) = (cached.named(self, query), |entry: SymEntry| entry_name(self, entry) == query);
         let mut found = self.collect_symbols(cached, (named, true), &is_named, limit);
-        let mut known: std::collections::HashSet<_> = found.iter().map(WorkspaceSymbol::place).collect();
+        let mut known: std::collections::HashSet<_> = found.iter().map(|symbol| symbol.place(self)).collect();
         let others = self.collect_symbols(cached, (named, false), &is_named, limit);
-        found.extend(others.into_iter().filter(|symbol| known.insert(symbol.place())));
-        matched.retain(|symbol| !known.contains(&symbol.place()));
+        found.extend(others.into_iter().filter(|symbol| known.insert(symbol.place(self))));
+        matched.retain(|symbol| !known.contains(&symbol.place(self)));
         // Hundreds of functions `new` leave room for the types that have these letters.
         found.truncate(limit.saturating_sub(matched.len()).max(limit.div_ceil(2)));
         found.extend(matched);
@@ -103,7 +104,7 @@ impl WorkspaceIndex {
         let mut seen = std::collections::HashSet::new();
         for &entry in entries.iter().filter(|&&entry| is_it(entry)) {
             let mut symbol = self.ws_symbol_at(entry);
-            let key = symbol.place();
+            let key = symbol.place(self);
             if seen.contains(&key) {
                 continue;
             }

@@ -13,6 +13,7 @@
 //! Provides O(1) unit matching across workspace crates, avoiding quadratic scans
 //! over readers and extern unit mappings.
 
+use super::shared_files::SharedFiles;
 use super::DependencyShardInfo;
 use crate::format::{DefEntry, DefKind};
 use crate::reader::{IndexReader, ResolvedDefinition};
@@ -54,6 +55,7 @@ pub struct UnitMatchIndex {
     /// See [`same_as`].
     pub(crate) same_as: HashMap<String, String>,
     pub(crate) reachable_reader_bits: Arc<OnceLock<ReachableCache>>,
+    pub(crate) shared_files: Arc<OnceLock<SharedFiles>>,
 }
 
 #[inline]
@@ -182,6 +184,7 @@ impl UnitMatchIndex {
             resolved_uks,
             same_as,
             reachable_reader_bits: Arc::new(OnceLock::new()),
+            shared_files: Arc::new(OnceLock::new()),
         }
     }
 

@@ -242,7 +242,7 @@ impl WorkspaceIndex {
     /// The modules the crate of reader `idx` makes of `file_path`, from the crate's root. A module with no item of its own
     /// (only `use`s, or nothing) is the one its place names, when the crate declares a module there (ocr review of
     /// 5bc919ae).
-    fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
+    pub(super) fn modules_of_file_in(&self, idx: usize, file_path: &str) -> Vec<String> {
         let reader = &self.readers[idx];
         let cname = reader.crate_name();
         let Some(fid) = self.target_file_id_for_reader(idx, file_path) else { return Vec::new() };

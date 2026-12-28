@@ -156,7 +156,10 @@ impl IndexView {
         let found = if method == "textDocument/rename" { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) };
         let Some(Err(place)) = found else { return known };
         let own_name = texts.name_of(&Err(place.clone()));
-        let new = texts.new_at(place);
+        let mut new = texts.new_at(place);
+        if new.kind == DefKind::Mod {
+            new.also = self.also_of_module(&asked.file, &texts, &new, &world);
+        }
         // No code that is compiled uses what is declared in code that is left out.
         let is_seen = is_item(new.kind) && !texts.is_of_left_out(&new.place);
         let mut found = Found::new(msg, if method == "textDocument/rename" { json!({ "changes": {} }) } else { json!([]) });
@@ -235,7 +238,9 @@ impl IndexView {
             let Some(ws) = ws else { return known };
             let is_indexed = !files.contains_key(&asked.file) && is_known_at(ws, &asked.file, &text, start);
             let texts = Texts { ws, now: world.ov, files: &files };
-            let is_new = || !files.is_empty() && (is_declared_at(&text, byte) || matches!(texts.target_at(&asked.file, &text, byte), Some(Err(_))));
+            // A field or a variant that new text declares, too.
+            let declares = || is_declared_at(&text, byte) || matches!(texts.declaration(&asked.file, start), Some(Err(_)));
+            let is_new = || !files.is_empty() && (declares() || matches!(texts.target_at(&asked.file, &text, byte), Some(Err(_))));
             // In code that is left out also what the index has.
             let is_unread = is_left_out || files.get(&asked.file).is_some_and(|moved| moved.is_unindexed);
             let can_be = |item: &Item<'_>| item.as_ref().map_or_else(|place| texts.new_at(place.clone()).refusal.is_none(), |_| true);

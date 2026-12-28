@@ -232,7 +232,9 @@ impl LiveEngine {
         let mut changed: Vec<Arc<CachedParsed>> = Vec::new();
         for (path, text) in texts {
             let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            let Some(fid) = path.starts_with(&root).then(|| self.ensure_file_id(ws, &path, &path, manual, overlays, None)).flatten() else { continue };
+            // `#[path = "../../shared/mod.rs"] mod shared;`
+            let is_own = path.starts_with(&root) || super::query_unit::reader_stores(ws, r_idx, &path);
+            let Some(fid) = is_own.then(|| self.ensure_file_id(ws, &path, &path, manual, overlays, None)).flatten() else { continue };
             if *self.src.files[fid.0 as usize].text != text && !self.new_files.contains(&fid) {
                 changed.extend(Some(self.changed(fid, text)).filter(|text| !text.has_indexed_items));
             }

@@ -36,8 +36,11 @@ mod macro_bodies;
 mod matched;
 mod module_lines;
 mod moved_items;
+mod moved_modules;
 mod names_left_out;
+mod new_programs;
 mod new_symbols;
+mod other_crates;
 mod places;
 mod requests;
 mod setting;
@@ -62,6 +65,7 @@ use super::MultiRootWorkspace;
 use crate::live::LiveLocation;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use places::{byte_of, byte_of_col, documents, place, position, Place, Walk};
+use ridx_format::canonicalize_cached;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -185,7 +189,8 @@ impl IndexView {
         let mut own = of_index(&files);
         loop {
             let conv = if files.is_empty() { &mut *world.conv } else { &mut own };
-            let (value, mut names) = conv.reads(|conv| handler(question, world.mr, world.ov, conv));
+            let (mut value, mut names) = conv.reads(|conv| handler(question, world.mr, world.ov, conv));
+            value.iter_mut().for_each(|value| as_the_client_has(value, question, world));
             let mut uris = BTreeSet::new();
             documents(value.as_ref().unwrap_or(&Value::Null), &mut uris);
             names.extend(uris.iter().map(|uri| uri_to_path(uri)));
@@ -265,6 +270,24 @@ impl IndexView {
         }
         Items { value: Ok(value), files, is_new: false }
     }
+}
+
+/// Gives the documents of `value`, the answer to `question`, the names that the client has for them. The index can have a file by a link.
+fn as_the_client_has(value: &mut Value, question: &Value, world: &World<'_>) {
+    let asked = Asked::of(question);
+    if !world.mr.find_workspace_for_path(Path::new(&asked.file)).is_some_and(|ws| ws.has_links()) {
+        return;
+    }
+    let real = canonicalize_cached(Path::new(&asked.file));
+    places::rename_documents(value, &|uri| {
+        let file = uri_to_path(uri);
+        let open = || world.ov.get(&file).filter(|open| open.file_path != file).map(|open| open.uri.clone());
+        if file == asked.file || canonicalize_cached(Path::new(&file)) != real {
+            open()
+        } else {
+            Some(asked.uri.clone())
+        }
+    });
 }
 
 /// The question `msg` about the text that was indexed of the file asked about. Where that text does not have the place, the question is

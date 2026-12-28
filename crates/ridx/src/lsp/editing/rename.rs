@@ -151,8 +151,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
-                            mod_file_rename =
-                                super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
+                            let own = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
+                            let made = || super::rename_alias_mod::moves_of_made(ws, &loc_refs, (&decl_lines_ref, (fl, ic)), new_name);
+                            mod_file_rename = own.and_then(|own| if own.is_empty() { made() } else { Ok(own) }).map_err(LspError::request_failed)?;
                         }
                         let written = dov.get_ident_at(fl, ic).filter(|ident| is_token_of(ident, target_name));
                         let written = written.ok_or_else(|| LspError::request_failed(format!("Identifier at mapped location does not match '{target_name}'")))?;
@@ -168,8 +169,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                         let (fl, ic) = find_declaration_ident_in_lines(&decl_lines_ref, mapped_line, target_name, loc_refs.target_kind)
                             .ok_or_else(|| LspError::request_failed("Cannot find declaration identifier at mapped position"))?;
                         if loc_refs.target_kind == DefKind::Mod {
-                            mod_file_rename =
-                                super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name).map_err(LspError::request_failed)?;
+                            let own = super::rename_unindexed::detect_module_file_rename(decl_str, &decl_lines_ref, fl, target_name, new_name);
+                            let made = || super::rename_alias_mod::moves_of_made(ws, &loc_refs, (&decl_lines_ref, (fl, ic)), new_name);
+                            mod_file_rename = own.and_then(|own| if own.is_empty() { made() } else { Ok(own) }).map_err(LspError::request_failed)?;
                         }
                         let written = get_cached_line(entry, fl).and_then(|line| extract_ident_at_col(line, ic)).unwrap_or(target_name);
                         let ec_char = ic + written.chars().count() as u32;
@@ -284,7 +286,12 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             let prefix: String = line_str.chars().take(mapped_col.saturating_sub(1) as usize).collect();
                             if let Some(before_colons) = prefix.strip_suffix("::") {
                                 let seg = before_colons.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
-                                if !seg.is_empty() && !matches!(seg, "self" | "super" | "crate") && !loc_refs.target_path.contains(&format!("{seg}::")) {
+                                let is_in = |path: &str| path.contains(&format!("{seg}::"));
+                                if !seg.is_empty()
+                                    && !matches!(seg, "self" | "super" | "crate")
+                                    && !is_in(loc_refs.target_path)
+                                    && !loc_refs.renamed_with.iter().any(|other| is_in(other.path))
+                                {
                                     continue;
                                 }
                             }

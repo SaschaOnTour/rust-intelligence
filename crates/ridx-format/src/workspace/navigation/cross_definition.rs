@@ -330,6 +330,17 @@ impl WorkspaceIndex {
         aliases
     }
 
+    /// The uses in the workspace of what has the path `alias`, the name of its crate first, each with its reader. A shard writes the items of its own crate without that:
+    /// `tokens::Fold` can be one of its module `tokens` there.
+    pub(crate) fn uses_by_alias<'a>(&'a self, alias: &'a str) -> impl Iterator<Item = (usize, &'a crate::format::RefEntry)> {
+        let own = self.readers.iter().enumerate().filter(|&(i, _)| !self.is_reader_external(i));
+        own.flat_map(move |(i, r)| {
+            let uses = r.find_references(alias);
+            let is_of_crate = !uses.is_empty() && r.complete(alias) == alias;
+            uses.into_iter().filter(move |_| is_of_crate).map(move |aref| (i, aref))
+        })
+    }
+
     /// Checks whether there are references to a re-export of `target_path` that are
     /// not included in `found_refs`.
     pub fn has_unmerged_reexport_references(&self, target_path: &str, found_refs: &[WorkspaceReference<'_>]) -> bool {
@@ -343,33 +354,29 @@ impl WorkspaceIndex {
                 return false;
             }
         }
-        for alias in &aliases {
-            for (i, r) in self.readers.iter().enumerate() {
-                if self.is_reader_external(i) {
+        for (i, aref) in aliases.iter().flat_map(|alias| self.uses_by_alias(alias)) {
+            let r = &self.readers[i];
+            if let Some(ref def) = target_def {
+                if DefKind::from(aref.kind) != def.kind {
                     continue;
                 }
-                for aref in r.find_references(alias) {
-                    if let Some(ref def) = target_def {
-                        if DefKind::from(aref.kind) != def.kind {
-                            continue;
-                        }
-                        if def.start_line > 0 && aref.target_line() > 0 && aref.target_line() != def.start_line {
-                            continue;
-                        }
-                        if aref.target_file_offset() != 0 && !def.file.is_empty() {
-                            let rf = r.get_str(aref.target_file_offset());
-                            if !rf.is_empty() && rf != def.file && !rf.ends_with(def.file) && !def.file.ends_with(rf) {
-                                continue;
-                            }
-                        }
-                    }
-                    let span = aref.span();
-                    let file = r.get_file(span.file_id());
-                    let merged = found_refs.iter().any(|fr| fr.file == file && fr.span.start_line() == span.start_line() && fr.span.start_col() == span.start_col());
-                    if !merged {
-                        return true;
+                if def.start_line > 0 && aref.target_line() > 0 && aref.target_line() != def.start_line {
+                    continue;
+                }
+                if aref.target_file_offset() != 0 && !def.file.is_empty() {
+                    let rf = r.get_str(aref.target_file_offset());
+                    if !rf.is_empty() && rf != def.file && !rf.ends_with(def.file) && !def.file.ends_with(rf) {
+                        continue;
                     }
                 }
+            }
+            let span = aref.span();
+            let here = (self.folder_of(i), r.get_file(span.file_id()));
+            let is_it = |fr: &WorkspaceReference<'_>| {
+                (fr.span.start_line(), fr.span.start_col()) == (span.start_line(), span.start_col()) && (fr.file == here.1 || self.is_one_file((fr.source_root, fr.file), here))
+            };
+            if !found_refs.iter().any(is_it) {
+                return true;
             }
         }
         false

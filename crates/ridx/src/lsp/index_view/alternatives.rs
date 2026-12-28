@@ -14,19 +14,20 @@
 use super::conditions::{conditions_around, items_in, Macros};
 use super::found::{documents_of, starts, Found};
 use super::givers::place_in;
+use super::moved_modules::Lines;
 use super::places::{place, Place};
 use super::setting::are_apart;
 use super::uses::{text_of, uri_of};
 use super::uses_left_out::Left;
 use super::{about, byte_at, Asked, Handler, IndexView, World};
-use crate::lsp::error::LspResult;
+use crate::lsp::error::{LspError, LspResult};
 use crate::lsp::navigation::declared::conditional_parts;
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::raw_names;
 use ridx_syntax::name_res::can_leave_out;
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -42,15 +43,25 @@ impl IndexView {
         let (mut seen, mut covered) = (HashSet::new(), HashSet::new());
         starts(&found.value, "", &mut covered);
         covered.retain(|place| !left.shared.contains(place));
-        let mut refused: Vec<In> = Vec::new();
+        let (mut refused, lines): (Vec<In>, _) = (Vec::new(), Lines::default());
+        // What has to be renamed too, each with the refusal for when it cannot be.
+        let (mut in_new_text, mut needed) = (HashSet::new(), BTreeMap::new());
         loop {
             let mut others = self.in_other_lists(&found.value, &mut seen, &mut world);
+            needed.extend(self.in_other_crates(&found.value, &mut in_new_text, &mut world));
+            others.extend(needed.keys().cloned());
             others.append(&mut left.others);
             others.retain(|other| !covered.contains(other));
             if others.is_empty() {
                 // Code that is compiled names what this configuration has.
-                let Some(place) = left.shared.pop_first() else { break };
-                others.insert(place);
+                others.extend(left.shared.pop_first());
+            }
+            if others.is_empty() {
+                others = self.others_to_follow(&mut found, &lines, &mut world)?;
+                others.retain(|other| !covered.contains(other));
+            }
+            if others.is_empty() {
+                break;
             }
             for (file, at) in others {
                 let mut more = Left::default();
@@ -58,6 +69,9 @@ impl IndexView {
                 let there = self.all_uses(&question, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut more);
                 let there = there.ok().filter(|there| !documents_of(there).is_empty()).unwrap_or_default();
                 if there.is_null() {
+                    if let Some(refusal) = needed.get(&(file.clone(), at)) {
+                        return Err(LspError::request_failed(refusal.message()));
+                    }
                     refused.push((file.clone(), at));
                 }
                 covered.insert((file, at));

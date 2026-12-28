@@ -26,6 +26,103 @@ use std::sync::{Arc, Mutex};
 
 static SUB_P11_COUNTER: AtomicU64 = AtomicU64::new(1100);
 
+#[test]
+fn test_reference_only_slice_impl() {
+    let id = SUB_P11_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ridx_slice_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("lib.rs");
+    let code = "trait Read {}
+impl Read for [u8] {}
+struct Config;
+mod child {
+use super::Read;
+struct Config;
+impl Read for Config {}
+struct Local;
+use self::Local as Alias;
+impl Read for Alias {}
+}
+";
+    std::fs::write(&file, code).unwrap();
+    let path = file.to_str().unwrap().to_string();
+    let mut writer = IndexWriter::new("slice", "0.1.0");
+    writer.add_definition(RawDefinition {
+        def_id: 1,
+        kind: DefKind::Trait,
+        visibility: 1,
+        is_macro_expansion: false,
+        name: "Read".into(),
+        path: "slice::Read".into(),
+        signature: None,
+        file: path.clone(),
+        start_line: 1,
+        start_col: 7,
+        end_line: 1,
+        end_col: 11,
+    });
+    for (id, name, line, full) in [(2, "Config", 3, "slice::Config"), (3, "Config", 6, "slice::child::Config"), (4, "Local", 8, "slice::child::Local")] {
+        writer.add_definition(RawDefinition {
+            def_id: id,
+            kind: DefKind::Struct,
+            visibility: 1,
+            is_macro_expansion: false,
+            name: name.into(),
+            path: full.into(),
+            signature: None,
+            file: path.clone(),
+            start_line: line,
+            start_col: 8,
+            end_line: line,
+            end_col: 8 + name.len() as u32,
+        });
+    }
+    for (line, start, len, id, full, target_line) in [
+        (2, 6, 4, 1, "slice::Read", 1),
+        (7, 6, 4, 1, "slice::Read", 1),
+        (7, 15, 6, 3, "slice::child::Config", 6),
+        (10, 6, 4, 1, "slice::Read", 1),
+        (10, 15, 5, 4, "slice::child::Local", 8),
+    ] {
+        writer.add_reference(ridx_format::RawReference {
+            file: path.clone(),
+            start_line: line,
+            start_col: start,
+            end_line: line,
+            end_col: start + len,
+            target_def_id: Some(id),
+            target_path: full.into(),
+            target_unit: None,
+            target_file: Some(path.clone()),
+            target_line,
+            target_col: if id == 1 { 7 } else { 8 },
+            kind: if id == 1 { DefKind::Trait } else { DefKind::Struct },
+            is_write: false,
+            is_macro_expansion: false,
+        });
+    }
+    let shard = dir.join("index.ridx");
+    writer.write_to(&mut File::create(&shard).unwrap()).unwrap();
+    let mut dsp = TestDispatcher::new(shard);
+    let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":10}});
+    let item = json!({"uri":to_uri(&file),"kind":11,"name":"Read","range":range,"selectionRange":range});
+    assert!(dsp.dispatch(&json!({"jsonrpc":"2.0","id":81,"method":"typeHierarchy/subtypes","params":{"item":item}})));
+    let answer = dsp.parse_response();
+    let sites = answer["result"].as_array().unwrap();
+    assert_eq!(sites.len(), 3, "{answer}");
+    assert_eq!(sites[1]["selectionRange"]["start"]["line"], 5, "{answer}");
+    assert_eq!(sites[2]["name"], "Local", "{answer}");
+    assert_eq!(sites[0]["name"], "[u8]");
+    assert_eq!(sites[0]["uri"], item["uri"]);
+    assert_eq!(sites[0]["selectionRange"]["start"], json!({"line":1,"character":14}));
+    for site in sites {
+        assert!(dsp.dispatch(&json!({"jsonrpc":"2.0","id":82,"method":"typeHierarchy/supertypes","params":{"item":site}})));
+        let back = dsp.parse_response();
+        assert_eq!(back["result"][0]["name"], "Read", "{site}: {back}");
+        assert_eq!(back["result"][0]["selectionRange"], range, "{site}: {back}");
+    }
+}
+
 fn to_uri(p: &Path) -> String {
     path_to_uri(p.to_str().unwrap())
 }

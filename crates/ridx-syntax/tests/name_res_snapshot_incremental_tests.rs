@@ -160,6 +160,32 @@ fn tier1_and_tier2_incremental_solves_match_full_rebuild_with_globs_and_deletion
 }
 
 #[test]
+fn discover_a_macro_module_then_resolve_its_edited_child() {
+    let mut sources = MemSourceDb::new();
+    let root = sources.add_file("src/lib.rs", "macro_rules! make { ($($it:item)*) => { $($it)* }; }");
+    let child = sources.add_file("src/extra.rs", "pub struct Before;");
+    let leaf = sources.add_file("src/extra/leaf.rs", "pub struct Final;");
+    let mut db = MemItemDb::new();
+    let krate = db.add_crate("discovery", Edition::Edition2021);
+    db.set_crate_root_def(krate, def(krate.0, 0));
+    let snap = CrateSnapshot::build_clean(&db, &sources, krate, root);
+    let mut ov = OverlaySourceDb::new(&sources, sources.len() as u32);
+    ov.set_file_override(root, "macro_rules! make { ($($it:item)*) => { $($it)* }; } make! { pub mod extra; } pub use extra::*;");
+    let first = snap.dirty_module_tree(&db, &ov, ov.dirty_files(), |_| None).unwrap();
+    assert!(first.modules_for_file(child).next().is_some());
+    assert!(first.modules_for_file(leaf).next().is_none());
+    ov.set_file_override(child, "pub mod leaf; pub use leaf::*;");
+    ov.set_file_override(leaf, "pub struct Final;");
+    let tree = snap.dirty_module_tree(&db, &ov, ov.dirty_files(), |_| None).unwrap();
+    assert!(tree.modules_for_file(leaf).next().is_some());
+    let full = CrateDefMap::build_cached(&db, &ov, &tree, ov.dirty_files(), |_| None);
+    let (tree, map) = snap.with_dirty_tree(&db, &ov, ov.dirty_files(), |_| None, Some(tree));
+    assert_scopes_match_full_build(&tree.unwrap(), &map, &full);
+    assert!(map.scopes[0].get("Final").types.is_some());
+    assert!(map.scopes[0].get("Before").types.is_none());
+}
+
+#[test]
 fn of_two_modules_of_one_name_the_one_that_is_compiled_is_read() {
     let clean = "#[cfg(off)]\nmod inner {\n    pub struct Off;\n}\nmod inner {\n    #![cfg(off)]\n    pub struct Off;\n}\n#[cfg(not(off))]\nmod inner {\n    pub struct On;\n}\npub use inner::*;\n";
     let mut sources = MemSourceDb::new();

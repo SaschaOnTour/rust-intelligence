@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Both ends of an impl have definitions. A short name only narrows the search.
+//! Resolve the declaration on each side of an impl. A short name only narrows the search.
 
 use super::calls::item_of;
 use super::places::{place, place_at, range};
@@ -19,11 +19,12 @@ use super::without_index::item_at;
 use super::{byte_at, byte_of_place, edited, of_index, Asked, Handler, IndexView, Items, World};
 use crate::lsp::error::LspResult;
 use crate::lsp::hierarchy::impl_table::{get_or_build_impl_table, ImplTable};
-use crate::lsp::navigation::declared::header_of;
+use crate::lsp::navigation::declared::{header_of, trait_in_header};
+use crate::lsp::navigation::impl_line::self_type_of;
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::lsp_symbol_kind;
-use ridx_format::{raw_names, DefKind, ResolvedDefinition};
-use ridx_syntax::SyntaxKind as K;
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -54,16 +55,29 @@ fn same(a: &ResolvedDefinition<'_>, b: &ResolvedDefinition<'_>) -> bool {
 /// Some shards have references but no impl definitions. Resolve both names in the unit of the header.
 fn from_references<'a>(texts: &Texts<'a>, table: &ImplTable, def: &ResolvedDefinition<'_>, up: bool, mut add: impl FnMut(Item<'a>)) {
     let ws = texts.ws;
+    let by_name = if up { &table.by_target_short } else { &table.by_trait_short };
+    let recorded: HashSet<_> = by_name
+        .get(def.name)
+        .into_iter()
+        .flatten()
+        .map(|&idx| {
+            let imp = &table.impls[idx as usize];
+            (imp.file_id, imp.line)
+        })
+        .collect();
     for usage in ws.find_references(def.path) {
         let path = usage.resolved_path();
         let Some(file) = path.to_str() else { continue };
-        if texts.files.contains_key(file) || table.file_ids.contains_key(file) {
+        if texts.files.contains_key(file) {
+            continue;
+        }
+        if table.file_ids.get(file).is_some_and(|id| recorded.contains(&(*id, usage.span.start_line()))) {
             continue;
         }
         let (Some(tr), Some(ty)) = table.get_or_parse_fallback_line(file, usage.span.start_line(), (None, None)) else { continue };
         let header = format!("<{ty} as {tr}>");
         for (unit, _) in ws.resolved_reader_file_ids(file) {
-            let Some((ty, tr)) = ws.impl_ends(unit, &header) else { continue };
+            let Some((Some(ty), tr)) = ws.impl_ends(unit, &header) else { continue };
             let (this, other) = if up { (ty, tr) } else { (tr, ty) };
             if same(&this, def) {
                 add(Ok(other));
@@ -88,6 +102,43 @@ fn changed_headers(moved: &Moved) -> HashSet<u32> {
     changed
 }
 
+fn parameter(tree: &SyntaxTree<'_>, node: NodeId, ty: &str) -> bool {
+    let Some(generics) = tree.child(node, K::GenericParamList) else { return false };
+    tree.children(generics).filter(|&n| tree.kind(n) == K::TypeParam).filter_map(|n| tree.child(n, K::Name)).any(|n| &tree.src[tree.range(n)] == ty)
+}
+
+fn site(tree: &SyntaxTree<'_>, node: NodeId, uri: &str, parent: &Value, text: &str, base: usize) -> Option<Value> {
+    let ty = self_type_of(tree, node)?;
+    let span = range(place_at(text, base + ty.start), place_at(text, base + ty.end));
+    Some(json!({"name":&tree.src[ty],"kind":23,"uri":uri,"range":span,"selectionRange":span,"data":{"implSite":true,"parent":parent}}))
+}
+
+/// Compiler anchors can be on any line of the header.
+fn written_types(text: &str, uri: &str, parent: &Value) -> BTreeMap<u32, (bool, Value)> {
+    let tree = ridx_syntax::parse(text);
+    let mut all = BTreeMap::new();
+    let mut collect = |tree: &SyntaxTree<'_>, base| {
+        for node in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl) {
+            let Some(value) = site(tree, node, uri, parent, text, base) else { continue };
+            let generic = parameter(tree, node, value["name"].as_str().unwrap_or_default());
+            let start = place_at(text, base + tree.range(node).start).0;
+            let end = tree.child(node, K::ItemList).map_or(start, |body| place_at(text, base + tree.range(body).start).0);
+            for line in start..=end {
+                all.insert(line, (generic, value.clone()));
+            }
+        }
+    };
+    collect(&tree, 0);
+    // Tokio's cfg_net! takes whole items. Only an indexed impl can select a site here.
+    for call in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::MacroCall) {
+        let Some(tokens) = tree.child(call, K::TokenTree) else { continue };
+        let bytes = tree.range(tokens);
+        let Some(inner) = text.get(bytes.start + 1..bytes.end.saturating_sub(1)).filter(|s| s.contains("impl")) else { continue };
+        collect(&ridx_syntax::parse(inner), bytes.start + 1);
+    }
+    all
+}
+
 impl IndexView {
     pub(super) fn prepare_type(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let Items { value, files, .. } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
@@ -105,6 +156,9 @@ impl IndexView {
 
     pub(super) fn related(&mut self, msg: &Value, mut world: World<'_>, up: bool, handler: &Handler<'_>) -> LspResult<Value> {
         let item = &msg["params"]["item"];
+        if item["data"]["implSite"] == true {
+            return Ok(if up && item["data"]["parent"]["kind"] == 11 { json!([item["data"]["parent"]]) } else { json!([]) });
+        }
         let Some((ws, at)) = world.mr.item_ws(msg).zip(place(&item["selectionRange"]["start"])) else {
             return self.items(msg, world, handler);
         };
@@ -113,6 +167,9 @@ impl IndexView {
         files.extend(changed.moved.iter().filter(|(file, _)| world.ov.get(file).is_none()).cloned());
         let asked = Asked::of(msg);
         let text = text_of(&asked, &mut world);
+        if ws.resolved_reader_file_ids(&asked.file).is_empty() {
+            files.entry(asked.file.clone()).or_insert_with(|| std::sync::Arc::new(Moved::unindexed(text.clone())));
+        }
         let texts = Texts { ws, now: world.ov, files: &files };
         let byte = byte_at(&text, at);
         let Some(token) = raw_names::token_at(&text, byte) else { return Ok(json!([])) };
@@ -129,6 +186,7 @@ impl IndexView {
             return Ok(json!([]));
         };
         let mut results = BTreeMap::new();
+        let mut sites = Vec::new();
         let mut conv = of_index(&files);
         let mut add = |other| {
             if let Some(value) = show(other, &texts, &mut conv, world.conv) {
@@ -144,6 +202,7 @@ impl IndexView {
             from_references(&texts, &table, def, up, &mut add);
             let by_name = if up { &table.by_target_short } else { &table.by_trait_short };
             let mut headers = BTreeMap::new();
+            let mut sources = BTreeMap::new();
             for &idx in by_name.get(def.name).into_iter().flatten() {
                 let imp = &table.impls[idx as usize];
                 let file = &table.files[imp.file_id as usize];
@@ -155,9 +214,31 @@ impl IndexView {
                 let (unit, offset) = table.origins[idx as usize];
                 let path = ws.readers()[unit as usize].get_str(offset);
                 let Some((ty, tr)) = ws.impl_ends(unit as usize, path) else { continue };
-                let (this, other) = if up { (ty, tr) } else { (tr, ty) };
-                if same(&this, def) {
-                    add(Ok(other));
+                if (up && !ty.as_ref().is_some_and(|ty| same(ty, def))) || (!up && !same(&tr, def)) {
+                    continue;
+                }
+                if ty.is_none() || WorkspaceIndex::impl_paths(path).is_some_and(|(name, _)| !name.contains("::")) {
+                    let Some(file) = file.to_str() else { continue };
+                    let mut line = imp.line.saturating_sub(1);
+                    if let Some(moved) = files.get(file) {
+                        let Some(now) = moved.line_now(line) else { continue };
+                        line = now;
+                    }
+                    let written =
+                        sources.entry(imp.file_id).or_insert_with(|| texts.text_now(file).map(|text| written_types(&text, &uri_of(file, texts.now), item)).unwrap_or_default());
+                    if let Some((generic, value)) = written.get(&line) {
+                        if *generic || ty.is_none() {
+                            if !up {
+                                sites.push(value.clone());
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if up {
+                    add(Ok(tr));
+                } else if let Some(ty) = ty {
+                    add(Ok(ty));
                 }
             }
         }
@@ -168,17 +249,27 @@ impl IndexView {
             }
             let tree = ridx_syntax::parse(text);
             for node in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl) {
-                let Some((ty, Some(tr))) = header_of(&tree, node) else { continue };
-                let (this, other) = if up { (ty, tr) } else { (tr, ty) };
-                let matches = match (texts.target_at(file, text, this.start), &target) {
+                let Some(tr) = trait_in_header(&tree, node) else { continue };
+                let ty = header_of(&tree, node).map(|(ty, _)| ty).filter(|ty| !parameter(&tree, node, &text[ty.clone()]));
+                let (this, other) = if up { (ty, Some(tr)) } else { (Some(tr), ty) };
+                let Some(this) = this else { continue };
+                let resolve = |at| if moved.is_unindexed { texts.named_at(file, text, at) } else { texts.target_at(file, text, at) };
+                let matches = match (resolve(this.start), &target) {
                     (Some(Ok(a)), Ok(b)) => same(&a, b),
                     (Some(Err(a)), Err(b)) => (&a.file, a.line, a.col) == (&b.file, b.line, b.col),
                     _ => false,
                 };
-                if let Some(end) = matches.then(|| texts.target_at(file, text, other.start)).flatten() {
-                    add(end);
+                if matches {
+                    if let Some(end) = other.and_then(|other| resolve(other.start)) {
+                        add(end);
+                    } else if !up {
+                        sites.extend(site(&tree, node, &uri_of(file, texts.now), item, text, 0));
+                    }
                 }
             }
+        }
+        for site in sites {
+            results.insert((site["uri"].as_str().unwrap_or_default().to_owned(), place(&site["selectionRange"]["start"])), site);
         }
         Ok(Value::Array(results.into_values().collect()))
     }

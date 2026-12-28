@@ -23,34 +23,6 @@ use std::collections::{HashMap, HashSet};
 type SeenLoc = (String, u32, u32);
 
 impl WorkspaceIndex {
-    /// Paths used to look up the nominal ends of an impl, before resolving them in their unit.
-    pub fn impl_paths(path: &str) -> Option<(&str, &str)> {
-        let (tr, ty) = parse_impl_def_path(path);
-        Some((strip_tail_generics(ty), strip_tail_generics(tr?)))
-    }
-
-    /// The nominal type and trait of a compiler-recorded impl. A relative path belongs to the unit that wrote it.
-    pub fn impl_ends(&self, unit: usize, path: &str) -> Option<(ResolvedDefinition<'_>, ResolvedDefinition<'_>)> {
-        let reader = self.readers.get(unit)?;
-        let (ty, tr) = Self::impl_paths(path)?;
-        let resolve = |path: &str, is_trait: bool| {
-            let accepts = |kind| if is_trait { kind == DefKind::Trait } else { matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Union) };
-            let mut local = reader.definitions_at_path(path).filter(|(_, d)| !d.is_reexport() && accepts(DefKind::from(d.kind)));
-            if let Some((id, _)) = local.next() {
-                return local.next().is_none().then(|| self.definition_by_number(unit, id)).flatten();
-            }
-            if !path.contains("::") {
-                let root = format!("{}::{path}", reader.crate_name());
-                if let Some((id, _)) = reader.definitions_at_path(&root).find(|(_, d)| accepts(DefKind::from(d.kind))) {
-                    return self.definition_by_number(unit, id);
-                };
-            }
-            let full = reader.complete(path);
-            self.find_definition_by_path(&full).map(|d| self.trait_over_derive(d)).filter(|d| accepts(d.kind) && self.full_path(d) == full)
-        };
-        Some((resolve(ty, false)?, resolve(tr, true)?))
-    }
-
     /// Returns true if any workspace shard contains compiler-emitted `DefKind::Impl` definitions.
     pub fn has_compiler_impl_defs(&self) -> bool {
         self.readers.iter().enumerate().any(|(i, r)| !self.is_reader_external(i) && r.definitions().iter().any(|d| DefKind::from(d.kind) == DefKind::Impl))

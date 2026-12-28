@@ -99,3 +99,60 @@ fn first_impl_in_the_editor() {
     check(&mut e, &file, "struct |Circle", true, &[(&file, "Draw", 0)]);
     check(&mut e, &file, "trait |Draw", false, &[(&file, "Circle", 1)]);
 }
+
+#[test]
+fn trait_implementations_without_a_nominal_definition() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Read {}
+impl Read for &[u8] {}
+impl<T> Read for &mut T {}
+impl Read for (u32, u16) {}
+impl Read for str {}
+impl Read for f32 {}
+pub trait Build {}
+impl<T: Default> Build for T {}
+pub struct T;
+";
+    let Some(mut e) = Edited::with("ridx_non_nominal", lib) else { return };
+    let file = e.lib.clone();
+    let types = [(&*file, "&[u8]", 1), (&file, "&mut T", 2), (&file, "(u32, u16)", 3), (&file, "str", 4), (&file, "f32", 5)];
+    check(&mut e, &file, "trait |Read", false, &types);
+    check(&mut e, &file, "trait |Build", false, &[(&file, "T", 7)]);
+    check(&mut e, &file, "struct |T", true, &[]);
+    e.edit(&file, &format!("{lib}impl Read for\n    [u8; {{ 2 + 2 }}] {{}}\n"));
+    let mut more = types.to_vec();
+    more.push((&file, "[u8; { 2 + 2 }]", 10));
+    check(&mut e, &file, "trait |Read", false, &more);
+}
+
+#[test]
+fn an_impl_in_a_macro_argument() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Read {}\nmacro_rules! net { ($i:item) => { $i } }\nnet! {\n    impl Read for str {}\n}\n";
+    let Some(mut e) = Edited::with("ridx_impl_in_macro", lib) else { return };
+    let file = e.lib.clone();
+    check(&mut e, &file, "trait |Read", false, &[(&file, "str", 3)]);
+}
+
+#[test]
+fn a_trait_next_to_the_import_of_its_derive() {
+    let _lock = lock_indexer_test();
+    let lib = "#[macro_export] macro_rules! make { () => {} }
+pub mod world {
+    pub use crate::make as FromWorld;
+    pub trait FromWorld {}
+}
+";
+    let app = "pub struct State;\nimpl alpha::world::FromWorld for State {}\n";
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers=['alpha','beta']\nresolver='2'\n"),
+        ("alpha/Cargo.toml", PACKAGE),
+        ("alpha/src/lib.rs", lib),
+        ("beta/Cargo.toml", "[package]\nname='beta'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nalpha={path='../alpha'}\n"),
+        ("beta/src/lib.rs", app),
+    ];
+    let Some(mut e) = Edited::of_files("ridx_imported_derive", &files) else { return };
+    let (decl, app) = (e.lib.clone(), e.shapes.clone());
+    check(&mut e, &app, "struct |State", true, &[(&decl, "FromWorld", 3)]);
+    check(&mut e, &decl, "trait |FromWorld", false, &[(&app, "State", 0)]);
+}

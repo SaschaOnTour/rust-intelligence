@@ -16,6 +16,7 @@ mod by_macros;
 mod cross_definition;
 pub(crate) mod decl_lookup;
 mod exact_symbols;
+mod impl_ends;
 mod impl_lookup;
 pub(crate) mod impl_parse;
 mod in_macros;

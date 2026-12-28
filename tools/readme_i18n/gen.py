@@ -104,6 +104,15 @@ def render(code, t):
 - {t['why2']}
 - {t['why3']}
 
+## {t['h_used']}
+
+| {t['used_th'][0]} | {t['used_th'][1]} |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | {t['rustqual'].replace('[CI]', '[CI](https://github.com/SaschaOnTour/rustqual/pull/94)')} |
+| **[prod-code](https://github.com/alex09x/prod-code)** | {t['prod_code']} |
+
+{t['share']}(https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
+
 ## {t['h_measured']}
 
 {t['measured']}

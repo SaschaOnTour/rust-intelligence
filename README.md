@@ -95,6 +95,15 @@ If a desktop editor cannot find `ridx`, give it the full path from `which ridx`.
 - **Unsaved edits** live in memory. Pausing while you type no longer starts the compiler.
   A tool that needs compiler coverage of an edit can request [`minVersion`](docs/integration.md).
 
+## Used by
+
+| Project | How it uses ridx |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | Uses `ridx scip` in [CI](https://github.com/SaschaOnTour/rustqual/pull/94) and release checks to find unused functions, unused types and fields that are never read. |
+| **[prod-code](https://github.com/alex09x/prod-code)** | Runs `ridx lsp` on a remote machine to find definitions and references in Rust code. |
+
+[Tell us how you use ridx](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
+
 ## Measured
 
 The same editor session against both servers: 40 files of each repository opened one by one, with

@@ -31,6 +31,13 @@ a:hover { color: var(--amber); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
 .row-wrap { display: flex; flex-wrap: wrap; gap: 16px; }
 
+.users-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; }
+.user-card { flex: 1 1 320px; padding: 24px; color: var(--ink); }
+.user-card .mono { float: right; font-size: 14px; line-height: 24px; }
+.user-card h3 span { color: var(--mute); font-size: 16px; }
+.user-card p { margin: 12px 0 0; color: #b3bfd1; line-height: 1.55; }
+.user-card:is(:hover, :focus-visible) { border-color: var(--amber); }
+
 /* brand */
 .wm { font-family: "JetBrains Mono", monospace; font-weight: 800; letter-spacing: -.04em; line-height: 1; color: var(--ink); }
 .lockup { display: flex; align-items: center; gap: 16px; }

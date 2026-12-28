@@ -86,7 +86,9 @@ fn kind_of(texts: &Texts<'_>, found: &Found<'_>) -> DefKind {
 }
 
 fn is_type(texts: &Texts<'_>, found: &Found<'_>) -> bool {
-    type_item(kind_of(texts, found))
+    let kind = kind_of(texts, found);
+    // `V {}` can be a variant that a glob brings, and has the names of types.
+    type_item(kind) || kind == DefKind::Variant
 }
 
 /// Whether it can stand in an expression. Record structs have no constructor in the value namespace.

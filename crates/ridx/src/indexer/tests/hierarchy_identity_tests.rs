@@ -101,6 +101,17 @@ fn first_impl_in_the_editor() {
 }
 
 #[test]
+fn edited_reference_and_slice_impls_are_not_impls_of_the_element() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Draw {}\npub struct Foo;\n";
+    let Some(mut e) = Edited::with("ridx_outer_type", lib) else { return };
+    let file = e.lib.clone();
+    e.edit(&file, &format!("{lib}impl Draw for &Foo {{}}\nimpl Draw for [Foo] {{}}\n"));
+    check(&mut e, &file, "trait |Draw", false, &[(&file, "&Foo", 2), (&file, "[Foo]", 3)]);
+    check(&mut e, &file, "struct |Foo", true, &[]);
+}
+
+#[test]
 fn trait_implementations_without_a_nominal_definition() {
     let _lock = lock_indexer_test();
     let lib = "pub trait Read {}

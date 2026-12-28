@@ -53,7 +53,9 @@ fn same(a: &ResolvedDefinition<'_>, b: &ResolvedDefinition<'_>) -> bool {
 }
 
 /// Some shards have references but no impl definitions. Resolve both names in the unit of the header.
-fn from_references<'a>(texts: &Texts<'a>, table: &ImplTable, def: &ResolvedDefinition<'_>, up: bool, mut add: impl FnMut(Item<'a>)) {
+fn from_references<'a>(texts: &Texts<'a>, table: &ImplTable, def: &ResolvedDefinition<'_>, up: bool, item: &Value, mut add: impl FnMut(Item<'a>)) -> Vec<Value> {
+    let mut sites = Vec::new();
+    let mut written = BTreeMap::new();
     let ws = texts.ws;
     let by_name = if up { &table.by_target_short } else { &table.by_trait_short };
     let recorded: HashSet<_> = by_name
@@ -74,16 +76,33 @@ fn from_references<'a>(texts: &Texts<'a>, table: &ImplTable, def: &ResolvedDefin
         if table.file_ids.get(file).is_some_and(|id| recorded.contains(&(*id, usage.span.start_line()))) {
             continue;
         }
-        let (Some(tr), Some(ty)) = table.get_or_parse_fallback_line(file, usage.span.start_line(), (None, None)) else { continue };
-        let header = format!("<{ty} as {tr}>");
-        for (unit, _) in ws.resolved_reader_file_ids(file) {
-            let Some((Some(ty), tr)) = ws.impl_ends(unit, &header) else { continue };
-            let (this, other) = if up { (ty, tr) } else { (tr, ty) };
-            if same(&this, def) {
-                add(Ok(other));
-            }
+        let line = usage.span.start_line();
+        if table.get_or_parse_fallback_line(file, line, (None, None)).0.is_none() {
+            continue;
+        }
+        let Some((text, headers)) = written.entry(path.clone()).or_insert_with(|| {
+            let text = texts.text_now(file)?;
+            let headers = written_types(&text, &uri_of(file, texts.now), item);
+            Some((text, headers))
+        }) else {
+            continue;
+        };
+        let Some(header) = headers.get(&line.saturating_sub(1)) else { continue };
+        let resolve = |at| {
+            let (line, col) = super::visibilities::line_and_col(text, at);
+            ws.find_definition_at(file, line + 1, col).map(Ok).or_else(|| texts.target_at(file, text, at))
+        };
+        let (this, other) = if up { (header.ty, Some(header.tr)) } else { (Some(header.tr), header.ty) };
+        if !matches!(this.and_then(resolve), Some(Ok(ref d)) if same(d, def)) {
+            continue;
+        }
+        if let Some(end) = other.and_then(resolve) {
+            add(end);
+        } else if !up {
+            sites.push(header.value.clone());
         }
     }
+    sites
 }
 
 /// An edit can change either end of a multiline header while leaving the first line intact.
@@ -113,18 +132,36 @@ fn site(tree: &SyntaxTree<'_>, node: NodeId, uri: &str, parent: &Value, text: &s
     Some(json!({"name":&tree.src[ty],"kind":23,"uri":uri,"range":span,"selectionRange":span,"data":{"implSite":true,"parent":parent}}))
 }
 
+fn nominal(tree: &SyntaxTree<'_>, node: NodeId) -> Option<usize> {
+    // Only a path names the self type. The Foo in [Foo] names its element.
+    let outer = tree.children(node).filter(|&n| tree.kind(n).is_type()).last()?;
+    if tree.kind(outer) != K::PathType {
+        return None;
+    }
+    let (ty, _) = header_of(tree, node)?;
+    (!parameter(tree, node, &tree.src[ty.clone()])).then_some(ty.start)
+}
+
+#[derive(Clone)]
+struct Header {
+    ty: Option<usize>,
+    tr: usize,
+    value: Value,
+}
+
 /// Compiler anchors can be on any line of the header.
-fn written_types(text: &str, uri: &str, parent: &Value) -> BTreeMap<u32, (bool, Value)> {
+fn written_types(text: &str, uri: &str, parent: &Value) -> BTreeMap<u32, Header> {
     let tree = ridx_syntax::parse(text);
     let mut all = BTreeMap::new();
     let mut collect = |tree: &SyntaxTree<'_>, base| {
         for node in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl) {
             let Some(value) = site(tree, node, uri, parent, text, base) else { continue };
-            let generic = parameter(tree, node, value["name"].as_str().unwrap_or_default());
+            let Some(tr) = trait_in_header(tree, node) else { continue };
+            let header = Header { ty: nominal(tree, node).map(|at| base + at), tr: base + tr.start, value };
             let start = place_at(text, base + tree.range(node).start).0;
             let end = tree.child(node, K::ItemList).map_or(start, |body| place_at(text, base + tree.range(body).start).0);
             for line in start..=end {
-                all.insert(line, (generic, value.clone()));
+                all.insert(line, header.clone());
             }
         }
     };
@@ -199,7 +236,7 @@ impl IndexView {
                 return Ok(json!([]));
             }
             let table = get_or_build_impl_table(ws);
-            from_references(&texts, &table, def, up, &mut add);
+            sites.extend(from_references(&texts, &table, def, up, item, &mut add));
             let by_name = if up { &table.by_target_short } else { &table.by_trait_short };
             let mut headers = BTreeMap::new();
             let mut sources = BTreeMap::new();
@@ -226,10 +263,10 @@ impl IndexView {
                     }
                     let written =
                         sources.entry(imp.file_id).or_insert_with(|| texts.text_now(file).map(|text| written_types(&text, &uri_of(file, texts.now), item)).unwrap_or_default());
-                    if let Some((generic, value)) = written.get(&line) {
-                        if *generic || ty.is_none() {
+                    if let Some(header) = written.get(&line) {
+                        if header.ty.is_none() || ty.is_none() {
                             if !up {
-                                sites.push(value.clone());
+                                sites.push(header.value.clone());
                             }
                             continue;
                         }
@@ -250,17 +287,17 @@ impl IndexView {
             let tree = ridx_syntax::parse(text);
             for node in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl) {
                 let Some(tr) = trait_in_header(&tree, node) else { continue };
-                let ty = header_of(&tree, node).map(|(ty, _)| ty).filter(|ty| !parameter(&tree, node, &text[ty.clone()]));
-                let (this, other) = if up { (ty, Some(tr)) } else { (Some(tr), ty) };
+                let ty = nominal(&tree, node);
+                let (this, other) = if up { (ty, Some(tr.start)) } else { (Some(tr.start), ty) };
                 let Some(this) = this else { continue };
                 let resolve = |at| if moved.is_unindexed { texts.named_at(file, text, at) } else { texts.target_at(file, text, at) };
-                let matches = match (resolve(this.start), &target) {
+                let matches = match (resolve(this), &target) {
                     (Some(Ok(a)), Ok(b)) => same(&a, b),
                     (Some(Err(a)), Err(b)) => (&a.file, a.line, a.col) == (&b.file, b.line, b.col),
                     _ => false,
                 };
                 if matches {
-                    if let Some(end) = other.and_then(|other| resolve(other.start)) {
+                    if let Some(end) = other.and_then(resolve) {
                         add(end);
                     } else if !up {
                         sites.extend(site(&tree, node, &uri_of(file, texts.now), item, text, 0));

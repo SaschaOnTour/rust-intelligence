@@ -108,6 +108,15 @@ pub fn find_declaration_ident_col(line: &str, target_name: &str, target_kind: De
     Some(line[..at].chars().count() as u32 + 1)
 }
 
+/// The line and the column of the name `target_name` of what is declared at `place`: there, or behind it where that is the start of the whole declaration.
+pub fn declaration_ident_at(lines: &[&str], place: (u32, u32), target_name: &str, target_kind: DefKind) -> Option<(u32, u32)> {
+    let written = lines.get(place.0.saturating_sub(1) as usize).and_then(|line| extract_ident_at_col(line, place.1));
+    if written.is_some_and(|name| raw_names::is_token_of(name, target_name)) {
+        return Some(place);
+    }
+    find_declaration_ident_in_lines(lines, place.0, target_name, target_kind)
+}
+
 /// Locates (line_1based, col_1based) of `target_name` in multiline declaration text.
 pub fn find_declaration_ident_in_lines(lines: &[&str], start_line_1based: u32, target_name: &str, target_kind: DefKind) -> Option<(u32, u32)> {
     let start_idx = start_line_1based.saturating_sub(1) as usize;

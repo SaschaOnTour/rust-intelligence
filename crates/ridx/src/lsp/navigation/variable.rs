@@ -140,5 +140,14 @@ impl Known for Indexed<'_> {
 /// The places of the variable at `line` and `col` of `document`, in their order; none when that is no variable. What a macro does with a
 /// name in its call the index `ws` knows, where the call was compiled.
 pub(in crate::lsp) fn variable_places(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, line: u32, col: u32) -> Vec<Span> {
-    document.local_binding_references(line, col, &Indexed { ws, document, files: OnceCell::new(), compiled: RefCell::default() })
+    let indexed = Indexed { ws, document, files: OnceCell::new(), compiled: RefCell::default() };
+    let name = raw_names::token_at(&document.text, document.line_char_col_to_byte(line, col));
+    let is_constant = name.zip(ws).is_some_and(|(name, ws)| {
+        let place = indexed.before(name.start);
+        place.is_some_and(|place| ws.is_constant_at(indexed.files(ws), place, raw_names::of_token(&document.text[name])))
+    });
+    if is_constant {
+        return Vec::new();
+    }
+    document.local_binding_references(line, col, &indexed)
 }

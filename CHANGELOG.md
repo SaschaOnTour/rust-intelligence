@@ -14,6 +14,17 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- A rename of a variable that a pattern declares by the name of a field, asked at a use of it. In `if let Shape::Rect { w, .. } = shape`, `while let`, `for` and `matches!` the pattern became `Shape::Rect { width, .. }`, and the code did not compile. It becomes `Shape::Rect { w: width, .. }`.
+- In a function under `#[tokio::test]` the first word of the last statement stands for what the text has there. Go to Definition, hover and a rename took it for the code that the attribute puts at this place, and led into Tokio.
+- A field in a struct with a derive that reads it into a variable of its name, as that of `clap` does. Asked where the field is declared, references gave none and a rename changed the declaration alone. So it was with a struct that a derive makes a `ConfigBuilder` of.
+- `use life::Life;` can bring a struct and a function. A rename changed one of the two and the `use`, so the other one was not found any more. Both are renamed now. A module or an item of a dependency stays as it is. Where code uses one by the same `use` as the function, the rename is refused.
+- A rename that is asked in another file, or by the command line, left names in the file that declares the item: one behind the path of another module, as `b::Life` in `lib.rs` with `pub use crate::a::Life;` in its `mod b`, and one right before an operator, as in `of.wide!=1`.
+- A pattern can name a constant, `match size { Size { wide: zero } => … }` with `const zero: u8 = 0;`. Asked at such a name in an open file, a rename changed the arm alone, and the pattern declared a variable then.
+- `extern crate a as b;` gives a name like `use a as b;` does, and in the root for all modules. A rename of `b` changed that line alone, or was refused. At `extern crate a;` it is refused, for that name is in `Cargo.toml`.
+- A name that `use … as` gives is renamed in the bodies of macros too, as in `$crate::export::given()`.
+- An exported macro and the module that it is in can have one path. The uses of the module were listed as uses of the macro.
+- A rename of a function that `made!(first);` declares changed the next line with a function and the name `first` instead of the call.
+- A rename is refused when a build script or a macro of a dependency writes the name. It changed the file in `OUT_DIR`, which the next build writes anew.
 - An item in a file that several crates compile is one item. Three tests with `mod common;` compile `tests/common/mod.rs` three times, and each has the items as its own. Find References, Find Implementations, callers, highlights and the counts in hover and code lenses had the uses in one of the tests. A rename changed the shared file and that test, and the other two did not compile any more. The same goes for a module that another package takes in with `#[path]` or has by a link.
 - `crate::setup()` in such a file calls the `setup` of each test. A rename changes all of them, and it is refused when one of them cannot have the new name.
 - A rename of a module changes all lines that lead to its files, by the texts as they are now: the `mod` lines and `#[path]`s of all crates, `include!` and `include_str!`, lines behind a `#[cfg]` that is off, and those of targets that have no index. It moved the file and changed one line. It is refused when a `Cargo.toml` names the file, or when a line reaches it through a link.

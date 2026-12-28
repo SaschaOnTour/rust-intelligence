@@ -114,11 +114,23 @@ impl<'a, 't> Scopes<'a, 't> {
     fn of_name(&self, (number, byte): Place) -> BTreeSet<usize> {
         for (scope, is_module) in self.files[number].scopes_around(byte) {
             let by = self.of_scope((number, scope));
+            if is_module && by.is_empty() {
+                return self.of_roots(number);
+            }
             if is_module || !by.is_empty() || self.imports_in((number, scope)).any(|import| self.brings_in(number, import)) {
                 return by;
             }
         }
         BTreeSet::new()
+    }
+
+    /// Those of `extern crate … as` in the roots of the crates that have the file: they hold in all modules.
+    fn of_roots(&self, number: usize) -> BTreeSet<usize> {
+        let crates: BTreeSet<&str> = self.modules.iter().filter(|(_, (file, _))| *file == number).filter_map(|(path, _)| path.split("::").next()).collect();
+        let roots: Vec<Place> = self.modules.iter().filter(|(path, _)| crates.contains(path.as_str())).map(|&(_, root)| root).collect();
+        let of_crate =
+            |(file, start): Place| self.imports_in((file, start)).filter(|import| import.is_crate).filter_map(move |import| Some((file, import.leaf.alias.as_ref()?.start)));
+        roots.into_iter().flat_map(of_crate).filter_map(|place| self.given.iter().position(|&given| given == place)).collect()
     }
 
     fn imports_in(&self, (number, scope): Place) -> impl Iterator<Item = &Import> {
@@ -283,6 +295,7 @@ impl Parsed<'_> {
                 return found;
             }
         }
-        Vec::new()
+        // `extern crate a as b;` holds in the modules with braces too.
+        self.imports.iter().filter(|import| import.is_crate && import.scope == 0 && import.name().is_some_and(|own| self.text.plain(own) == name)).collect()
     }
 }

@@ -33,8 +33,14 @@ pub enum RenameRefusal {
     NameInMacro { name: String, file: String, line: u32, other: String },
     /// A file that several crates compile has the name, and in one of them it stands for something else.
     NameInSharedFile { name: String, file: String, line: u32, other: String },
+    /// A build script writes the name, and does so again.
+    InGeneratedFile { name: String, file: String, line: u32 },
+    /// A `use` brings something else by the same name, a module and a function say.
+    NameOfTwo { name: String, file: String, line: u32, other: String },
     /// The body of a macro of a dependency has the name.
     NameInOtherMacro { name: String, file: String, line: u32 },
+    /// A macro that is called there declares the item, and no text of the workspace has its name.
+    MadeByMacro { name: String, file: String, line: u32 },
     /// An unindexed Cargo target references a method name shared by multiple in-scope owners.
     UnindexedTargetAmbiguous { name: String, file: String },
 }
@@ -65,8 +71,17 @@ impl RenameRefusal {
             Self::NameInSharedFile { name, file, line, other } => {
                 format!("Cannot rename '{name}': another crate compiles {file} too, and there the name in line {line} stands for {other}")
             }
+            Self::InGeneratedFile { name, file, line } => {
+                format!("Cannot rename '{name}': a build script writes line {line} of {file}, which has the name")
+            }
+            Self::NameOfTwo { name, file, line, other } => {
+                format!("Cannot rename '{name}': the name in line {line} of {file} stands for {other} too")
+            }
             Self::NameInOtherMacro { name, file, line } => {
                 format!("Cannot rename '{name}': a macro of a dependency that is called there has the name in its body, line {line} of {file}")
+            }
+            Self::MadeByMacro { name, file, line } => {
+                format!("Cannot rename '{name}': a macro that is called in line {line} of {file} writes the name")
             }
             Self::UnindexedTargetAmbiguous { name, file } => {
                 format!("Cannot rename symbol '{name}': ambiguous unindexed reference in '{file}'")

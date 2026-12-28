@@ -11,7 +11,7 @@
 //! Single-file and trait-linked rename fallback for standalone unindexed files
 //! that are not part of the precompiled `.ridx` shard set.
 
-use super::ident::{find_declaration_ident_in_lines, ident_places};
+use super::ident::{declaration_ident_at, ident_places};
 use crate::lsp::protocol::{path_to_uri, PositionConverter};
 use crate::overlay::{find_document_matching_identifiers, DocumentOverlay, OverlayManager};
 use ridx_format::raw_names::{columns, of_token};
@@ -100,7 +100,7 @@ pub(super) fn try_prepare_detached_rename(
     let ov = DocumentOverlay::parse_detached(text);
     let target_def = ov.find_definition_at(line_1based, col_1based)?;
     let lines: Vec<&str> = ov.text.lines().collect();
-    let (decl_line, _) = find_declaration_ident_in_lines(&lines, target_def.start_line, &target_def.name, target_def.kind)?;
+    let (decl_line, _) = declaration_ident_at(&lines, (target_def.start_line, target_def.start_col), &target_def.name, target_def.kind)?;
 
     let enclosing_mod = ov
         .document_symbols()
@@ -155,7 +155,7 @@ pub(super) fn collect_detached_rename_edits(
     let ov = DocumentOverlay::parse_detached(text);
     let Some(target_def) = ov.find_definition_at(line_1based, col_1based) else { return Ok(None) };
     let lines: Vec<&str> = ov.text.lines().collect();
-    let Some((decl_line, decl_col)) = find_declaration_ident_in_lines(&lines, target_def.start_line, &target_def.name, target_def.kind) else {
+    let Some((decl_line, decl_col)) = declaration_ident_at(&lines, (target_def.start_line, target_def.start_col), &target_def.name, target_def.kind) else {
         return Ok(None);
     };
 

@@ -48,4 +48,4 @@ pub use parser::{parse, parse_for_offset};
 pub use syntax_kind::SyntaxKind;
 pub use token::{token_at, Token, TokenKind, HAS_ERROR, JOINT_NEXT};
 pub use tree::{NodeId, SyntaxTree};
-pub use use_tree::{use_leaves, use_leaves_in_tokens, UseLeaf};
+pub use use_tree::{leaf_of_extern_crate, use_leaves, use_leaves_in_tokens, UseLeaf};

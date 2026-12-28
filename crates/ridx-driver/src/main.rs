@@ -160,8 +160,8 @@ struct HirVisitor<'tcx> {
     package_root: Option<PathBuf>,
     writer: IndexWriter,
     krate_to_unit: std::collections::HashMap<rustc_span::def_id::CrateNum, String>,
-    // File ID, line, column and exact interned target path, all local to this writer, and whether the target is a macro.
-    seen_refs: std::collections::HashSet<(u32, u32, u32, u32, bool)>,
+    // File ID, line, column and exact interned target path, all local to this writer, and the namespace of the target.
+    seen_refs: std::collections::HashSet<(u32, u32, u32, u32, u8)>,
     /// The names in macro calls that have a type.
     typed_names: std::collections::HashSet<rustc_span::Span>,
     in_macros: in_macros::Known,

@@ -104,6 +104,14 @@ pub(super) fn before_type(text: &str, start: usize, end: usize) -> usize {
     find_code(text, start, |p, d| p >= end || d == 0 && b[p] == b':' && b.get(p + 1) != Some(&b':') && (p == 0 || b[p - 1] != b':')).map_or(end, |p| p.min(end))
 }
 
+/// Whether the `{` at `open` is one of a struct in a pattern, `Size { w, .. }`: behind its `}` stands what ends the pattern, as `is_end` tells, or
+/// the `|` before another one.
+fn is_of_struct(text: &str, open: usize, is_end: impl Fn(usize) -> bool) -> bool {
+    let mut next = block_end(text, open);
+    skip_trivia(text, &mut next);
+    next < text.len() && (is_end(next) || text[next..].starts_with('|') && !text[next..].starts_with("||"))
+}
+
 impl<'a> OverlayParser<'a> {
     /// Opens the pattern scopes that start by `pos` and closes the ones that ended, on `stack`.
     pub(super) fn sync_pattern_scopes(&mut self, pos: usize, stack: &mut Vec<usize>) {
@@ -202,7 +210,9 @@ impl<'a> OverlayParser<'a> {
         if text[p..].starts_with('<') {
             return; // `for<'a>` bounds
         }
-        let Some(in_at) = find_code(text, p, |q, d| d == 0 && (matches!(b[q], b'{' | b';') || word_at(text, q, "in"))).filter(|&q| b[q] == b'i') else {
+        let is_in = |q: usize| word_at(text, q, "in");
+        let is_end = |q: usize| b[q] == b';' || b[q] == b'{' && !is_of_struct(text, q, is_in) || is_in(q);
+        let Some(in_at) = find_code(text, p, |q, d| d == 0 && is_end(q)).filter(|&q| b[q] == b'i') else {
             return; // `impl Trait for Type`
         };
         let Some(brace) = header_body_brace(text, in_at + 2) else { return };
@@ -215,7 +225,8 @@ impl<'a> OverlayParser<'a> {
         let text = self.text;
         let b = text.as_bytes();
         let is_eq = |q: usize| b[q] == b'=' && !matches!(b.get(q + 1), Some(b'=' | b'>')) && !matches!(b[q - 1], b'=' | b'!' | b'<' | b'>');
-        let Some(eq) = find_code(text, pos, |q, d| d == 0 && (matches!(b[q], b'{' | b';') || is_eq(q))).filter(|&q| b[q] == b'=') else { return };
+        let is_end = |q: usize| b[q] == b';' || b[q] == b'{' && !is_of_struct(text, q, is_eq) || is_eq(q);
+        let Some(eq) = find_code(text, pos, |q, d| d == 0 && is_end(q)).filter(|&q| b[q] == b'=') else { return };
         let Some(brace) = header_body_brace(text, eq + 1) else { return };
         let names = pattern_bindings(text, pos, eq);
         // In a let chain (`if let Some(v) = opt && v > 0 {`) the names are seen from the `&&` on.

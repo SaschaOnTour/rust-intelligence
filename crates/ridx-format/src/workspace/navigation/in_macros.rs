@@ -15,7 +15,7 @@ use super::qualified_path::extract_impl_trait;
 use super::renamed_together::Other;
 use super::trait_impl_refs::strip_generics;
 use super::*;
-use crate::format::RefEntry;
+use crate::format::{RefEntry, Written};
 use crate::raw_names::{is_token_of, is_width_of};
 use crate::workspace::RenameRefusal;
 use std::borrow::Cow;
@@ -141,21 +141,35 @@ impl WorkspaceIndex {
                     continue;
                 }
                 let path = reader.get_str(entry.target_path_offset());
-                if entry.written() != crate::format::Written::Name || !is_token_of(path.rsplit("::").next().unwrap_or(path), name) {
+                if entry.written() != Written::Name || !is_token_of(path.rsplit("::").next().unwrap_or(path), name) {
                     continue;
                 }
                 let file = files.entry((idx, span.file_id())).or_insert_with(|| self.path_of_file(idx, reader.get_file(span.file_id())));
-                let kind = DefKind::from(entry.kind);
-                let path = if is_in_item(kind) { Cow::Borrowed(path) } else { reader.complete(path) };
-                let of = reader.get_str(entry.target_file_offset());
-                // Only its place tells which one it is, and another crate can have a file of this name.
-                let of = if is_in_item(kind) { Cow::Owned(self.one_path(self.path_of_file(idx, of))) } else { Cow::Borrowed(of) };
-                let declared_in = self.readers_for_unit_fast(reader.target_unit(entry)).first().copied();
-                let meaning = self.with_crates(Meaning { path, kind, file: of, place: (entry.target_line(), entry.target_col()), crates: [declared_in, None] }, idx);
-                found.entry((file.clone(), span.start_line(), span.start_col())).or_default().push(Found { reader: idx, entry, meaning });
+                found.entry((file.clone(), span.start_line(), span.start_col())).or_default().push(self.found_in_macro(idx, entry));
             }
         }
         found
+    }
+
+    fn found_in_macro<'a>(&'a self, idx: usize, entry: &'a RefEntry) -> Found<'a> {
+        let (reader, kind) = (&self.readers[idx], DefKind::from(entry.kind));
+        let (path, of) = (reader.get_str(entry.target_path_offset()), reader.get_str(entry.target_file_offset()));
+        let path = if is_in_item(kind) { Cow::Borrowed(path) } else { reader.complete(path) };
+        // Only its place tells which one it is, and another crate can have a file of this name.
+        let of = if is_in_item(kind) { Cow::Owned(self.one_path(self.path_of_file(idx, of))) } else { Cow::Borrowed(of) };
+        let declared_in = self.readers_for_unit_fast(reader.target_unit(entry)).first().copied();
+        let meaning = self.with_crates(Meaning { path, kind, file: of, place: (entry.target_line(), entry.target_col()), crates: [declared_in, None] }, idx);
+        Found { reader: idx, entry, meaning }
+    }
+
+    /// The places in the bodies of macros that have `item` by a name which a `use … as` gives it.
+    pub(super) fn given_in_macros<'a>(&'a self, item: &ResolvedDefinition<'a>) -> Vec<WorkspaceReference<'a>> {
+        let (items, mut uses) = (self.items_of_references(item), Vec::new());
+        for idx in (0..self.readers.len()).filter(|&idx| !self.is_reader_external(idx)) {
+            let given = self.readers[idx].names_in_macros().iter().filter(|entry| entry.written() == Written::OtherName && !self.is_outdated((idx, entry.span().file_id())));
+            uses.extend(given.map(|entry| self.found_in_macro(idx, entry)).filter(|found| items.has(&found.meaning)).map(|found| self.reference_in_macro(&found)));
+        }
+        uses
     }
 
     /// The path of `file`, which the shard of reader `idx` has.

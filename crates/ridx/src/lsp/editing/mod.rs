@@ -83,6 +83,7 @@ pub mod actions;
 pub(in crate::lsp) mod alias_again;
 pub(in crate::lsp) mod alias_names;
 pub(in crate::lsp) mod alias_scopes;
+mod alias_uses;
 pub mod apply_registry;
 mod assist_current;
 mod assist_ids;

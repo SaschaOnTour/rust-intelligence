@@ -10,7 +10,7 @@
 
 //! What a `use` brings in, one by one.
 
-use crate::{NodeId, SyntaxTree, Token};
+use crate::{NodeId, SyntaxTree, Token, TokenKind};
 use core::ops::Range;
 
 /// One path of a `use`: `a::b::c as d` of `use a::{b::{c as d, self}, e::*};`.
@@ -29,6 +29,15 @@ pub fn use_leaves(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<UseLeaf> {
     let own = tree.own_tokens(item).find(|(_, token)| token.text(tree.src) == "use").map_or(0, |(_, token)| token.start);
     let tokens = tree.tokens_of(item);
     leaves_of(tree.src, &tokens[tokens.partition_point(|token| token.start < own)..])
+}
+
+/// `extern crate a as b;` as the path of a `use`. None of one without `as`.
+pub fn leaf_of_extern_crate(tree: &SyntaxTree<'_>, node: NodeId) -> Option<UseLeaf> {
+    // Those of an attribute in front are not its own.
+    let own = tree.own_tokens(node).find(|(_, token)| token.kind == TokenKind::Extern)?.1.start;
+    let tokens: Vec<&Token> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia() && token.start >= own).collect();
+    let [_, krate, name, word, alias] = tokens.get(..5)? else { return None };
+    (krate.kind == TokenKind::Crate && word.kind == TokenKind::As).then(|| UseLeaf { path: vec![name.range()], alias: Some(alias.range()), is_glob: false })
 }
 
 /// The paths of each `use …;` in the tokens of `node`, a call such as `cfg_if! { … }`: nothing of it is parsed.
@@ -135,6 +144,10 @@ mod tests {
     #[test]
     fn an_attribute_in_front_can_have_the_word() {
         assert_eq!(leaves("#[cfg_attr(any(), doc(use))]\npub use store::Record as Item;"), ["store::Record as Item"]);
+        let text = "#[cfg_attr(any(), doc(extern crate core as wrong))]\npub extern crate std as r#gen;";
+        let tree = crate::parse(text);
+        let item = tree.children(tree.root()).find(|&item| tree.kind(item) == SyntaxKind::ExternCrate).unwrap();
+        assert_eq!(shown(text, leaf_of_extern_crate(&tree, item).into_iter().collect()), ["std as r#gen"]);
     }
 
     #[test]

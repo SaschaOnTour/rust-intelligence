@@ -16,7 +16,8 @@ use super::qualified_path::extract_impl_trait;
 use super::same_declaration::Places;
 use super::trait_impl_refs::strip_generics;
 use super::*;
-use crate::format::{RefEntry, Span, Written};
+use crate::format::{join_resolving_overlap, RefEntry, Span, Written};
+use crate::paths::is_in_out_dir;
 use crate::raw_names::{is_token_of, of_token};
 use crate::workspace::RenameRefusal;
 use std::borrow::Cow;
@@ -130,25 +131,33 @@ impl WorkspaceIndex {
         let is_declared_in_macro = self.add_renamed_alone(def, &all.in_macros, refs, &mut others)?;
         all.push(def.clone());
         self.add_others(others, refs, &mut all)?;
-        if self.can_be_apart(def.name) {
-            let (mut files, mut places, mut at) = (HashMap::new(), Places::new(self), 0);
-            while let Some(r) = refs.get(at) {
-                at += 1;
-                let place = (r.span.start_line(), r.span.start_col());
-                // A name that a `use … as` gives stays.
-                if r.is_macro_expansion || r.written == Written::OtherName || !places.is_new((r.source_root, r.file), place) {
-                    continue;
+        let can_be_apart = self.can_be_apart(def.name);
+        let (mut files, mut places, mut next, mut at) = (HashMap::new(), Places::new(self), 0, 0);
+        loop {
+            // Those that are brought with it can be brought with more elsewhere.
+            while let Some((brought, _)) = all.renamed.get(next) {
+                next += 1;
+                if self.has_namesake_apart(brought) {
+                    let others = self.brought_with(brought, refs)?;
+                    self.add_others(others, refs, &mut all)?;
                 }
-                let sharing = *files.entry((r.source_root, r.file)).or_insert_with(|| self.sharing(&r.resolved_path()));
-                let mut found: Vec<ResolvedDefinition<'a>> = sharing.iter().flat_map(|&there| self.others_at(there, place, &mut all)).collect();
-                let file = r.resolved_path();
-                if !self.outdated(&file).is_empty() {
-                    let named = sharing.first().map_or(Vec::new(), |&there| self.items_named_at(there, place, def.name));
-                    found.extend(named.iter().flat_map(|item| self.in_older_texts(&file, item)).filter(|other| !all.has(self, other)));
-                }
-                if !found.is_empty() {
-                    self.add_others(found.into_iter().map(|other| (other, file.clone(), place.0)).collect(), refs, &mut all)?;
-                }
+            }
+            let Some(r) = refs.get(at).filter(|_| can_be_apart) else { break };
+            at += 1;
+            let place = (r.span.start_line(), r.span.start_col());
+            // A name that a `use … as` gives stays.
+            if r.is_macro_expansion || r.written == Written::OtherName || !places.is_new((r.source_root, r.file), place) {
+                continue;
+            }
+            let sharing = *files.entry((r.source_root, r.file)).or_insert_with(|| self.sharing(&r.resolved_path()));
+            let mut found: Vec<ResolvedDefinition<'a>> = sharing.iter().flat_map(|&there| self.others_at(there, place, &mut all)).collect();
+            let file = r.resolved_path();
+            if !self.outdated(&file).is_empty() {
+                let named = sharing.first().map_or(Vec::new(), |&there| self.items_named_at(there, place, def.name));
+                found.extend(named.iter().flat_map(|item| self.in_older_texts(&file, item)).filter(|other| !all.has(self, other)));
+            }
+            if !found.is_empty() {
+                self.add_others(found.into_iter().map(|other| (other, file.clone(), place.0)).collect(), refs, &mut all)?;
             }
         }
         if is_declared_in_macro {
@@ -156,7 +165,27 @@ impl WorkspaceIndex {
         } else {
             self.keep_uses_once(def, refs);
         }
+        self.check_not_generated(all.renamed.iter().map(|(def, _)| def), refs)?;
         Ok((all.renamed.into_iter().map(|(def, _)| def).collect(), is_declared_in_macro))
+    }
+
+    /// Refuses what a build script writes: it has the name again after the next build.
+    fn check_not_generated<'d, 'a: 'd>(&'a self, all: impl Iterator<Item = &'d ResolvedDefinition<'a>>, refs: &[WorkspaceReference<'a>]) -> Result<(), RenameRefusal> {
+        let mut seen = HashSet::new();
+        let declared = all.map(|def| (def.source_root, def.file, def.name, def.start_line));
+        let name = |r: &WorkspaceReference<'a>| (r.source_root, r.file, "", r.span.start_line());
+        let mut known = "";
+        for (root, file, own, line) in declared.chain(refs.iter().filter(|r| !r.is_macro_expansion).map(name)) {
+            known = if known.is_empty() { own } else { known };
+            if !seen.insert((root, file)) {
+                continue;
+            }
+            let path = root.map_or_else(|| PathBuf::from(file), |root| join_resolving_overlap(root, Path::new(file)));
+            if is_in_out_dir(&path) {
+                return Err(RenameRefusal::InGeneratedFile { name: known.to_string(), file: path.display().to_string(), line });
+            }
+        }
+        Ok(())
     }
 
     /// Adds those of `others` that are not among `all`. They have to get the new name too, because of the name at the place that each has: a file and a line.
@@ -192,7 +221,27 @@ impl WorkspaceIndex {
         let all = self.declarations_of(def);
         all.iter().try_for_each(|def| self.check_rename_refusal_for_def(def, Some(refs)))?;
         self.expand_for_rename(&all, refs);
-        self.add_renamed_in_macros(def, in_macros, refs, others)
+        self.add_with_macros(def, in_macros, refs, others)
+    }
+
+    /// Adds what the bodies of macros have of `def`. It is refused when a macro of a dependency writes the name.
+    fn add_with_macros<'a>(
+        &'a self,
+        def: &ResolvedDefinition<'a>,
+        in_macros: &InMacros<'a>,
+        refs: &mut Vec<WorkspaceReference<'a>>,
+        others: &mut Vec<Other<'a>>,
+    ) -> Result<bool, RenameRefusal> {
+        let is_declared_in_macro = self.add_renamed_in_macros(def, in_macros, refs, others)?;
+        let file = def.resolved_path();
+        let is_there = || {
+            let written = self.cursor_ident_at(&file.to_string_lossy(), def.start_line, def.start_col);
+            written.is_none_or(|(name, col, _)| col == def.start_col && is_token_of(def.name, &name))
+        };
+        if is_declared_in_macro || !def.is_macro_expansion || is_there() {
+            return Ok(is_declared_in_macro);
+        }
+        Err(RenameRefusal::MadeByMacro { name: def.name.to_string(), file: file.display().to_string(), line: def.start_line })
     }
 
     /// What the name `name` at `place`, a line and a column, stands for in a crate that has the file as `there`.
@@ -208,7 +257,11 @@ impl WorkspaceIndex {
             // `self` is as wide as `util`.
             Written::Unknown => entry.has_name(name) && is_written(),
         };
-        let named = reader.references_at_start(fid, line, col).iter().filter(|entry| !entry.is_macro_expansion() && reader.is_name_reference(entry) && is_named(entry));
+        let there = reader.references_at_start(fid, line, col);
+        let named = there.iter().filter(|entry| !entry.is_macro_expansion() && reader.is_name_reference(entry) && is_named(entry));
+        // An attribute can put code of its own at a name.
+        let is_own = there.iter().any(|entry| !entry.is_macro_expansion() && entry.written() == Written::Name);
+        let named = named.filter(|entry| !is_own || entry.written() != Written::OtherName);
         named.map(|entry| self.finalize_reader_resolution(idx, reader.resolve_ref_definition(entry))).collect()
     }
 
@@ -251,17 +304,18 @@ impl WorkspaceIndex {
 
     /// What a rename of `def` is about: also what the body of a macro declares at the place where it declares `def`, and what other crates have in its place.
     pub fn items_of_rename<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Items<'a> {
-        let renamed = if self.can_be_apart(def.name) { self.add_renamed(def, &mut self.uses_of(def)).ok() } else { None };
+        let renamed = if self.can_be_apart(def.name) || self.has_namesake_apart(def) { self.add_renamed(def, &mut self.uses_of(def)).ok() } else { None };
         let (others, in_macros) = (renamed.map_or(Vec::new(), |(all, _)| all).into_iter().skip(1), self.names_in_macros(def.name));
         others.fold(self.items_renamed_with(def, &in_macros), |all, other| all.with(self.items_renamed_with(&other, &in_macros)))
     }
 
     /// Whether a rename of `def` would be refused. What it changes is only looked for where that can be a reason.
     pub(super) fn check_renamed<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Result<(), RenameRefusal> {
-        if self.can_be_apart(def.name) {
+        if self.can_be_apart(def.name) || self.has_namesake_apart(def) {
             return self.add_renamed(def, &mut self.uses_of(def)).map(|_| ());
         }
         self.declarations_of(def).iter().try_for_each(|def| self.check_rename_refusal_for_def(def, None))?;
-        self.add_renamed_in_macros(def, &self.names_in_macros(def.name), &mut Vec::new(), &mut Vec::new()).map(|_| ())
+        self.check_not_generated(std::iter::once(def), &[])?;
+        self.add_with_macros(def, &self.names_in_macros(def.name), &mut Vec::new(), &mut Vec::new()).map(|_| ())
     }
 }

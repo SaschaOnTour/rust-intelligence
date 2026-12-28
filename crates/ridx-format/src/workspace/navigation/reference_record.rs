@@ -12,6 +12,7 @@
 //! reference without a target unit points at, and the recording of a reference once. And what
 //! the index knows of a name that a rename found by the text.
 
+use super::names_of_two::are_apart;
 use super::*;
 use crate::format::{RefEntry, Written};
 use memmap2::Mmap;
@@ -42,7 +43,9 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
             && ((t_kind == DefKind::Field) != (r_kind == DefKind::Field)
                 || (t_kind == DefKind::Local) != (r_kind == DefKind::Local)
                 || (t_kind == DefKind::TyParam) != (r_kind == DefKind::TyParam)
-                || (t_kind == DefKind::ConstParam) != (r_kind == DefKind::ConstParam))
+                || (t_kind == DefKind::ConstParam) != (r_kind == DefKind::ConstParam)
+                // A module and an exported macro have one path: `crate::parse_quote`.
+                || are_apart(t_kind, r_kind))
         {
             return false;
         }
@@ -133,6 +136,14 @@ impl WorkspaceIndex {
     /// Whether the index has a local variable under the name `name` at this place.
     pub fn is_variable_at(&self, files: &[(usize, u32)], place: (u32, u32), name: &str) -> bool {
         self.named_at(files, place, name).iter().any(|(kind, _)| *kind == DefKind::Local)
+    }
+
+    /// Whether the index has a constant under the name `name` at this place, or a variant or a struct without fields. A pattern can name it, and looks as if it
+    /// declared a variable.
+    pub fn is_constant_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> bool {
+        let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));
+        let kinds: Vec<DefKind> = uses.filter(|r| !r.is_macro_expansion() && r.has_name(name)).map(|r| DefKind::from(r.kind)).collect();
+        !kinds.contains(&DefKind::Local) && kinds.iter().any(|kind| matches!(kind, DefKind::Const | DefKind::Static | DefKind::StructCtor | DefKind::VariantCtor))
     }
 
     /// Where the local variable is declared that the index has under the name `name` at this place: the line and the column of its pattern.

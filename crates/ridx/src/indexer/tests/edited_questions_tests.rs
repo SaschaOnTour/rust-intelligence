@@ -102,8 +102,7 @@ impl Edited {
     }
 
     pub(super) fn with(name: &str, lib_text: &str) -> Option<Self> {
-        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-        Self::of_files(name, &[("Cargo.toml", manifest), ("src/lib.rs", lib_text), ("src/shapes.rs", SHAPES)])
+        Self::of_files(name, &[("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"), ("src/lib.rs", lib_text), ("src/shapes.rs", SHAPES)])
     }
 
     /// A workspace of these files. The first two sources are those that the fields name.
@@ -125,7 +124,10 @@ impl Edited {
     }
 
     pub(super) fn ask(&mut self, method: &str, file: &Path, mark: &str, more: Value) -> Value {
-        let (line, character) = place(&self.texts[file], mark);
+        self.ask_place(method, file, place(&self.texts[file], mark), more)
+    }
+
+    fn ask_place(&mut self, method: &str, file: &Path, (line, character): (u32, u32), more: Value) -> Value {
         let mut params = json!({ "textDocument": { "uri": path_to_uri(file.to_str().unwrap()) }, "position": { "line": line, "character": character } });
         params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         self.server.send(json!({ "method": method, "params": params }))
@@ -133,9 +135,9 @@ impl Edited {
 
     /// The same about the name that starts at byte `at`.
     pub(super) fn ask_at(&mut self, method: &str, file: &Path, at: usize, more: Value) -> Value {
-        let text = &self.texts[file];
-        let mark = format!("{}|{}", &text[..at], &text[at..]);
-        self.ask(method, file, &mark, more)
+        let before = &self.texts[file][..at];
+        let place = (before.matches('\n').count() as u32, before.bytes().rev().take_while(|&byte| byte != b'\n').count() as u32);
+        self.ask_place(method, file, place, more)
     }
 
     /// The lines, from 1, that `value` has places in, by file. They have to spell `name`.

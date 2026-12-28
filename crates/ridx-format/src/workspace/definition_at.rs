@@ -12,6 +12,7 @@
 //! position-sorted `defs_by_pos` table of `UnitMatchIndex`, and its precedence over a reference
 //! enclosing the cursor.
 
+use super::cursor_path::code_before;
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, RefEntry};
 use crate::raw_names::is_token_of;
@@ -85,6 +86,41 @@ impl WorkspaceIndex {
         best.map(|(def, _)| def)
     }
 
+    /// The item, the field or the variant that the text declares by the name at a place where the index has more: a derive can read a field into a variable of its
+    /// name, or make an `OptBuilder` at the `Opt` of a struct. None where it has nothing else. `name`: what the text has there, and the column that it starts at.
+    fn item_by_its_name_at(
+        &self,
+        file: &str,
+        (reader_idx, file_id): (usize, u32),
+        (line, col): (u32, u32),
+        inner_ref: Option<&RefEntry>,
+        name: impl FnOnce() -> Option<(String, u32, u32)>,
+    ) -> Option<&DefEntry> {
+        let reader = &self.readers[reader_idx];
+        let of_line = self.unit_match.defs_in_file_up_to(reader_idx, file_id, line).iter().rev().take_while(|&&(_, start, _)| start == line);
+        let before = of_line.filter_map(|&(_, _, number)| reader.definitions().get(number as usize)).filter(|def| def.span().start_col() <= col);
+        let start = before.clone().map(|def| def.span().start_col()).max()?;
+        let there = before.filter(|def| def.span().start_col() == start);
+        let has_more = there.clone().nth(1).is_some() || inner_ref.is_some_and(|r| (r.span().start_line(), r.span().start_col()) == (line, start));
+        if !has_more {
+            return None;
+        }
+        let (name, from, _) = name()?;
+        let is_item = |kind: DefKind| !matches!(kind, DefKind::Local | DefKind::TyParam | DefKind::ConstParam | DefKind::LifetimeParam | DefKind::Use | DefKind::Impl);
+        let is_it = |def: &&DefEntry| from == start && is_item(DefKind::from(def.kind)) && !def.is_reexport() && is_token_of(&name, reader.get_str(def.name_offset()));
+        let found: Vec<&DefEntry> = there.filter(is_it).collect();
+        // A macro can make a method for a field, and a type for a function.
+        let is_function = |def: &&DefEntry| matches!(DefKind::from(def.kind), DefKind::Fn | DefKind::AssocFn);
+        let is_one = found.iter().any(is_function) && !found.iter().all(is_function) && self.is_function_at(file, line, start) == Some(true);
+        found.into_iter().min_by_key(|def| (def.is_macro_expansion(), is_function(def) != is_one))
+    }
+
+    /// Whether the text of `file` declares a function by the name at a place.
+    fn is_function_at(&self, file: &str, line: u32, start: u32) -> Option<bool> {
+        let text = self.read_source_file(file)?;
+        Some(code_before(&text, line, start).strip_suffix("fn").is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')))
+    }
+
     pub(crate) fn find_indexed_definition_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<ResolvedDefinition<'a>> {
         let (exact, wide, fmod) = self.find_indexed_definition_candidates(file, line, col);
         exact.or(wide).or(fmod)
@@ -116,7 +152,9 @@ impl WorkspaceIndex {
         for &(i, fid) in pairs {
             let reader = &self.readers[i];
             let inner_ref = reader.find_innermost_ref_at_file_id(fid, line, col);
-            let def_inside = inner_ref.and_then(|r| self.definition_inside_reference_at(i, fid, line, col, r));
+            let ident = &mut cursor_ident_cache;
+            let own = self.item_by_its_name_at(file, (i, fid), (line, col), inner_ref, || ident.get_or_insert_with(|| self.cursor_ident_at(file, line, col)).clone());
+            let def_inside = own.or_else(|| inner_ref.and_then(|r| self.definition_inside_reference_at(i, fid, line, col, r)));
             // A definition found only because its span holds the cursor (a function's whole body, a type parameter a
             // macro wrote over its whole invocation), with no reference there.
             let mut enclosing = false;
@@ -197,12 +235,7 @@ impl WorkspaceIndex {
             let def = self.smallest_def_at(unit, reader.find_file_id(&stored)?, line, start, None)?;
             Some(self.finalize_reader_resolution(unit, reader.def_to_resolved(def))).filter(is_it)
         });
-        let is_function = || {
-            let text = self.read_source_file(file)?;
-            let before: String = text.lines().nth(line as usize - 1)?.chars().take(start as usize - 1).collect();
-            Some(before.trim_end().ends_with("fn"))
-        };
-        if declared.is_some() || is_function() != Some(true) {
+        if declared.is_some() || self.is_function_at(file, line, start) != Some(true) {
             return declared;
         }
         units.find_map(|(unit, reader)| {

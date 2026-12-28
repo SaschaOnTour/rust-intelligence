@@ -15,17 +15,19 @@ use super::lock_indexer_test;
 use serde_json::json;
 use std::path::PathBuf;
 
-/// `code` with `new` for each `«name»`, and with both for `«+name»`, a field and its value at once. The other names between `«»` are as they stand.
+/// `code` with `new` for each `«name»`, and with both for `«+name»`, a field and its value at once, or for `«=name»`, the value with the name of a field. The
+/// other names between `«»` are as they stand.
 pub(super) fn with_name(code: &str, name: &str, new: &str) -> String {
     let mut text = String::new();
     let mut rest = code;
     while let Some((before, (marked, after))) = rest.split_once('«').and_then(|(before, rest)| Some((before, rest.split_once('»')?))) {
         // `«Fresh.side»` is the field `side` of `Fresh`.
-        let (both, marked) = marked.strip_prefix('+').map_or((false, marked), |marked| (true, marked));
+        let (both, marked) = marked.strip_prefix(['+', '=']).map_or((None, marked), |rest| (marked.chars().next(), rest));
         let own = marked.rsplit('.').next().unwrap();
         text += before;
         text += &match (marked == name, both) {
-            (true, true) if new != own => format!("{new}: {own}"),
+            (true, Some('+')) if new != own => format!("{new}: {own}"),
+            (true, Some(_)) if new != own => format!("{own}: {new}"),
             (true, _) => new.to_string(),
             (false, _) => own.to_string(),
         };

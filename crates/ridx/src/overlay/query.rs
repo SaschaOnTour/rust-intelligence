@@ -178,7 +178,9 @@ impl DocumentOverlay {
             return None;
         }
         let suffix = strip_leading_whitespace_and_comments(&self.text[ident_end..]);
-        if !is_captured && suffix.starts_with("::") {
+        // In `impl #generics ::core::fmt::Display`, the path starts after the interpolation.
+        let quoted = prefix.ends_with('#') && !self.is_opaque(ident_start) && self.macro_args().quotes.iter().any(|call| call.contains(&ident_start));
+        if !is_captured && !quoted && suffix.starts_with("::") {
             return None;
         }
 
@@ -226,7 +228,7 @@ impl DocumentOverlay {
             let is_later = found.is_none_or(|sym| sym.scope_start_byte < in_call.scope_start_byte);
             is_later && known.is_declared_in_call(&(ident_start..ident_end), in_call, found.is_none() && in_calls.len() == 1)
         });
-        let sym = in_call.or(found).filter(|sym| self.can_name(sym.kind, ident_start..ident_end, suffix, known))?;
+        let sym = in_call.or(found).filter(|sym| (quoted && sym.kind == DefKind::Local) || self.can_name(sym.kind, ident_start..ident_end, suffix, known))?;
         if sym.kind == DefKind::Local && self.is_type_at(ident_start) {
             return None;
         }

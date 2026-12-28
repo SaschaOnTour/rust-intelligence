@@ -174,6 +174,7 @@ pub mod path_answers_tests;
 pub mod path_members_tests;
 mod path_module_tests;
 pub mod pipeline_tests;
+mod quote_binding_tests;
 pub mod raw_name_edit_tests;
 pub mod raw_name_tests;
 mod rename_place_tests;

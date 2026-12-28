@@ -50,6 +50,7 @@ pub struct MacroArgs {
     all: Vec<Argument>,
     /// What is between the brackets of each macro call that is in no other.
     calls: Vec<Range<usize>>,
+    pub(super) quotes: Vec<Range<usize>>,
 }
 
 /// What a macro of the standard library takes.
@@ -253,6 +254,9 @@ impl MacroArgs {
                 });
                 found.all.extend(names.map(|at| Argument { name: tokens.all[at].range(), literal: None, call: None, is_use: false }));
             } else if tokens.is_name(i) && tokens.is(i + 1, T::Bang) && tokens.is_open(i + 2) {
+                if matches!(tokens.all[i].text(text), "quote" | "quote_spanned" | "parse_quote" | "parse_quote_spanned") {
+                    found.quotes.push(tokens.range(i + 2, tokens.closing(i + 2)));
+                }
                 let call = found.call_around(tokens.all[i].range().start).cloned().unwrap_or_else(|| {
                     found.calls.push(tokens.range(i + 2, tokens.closing(i + 2)));
                     found.calls[found.calls.len() - 1].clone()

@@ -249,17 +249,23 @@ fn globs_respect_the_imports_namespace() {
     let _lock = lock_indexer_test();
     let files = [
         ("Cargo.toml", "[package]\nname='spaces'\nversion='0.1.0'\nedition='2021'\n"),
-        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e; mod g; mod h; mod i;\n"),
+        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e; mod g; mod h; mod i; mod j;\n"),
         ("src/a.rs", "pub fn old(){}\npub const OLD:u8=0;\npub static DATA:u8=1;\npub struct Record{pub x:u8}\n"),
-        ("src/b.rs", "pub fn other(){} pub const NEW:u8=2; pub static MORE:u8=3; pub const COUNT:u8=4; pub struct Type{pub y:u8}"),
+        ("src/b.rs", "pub fn other(){} pub const NEW:u8=2; pub static MORE:u8=3; pub const COUNT:u8=4; pub struct UNIT; pub struct Type{pub y:u8}"),
         ("src/c.rs", "use crate::a::*; use crate::b::*;\nfn f(){other();\nlet _=NEW;\nlet _=MORE;}"),
         ("src/d.rs", "use crate::a::*; use crate::b::*; mod x {pub fn Type(){}} use x::Type;\nfn f(_:Type){}"),
         ("src/e.rs", "use crate::a::*; mod x {pub struct invoke{pub x:u8}} use x::invoke; mod y {pub fn invoke(){}} use y::*;\nfn f(){invoke();}"),
         ("src/g.rs", "use crate::a::*; use crate::b::*; struct Array<const N:u8>;\nfn f(_:Array<COUNT>){}"),
-        ("src/h.rs", "pub use crate::b as Taken; pub use crate::b as Seen; mod x {pub struct Taken; pub struct Seen;}"),
+        ("src/h.rs", "pub use crate::b as Taken; pub use crate::b as Seen; mod x {pub struct Taken;}"),
         ("src/i.rs", "use crate::a::*; use crate::h::*; use crate::b::{self as Taken};\nfn f(){Taken::other();}\nfn g(){Seen::other();}"),
+        ("src/j.rs", "use crate::a::*; use crate::b::*;\nfn f(_:Vec<UNIT>){}\nfn g(_:Added){}"),
     ];
     let Some(mut s) = Sample::of("ridx_glob_spaces", &files) else { return };
+    // One that the index does not have yet.
+    s.edit("src/b.rs", format!("{}\npub struct Added;", s.text_of("src/b.rs")));
+    // And one of a new file that nobody has open.
+    std::fs::write(s.root.join("src/k.rs"), "mod inner {pub struct Brought;}\nuse crate::a::*; use inner::*;\nfn h(_:Brought){}\n").unwrap();
+    std::fs::write(s.root.join("src/lib.rs"), format!("{}mod k;\n", s.text_of("src/lib.rs"))).unwrap();
     let uri = path_to_uri(s.root.join("src/a.rs").to_str().unwrap());
     let mut failures = Vec::new();
     for (mark, to, conflict) in [
@@ -271,6 +277,9 @@ fn globs_respect_the_imports_namespace() {
         ("const |OLD", "COUNT", "g.rs:2"),
         ("struct |Record", "Seen", "i.rs:3"),
         ("struct |Record", "Taken", ""),
+        ("const |OLD", "UNIT", ""),
+        ("struct |Record", "Added", "j.rs:3"),
+        ("struct |Record", "Brought", "k.rs:3"),
         ("struct |Record", "other", ""),
         ("fn |old", "Type", ""),
     ] {

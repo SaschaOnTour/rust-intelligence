@@ -145,6 +145,16 @@ fn a_new_module_is_found_by_the_line_that_is_compiled() {
     assert_eq!(project.types("made.rs", &text), ["asked0: char"]);
 }
 
+/// The label is further from the start of the file than what the macro writes is long (issue #206).
+#[test]
+fn a_new_module_with_a_label_in_a_macro() {
+    let _lock = lock_indexer_test();
+    let Some(mut project) = package() else { return };
+    let made = "pub fn made(n: u16) -> u16 {\n    let found = 'a: loop {\n        macro_rules! leave {\n            ($value:expr) => {\n                break 'a $value;\n            };\n        }\n        leave!(n);\n    };\n    found\n}\n";
+    assert_eq!(project.types("made.rs", &format!("// {}\n{made}", "x".repeat(400))), ["found: u16"]);
+    assert_eq!(project.types("lib.rs", &format!("pub mod made;\n{ROOT}pub fn uses() {{\n    let shown = made::made(1);\n}}\n")), ["shown: u16"]);
+}
+
 /// What hover shows for the variable `name` in `file`, which is not open.
 fn hover_on_disk(project: &mut Project, file: &str, name: &str) -> String {
     let path = project.src.join(file);

@@ -357,3 +357,15 @@ fn test_dirty_fn_tracking_on_did_change_overlay() {
     overlay.advance_compiled_baseline(overlay.text.clone());
     assert_eq!(overlay.dirty_fn_stats().dirty_fns_vs_compiled, 0);
 }
+
+#[test]
+fn a_document_outlives_a_panic_in_its_types() {
+    let mut overlay = DocumentOverlay::new("file:///test/kept.rs", "src/kept.rs", 1, "fn one() -> i32 {\n    1\n}\n".into());
+    let two = "fn one() -> i32 {\n    2\n}\n";
+    overlay.update(2, two.into());
+    assert!(overlay.dirty_fn_at_position(2, 5).is_some());
+    overlay.infer_changed(|_, _| panic!("in a test"));
+    assert_eq!((overlay.text.as_str(), overlay.is_dirty(), overlay.dirty_fn_at_position(2, 5).is_none()), (two, true, true));
+    overlay.update(3, two.replace('2', "3"));
+    assert!(overlay.dirty_fn_at_position(2, 5).is_some());
+}

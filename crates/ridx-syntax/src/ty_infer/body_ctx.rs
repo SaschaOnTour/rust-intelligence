@@ -65,8 +65,8 @@ pub struct FnInferResult {
 
 #[derive(Debug)]
 pub(super) struct BreakTarget {
-    pub label_start: u32,
-    pub label_end: u32,
+    /// `'a` of `'a: loop {}`. The name, for a `break` in what a macro wrote is in another text.
+    pub label: Option<Box<str>>,
     pub coercer: BranchCoercer,
     pub break_count: u32,
     pub allow_unlabeled: bool,

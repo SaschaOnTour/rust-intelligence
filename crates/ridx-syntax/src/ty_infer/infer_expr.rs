@@ -15,7 +15,7 @@
 use super::body_ctx::{BreakTarget, Runner};
 use super::db::{CtorShapeKind, TyLangItem};
 use super::expectation::{BranchCoercer, Expectation};
-use super::infer_expr_cf::extract_label_span;
+use super::infer_expr_cf::label_of;
 use super::infer_pat::BindingMode;
 use super::lower_ty::effective_target_def;
 use super::tok_ty_scan::eval_const_uint_expr;
@@ -289,10 +289,10 @@ impl<'a, 's> Runner<'a, 's> {
         } else {
             expectation
         };
-        let label_span = extract_label_span(self.st, block);
-        if let Some((ls, le)) = label_span {
+        let has_label = self.st.child(block, K::Label).is_some();
+        if has_label {
             let coercer = BranchCoercer::new(&mut self.ctx.table, inner_exp);
-            self.ctx.break_stack.push(BreakTarget { label_start: ls, label_end: le, coercer, break_count: 0, allow_unlabeled: false, allow_value: true });
+            self.ctx.break_stack.push(BreakTarget { label: label_of(self.st, block), coercer, break_count: 0, allow_unlabeled: false, allow_value: true });
         }
         let async_ret_var = is_async.then(|| {
             let v = inner_exp.coercion_target(&mut self.ctx.table).unwrap_or_else(|| self.ctx.table.new_ty_var());
@@ -338,7 +338,7 @@ impl<'a, 's> Runner<'a, 's> {
                 res_ty = self.ctx.table.arena.mk_opaque(fut_def, &[out_ty]);
             }
         }
-        if label_span.is_some() {
+        if has_label {
             if let Some(mut bt) = self.ctx.break_stack.pop() {
                 if bt.break_count > 0 {
                     bt.coercer.merge_arm(&mut self.ctx.table, res_ty);

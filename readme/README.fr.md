@@ -1,7 +1,7 @@
-<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
+<!-- translation-source: f16d3f3e7e7677258a1c8db15ebc7fefbdcce377 -->
 
 > [!NOTE]
-> Ceci est une traduction du README anglais au commit [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Ceci est une traduction du README anglais au commit [f16d3f3](https://github.com/alex09x/rust-intelligence/blob/f16d3f3e7e7677258a1c8db15ebc7fefbdcce377/README.md). La version de référence, et la plus à jour, est le [README en anglais](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">

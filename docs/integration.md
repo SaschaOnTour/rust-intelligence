@@ -17,7 +17,7 @@ Status in this document: **available** means implemented and covered by tests (*
 | `ridx def / refs / type-at / hover / symbols / inspect --json` | Scripts and batch jobs. One query per process on a built index; each call loads the index. | available |
 | `ridx index <dir>` | Building or refreshing the index of a Cargo workspace outside a server. | available |
 | `ridx scip <dir> --output <file>` | The index as a SCIP file, for tools that read that format (§11). | available since 0.5.0 |
-| `ridx parse` (source on stdin) | Scripts that look for comments, literals or other tokens. Prints the syntax tree, each node and token with its kind and byte range. Reads no index. The names are ridx's own, not those of `rust-analyzer parse`. | next release |
+| `ridx parse` (source on stdin) | Prints the syntax tree with byte ranges and token text, including whitespace and comments. No index or Cargo project is needed. Node and token names follow ridx’s own syntax tree and can differ from `rust-analyzer parse`. | available since 0.7.1 |
 
 `ridx lsp` accepts rust-analyzer's command-line flags (`--log-file`, `-v`, `--stdio`, ...), so a client
 configured for rust-analyzer can start it unchanged.

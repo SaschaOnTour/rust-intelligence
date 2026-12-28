@@ -1,7 +1,7 @@
-<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
+<!-- translation-source: f16d3f3e7e7677258a1c8db15ebc7fefbdcce377 -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [f16d3f3](https://github.com/alex09x/rust-intelligence/blob/f16d3f3e7e7677258a1c8db15ebc7fefbdcce377/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">

@@ -1,7 +1,7 @@
-<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
+<!-- translation-source: f16d3f3e7e7677258a1c8db15ebc7fefbdcce377 -->
 
 > [!NOTE]
-> 이 문서는 커밋 [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [f16d3f3](https://github.com/alex09x/rust-intelligence/blob/f16d3f3e7e7677258a1c8db15ebc7fefbdcce377/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">

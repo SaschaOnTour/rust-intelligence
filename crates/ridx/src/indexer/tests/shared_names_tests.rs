@@ -176,14 +176,13 @@ fn a_type_with_a_derive_in_a_file_that_is_two_modules() {
 fn a_program_that_a_condition_leaves_out() {
     let _lock = lock_indexer_test();
     let common = "pub struct «Helper» {\n    pub «size»: u32,\n}\npub fn «helper»() -> «Helper» {\n    «Helper» { «size»: 1 }\n}\n";
-    let program = "mod common;\nuse common::«Helper»;\n#[test]\nfn it() {\n    let one = common::«helper»();\n    let _ = (one.size, «Helper» { «size»: 2 });\n}\n";
-    let (here, there) = (program.replace("one.size", "one.«size»").leak(), format!("#![cfg(elsewhere)]\n{program}").leak());
+    let here = "mod common;\nuse common::«Helper»;\n#[test]\nfn it() {\n    let one = common::«helper»();\n    let _ = (one.«size», «Helper» { «size»: 2 });\n}\n";
+    let there = format!("#![cfg(elsewhere)]\n{here}").leak();
     let files = [("src/lib.rs", ""), ("tests/common/mod.rs", common), ("tests/a.rs", here), ("tests/b.rs", there)];
     let Some((mut e, files)) = project_with("ridx_shared_elsewhere_program", &[MANIFEST], &files) else { return };
     assert_renamed_in(&mut e, &files, |file| !file.ends_with("b.rs"), ["Helper", "helper", "size"].into_iter());
-    // The type of a variable in that code is not known.
-    let told = "Some places were not renamed. A `cfg` leaves that code out here, and `size` may be the same there: tests/b.rs:7.";
-    assert!(!e.server.shown.is_empty() && e.server.shown.iter().all(|shown| shown == told), "{:?}", e.server.shown);
+    // The shared helper's return type also identifies the field in the excluded test.
+    assert!(e.server.shown.is_empty(), "{:?}", e.server.shown);
 }
 
 /// The second program has the folder of the first one by a link.

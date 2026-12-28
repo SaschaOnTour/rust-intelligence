@@ -220,7 +220,12 @@ pub(super) struct Uses<'a> {
 impl Uses<'_> {
     /// Whether the code of `file` can name the target: it is in the crate of that, or in one that uses the crate, or has a module since that can be any file.
     pub fn can_be_in(&self, file: &str) -> bool {
-        let has_new_module = || self.texts.files.get(file).and_then(|moved| moved.changed_imports()).is_some_and(|changed| changed.has_new_module);
+        // A new target has no earlier imports to compare. Its #[path] can name another package's source.
+        let has_new_module = || {
+            self.texts.files.get(file).is_some_and(|moved| {
+                (moved.is_unindexed && moved.now.contains("path") && moved.now.contains("mod")) || moved.changed_imports().is_some_and(|changed| changed.has_new_module)
+            })
+        };
         // Of a module each crate has its own.
         self.can_be_in_one(file, &self.texts.ws.readers_of_file(file)) || !self.is_kind(&[DefKind::Mod]) && has_new_module()
     }

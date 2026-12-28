@@ -305,6 +305,19 @@ impl LiveEngine {
         // One that the index has in another unit can have another text in a setting.
         let changed = self.together.changed.iter().flat_map(|changed| changed.iter()).filter(|(_, text)| files.binary_search(&text.file).is_ok());
         let mut found: Vec<Arc<CachedParsed>> = changed.map(|(_, text)| Arc::clone(text)).collect();
+        // The file can be indexed in a sibling test but new to this unit.
+        for &file in &files {
+            let path = canonicalize_cached(&self.src.path_of(file));
+            let Some(units) = self.state.units_of(&self.src, &path) else { continue };
+            if units.iter().any(|&(u, _)| u == tree.krate.0 as usize) || found.iter().any(|known| known.file == file) {
+                continue;
+            }
+            if let Some(text) = self.text_now(&path, open) {
+                let mut parsed = CachedParsed::indexed(file, Arc::clone(&text), super::meta::LineIndex::new(&text), None);
+                parsed.has_indexed_items = false;
+                found.push(Arc::new(parsed));
+            }
+        }
         files.retain(|&file| !self.is_in_index(ws, &canonicalize_cached(&self.src.path_of(file))));
         found.extend(files.into_iter().filter_map(|file| self.new_text(file, open)));
         found

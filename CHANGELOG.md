@@ -12,6 +12,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Rename checks for conflicts with names brought in by glob imports. For example, a type renamed to `String` can hide the standard `String` in a file that imports the type with `use super::*`. A macro and a local variable can still share a name.
 - A test or a program whose library does not compile any more is not compiled against the library as it was before. A call with the arguments that a function takes now was an error `E0061`. A diagnostic request with `minVersion` gets `detail: "notIndexed"` and the libraries to mend, as for a test that never had an index.
 - Rename also checks functions, constants and statics that a glob brings into another module. An explicit import can hide a type while leaving a function of the same name visible, or vice versa.
+- A new test can use a shared module before the next index build. Go to Definition, Find References, Incoming Calls and Rename now follow its imports, including methods and fields.
 
 ## [0.6.1] - 2026-12-28
 

@@ -67,13 +67,45 @@ impl LiveEngine {
         self.add_named_in_std(r_idx, &mut changed, &strays);
         let mut krate = self.map_with(ws, r_idx, &changed, &strays)?;
         for _ in 0..MAX_DEPTH {
-            let Some(found) = krate.new_mod_tree.as_ref().map(|tree| self.find_reached(ws, tree, &changed, open)).filter(|found| !found.is_empty()) else { break };
+            let Some(tree) = krate.new_mod_tree.as_ref() else {
+                break;
+            };
+            let loaded = self.load_module_sources(ws, r_idx, tree);
+            let found = self.find_reached(ws, tree, &changed, open);
+            if found.is_empty() && !loaded {
+                break;
+            }
             changed.extend(found);
             changed.sort_by_key(|text| text.file);
             krate = self.map_with(ws, r_idx, &changed, &strays)?;
         }
         self.dirty_crates.insert(r_idx, krate);
         Some(())
+    }
+
+    /// The module tree has already resolved inline directories, cfg and path attributes.
+    /// A file outside this package may still be in another workspace unit.
+    fn load_module_sources(&mut self, ws: &WorkspaceIndex, unit: usize, tree: &ModuleTree) -> bool {
+        let before = self.src.files.len();
+        for diag in &tree.diagnostics {
+            let ridx_syntax::name_res::mod_tree::ModDiag::UnresolvedModFile { tried_primary, tried_mod_rs, .. } = diag else {
+                continue;
+            };
+            for file in std::iter::once(tried_primary).chain(tried_mod_rs) {
+                let path = ridx_format::canonicalize_best_effort(&self.src.ws_root.join(file));
+                if !path.starts_with(&self.src.canon_root) {
+                    continue;
+                }
+                for (other, _) in ws.resolved_reader_file_ids(&path.to_string_lossy()) {
+                    if other == unit || ws.is_reader_external(other) {
+                        continue;
+                    }
+                    RidxV5ItemDb::view_mut(ws, &mut self.src, &mut self.state).load_crate_sources(other, &mut self.loaded_dirs, &mut self.src_loaded);
+                    break;
+                }
+            }
+        }
+        before != self.src.files.len()
     }
 
     fn map_with(&mut self, ws: &WorkspaceIndex, r_idx: usize, changed: &[Arc<CachedParsed>], strays: &Strays) -> Option<CachedDirtyCrate> {

@@ -20,6 +20,19 @@ use crate::parser::parse;
 use crate::sema_fn::norm_ident;
 use crate::tree::SyntaxTree;
 
+/// Cargo discovers single-file targets and targets in a directory of their own.
+pub(super) fn program(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    if path.ends_with("src/main.rs") {
+        return true;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let targets = |dir: &std::path::Path| ["tests", "examples", "benches", "src/bin"].iter().any(|name| dir.ends_with(name));
+    targets(parent) || path.ends_with("main.rs") && parent.parent().is_some_and(targets)
+}
+
 impl Builder<'_, '_> {
     /// The inner attributes of `file`, a module or the root. `None` when they leave it out, unless it is asked about.
     pub(super) fn attrs_of_file<'t>(&self, file: FileId, st: &SyntaxTree<'t>) -> Option<EffectiveAttrs<'t>> {
@@ -77,11 +90,15 @@ impl Builder<'_, '_> {
             if inner.no_implicit_prelude {
                 flags |= MOD_FLAG_NO_IMPLICIT_PRELUDE;
             }
-            if place.len() == path.len() {
+            let program = program(sources.file_path(file));
+            if program {
+                flags |= super::mod_tree::MOD_FLAG_PROGRAM;
+            }
+            if place.len() == path.len() && !program {
                 flags |= MOD_FLAG_NON_MOD_RS;
             }
             self.scratch_dir.clear();
-            self.scratch_dir.push_str(place);
+            self.scratch_dir.push_str(if program { folder } else { place });
             let module = self.alloc_module(parent, file, of_parent.file, u32::MAX, 0, 0, &own_name, VisKind::Private, flags);
             self.tree.strays.push(file);
             self.in_flight_files.push(file);

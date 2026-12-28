@@ -136,3 +136,33 @@ fn text_only() { println!("name {}", stringify!(name)); }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn only_the_nearest_function_body_owns_a_use() {
+    let _lock = lock_indexer_test();
+    let src="pub const fn name() {}\nfn holder() { let f = holder; }\nfn signature(_: [u8; { let f = name; name(); 0 }]) {}\nfn outer() {\n    fn inner() { let f = name; name(); }\n    let c = || name();\n}\nfn same() { fn nested() { name(); } }\nfn enclosing() { const X: () = name(); }\n";
+    let Some(mut s) = Sample::of("ridx_nearest_caller", &[("Cargo.toml", "[package]\nname='nested'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", src)]) else { return };
+    let mut failures = Vec::new();
+    for edit in [false, true] {
+        if edit {
+            s.edit("src/lib.rs", src.replace("{ ", "{  "));
+        }
+        for (name, inc, want) in [
+            ("holder", true, &["holder"][..]),
+            ("holder", false, &["holder"][..]),
+            ("signature", false, &[][..]),
+            ("outer", false, &["name"][..]),
+            ("inner", false, &["name", "name"][..]),
+            ("enclosing", false, &[][..]),
+            ("same", false, &[][..]),
+            ("nested", false, &["name"][..]),
+            ("name", true, &["inner", "inner", "nested", "outer"][..]),
+        ] {
+            let got = edges(&mut s, name, inc).into_iter().map(|v| v.0).collect::<Vec<_>>();
+            if got != want {
+                failures.push(format!("edited={edit} {name} incoming={inc} {got:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

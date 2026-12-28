@@ -58,7 +58,9 @@ pub(super) fn called_in(text: &str, at: usize) -> Vec<String> {
 fn names_called(tree: &SyntaxTree<'_>, node: NodeId) -> Vec<Range<usize>> {
     let names = tree.tokens_of(node).iter().filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| token.range());
     let args = Arguments::new();
-    names.filter(|name| is_called(tree, name.start) || is_value(tree, name.start, &args)).collect()
+    names
+        .filter(|name| (is_called(tree, name.start) || is_value(tree, name.start, &args)) && crate::lsp::hierarchy::value_use::body_owner(tree, name.start) == Some(node))
+        .collect()
 }
 
 /// The function that byte `at` of `text` is in, as an item of a hierarchy.
@@ -147,7 +149,7 @@ impl IndexView {
                     continue;
                 }
                 let tree = tree.get_or_insert_with(|| ridx_syntax::parse(&text));
-                if !(is_called(tree, bytes.start) || is_value(tree, bytes.start, &args)) {
+                if !(is_called(tree, bytes.start) || is_value(tree, bytes.start, &args)) || crate::lsp::hierarchy::value_use::body_owner(tree, bytes.start).is_none() {
                     continue;
                 }
                 if let Some(caller) = function_around(tree, &uri, bytes.start) {

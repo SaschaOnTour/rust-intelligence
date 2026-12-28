@@ -193,6 +193,51 @@ fn renamed_glob_imports() {
 }
 
 #[test]
+fn glob_competitors_and_prelude_values() {
+    use super::kept_settings_tests::Sample;
+    use crate::lsp::protocol::path_to_uri;
+    let _lock = lock_indexer_test();
+    let files = [
+        ("Cargo.toml", "[package]\nname='imports'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "mod my; mod branches; mod collections; mod values; mod implicit; mod library;\n"),
+        ("src/my.rs", "pub struct Old;\npub struct Record {pub data:u32}\n"),
+        ("src/branches.rs", "mod b {pub struct Choice;} mod c {pub struct Choice;}\nuse crate::my::*;\n#[cfg(not(windows))] use b::*;\n#[cfg(windows)] use c::*;\n#[cfg(not(windows))] fn f(_:Choice){}\n#[cfg(windows)] fn f(_:Choice){}\n"),
+        ("src/collections.rs","use crate::my::*; use std::collections::*;\nfn map(_:HashMap<u8,u8>){}\n"),
+        ("src/values.rs","mod b {pub struct Unit; pub struct Tuple(pub u8); pub fn build(){}}\nuse crate::my::*; use b::*;\nfn construct(){let _ = Unit;\nlet _ = Tuple(1);\nbuild();}\n"),
+        ("src/implicit.rs","use crate::my::*;\nfn test<F:Fn()>(x:Option<u8>){if let Some(_) = x {}\nlet _:Option<u8>=None;\nlet _:Result<u8,()>=Ok(1);\nlet _:Result<u8,()>=Err(());}\n"),
+        ("src/library/mod.rs","pub struct Unpin;\nmod nested { use crate::my::*; fn f(){use super::Unpin; let _:Unpin;} }\n"),
+    ];
+    let Some(mut sample) = Sample::of("ridx_glob_values", &files) else { return };
+    let uri = path_to_uri(sample.root.join("src/my.rs").to_str().unwrap());
+    let mut failures = Vec::new();
+    for (old, name, where_) in [
+        ("Old", "Choice", if cfg!(windows) { "branches.rs:6" } else { "branches.rs:5" }),
+        ("Old", "HashMap", "collections.rs:2"),
+        ("Old", "Unit", "values.rs:3"),
+        ("Old", "Tuple", "values.rs:4"),
+        ("Old", "build", "values.rs:5"),
+        ("Record", "build", ""),
+        ("Old", "Some", "implicit.rs:2"),
+        ("Old", "None", "implicit.rs:3"),
+        ("Old", "Ok", "implicit.rs:4"),
+        ("Old", "Err", "implicit.rs:5"),
+        ("Old", "Fn", "implicit.rs:2"),
+        ("Old", "Unpin", ""),
+        ("Record", "Unit", ""),
+        ("Record", "Some", ""),
+    ] {
+        let (line, character) = place(&sample.text_of("src/my.rs"), &format!("struct |{old}"));
+        let answer =
+            sample.server.send(json!({"method":"textDocument/rename","params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character},"newName":name}}));
+        let ok = if where_.is_empty() { answer["result"].is_object() } else { answer["error"]["message"].as_str().is_some_and(|why| why.contains(where_)) };
+        if !ok {
+            failures.push(format!("{old} -> {name}: {answer}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn taken_in_another_impl() {
     let _lock = lock_indexer_test();
     let Some(driver) = find_driver_binary() else { return };

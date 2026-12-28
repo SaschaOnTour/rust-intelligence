@@ -25,6 +25,10 @@ fn type_item(kind: DefKind) -> bool {
     matches!(kind, DefKind::Struct | DefKind::Enum | DefKind::Trait | DefKind::Union | DefKind::TyAlias | DefKind::Mod)
 }
 
+fn value_item(kind: DefKind) -> bool {
+    matches!(kind, DefKind::Fn | DefKind::Const | DefKind::Static | DefKind::StructCtor | DefKind::VariantCtor | DefKind::Variant)
+}
+
 fn prelude(name: &str) -> bool {
     matches!(
         name,
@@ -55,7 +59,51 @@ fn prelude(name: &str) -> bool {
             | "TryFrom"
             | "TryInto"
             | "FromIterator"
+            | "Fn"
+            | "FnMut"
+            | "FnOnce"
+            | "AsyncFn"
+            | "AsyncFnMut"
+            | "AsyncFnOnce"
+            | "Extend"
+            | "DoubleEndedIterator"
+            | "ExactSizeIterator"
+            | "Unpin"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
     )
+}
+
+/// Record structs have no constructor in the value namespace.
+fn constructor(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
+    if def.kind != DefKind::Struct {
+        return matches!(def.kind, DefKind::StructCtor | DefKind::VariantCtor | DefKind::Variant);
+    }
+    let Some(place) = texts.on_kept_line(def).or_else(|| texts.place_now(def)) else {
+        return false;
+    };
+    let Some(src) = texts.text_now(&super::super::typed::file_of(def)) else {
+        return false;
+    };
+    let t = ridx_syntax::parse(&src);
+    let at = super::super::byte_of_place(&src, &place);
+    t.parent(t.covering(at)).is_some_and(|n| t.kind(n) == K::Struct && !t.child(n, K::TokenTree).is_some_and(|body| t.text(body).starts_with('{')))
+}
+
+/// Resolve the value of a glob path separately. A function and a module can share a name.
+fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, prefix: &str, name: &str) -> Option<ResolvedDefinition<'a>> {
+    let before = format!("\nfn r#written() {{ let _ = {prefix}::");
+    let probe = format!("{before}{name}; }} ");
+    let db = crate::lsp::navigation::live_db_for(texts.ws);
+    let target = db.lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(texts.ws, file, at as u32, &probe, &[before.len() as u32], Some(texts.now))?.pop()??;
+    texts.known_target(target)?.ok()
+}
+
+fn standard(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
+    let krate = def.reader_idx.and_then(|i| texts.ws.readers().get(i)).map(|reader| reader.crate_name()).or_else(|| def.path.split_once("::").map(|(name, _)| name));
+    matches!(krate, Some("core" | "alloc" | "std"))
 }
 
 fn conflict(file: &str, text: &str, pos: usize, name: &str) -> LspError {
@@ -64,8 +112,8 @@ fn conflict(file: &str, text: &str, pos: usize, name: &str) -> LspError {
 }
 
 fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &Texts<'_>, target: &ResolvedDefinition<'_>, root_use: bool) -> Option<usize> {
-    let mut brings = None;
-    let mut other = None;
+    let mut brings = Vec::new();
+    let mut others = Vec::new();
     let mut shadows = Vec::new();
     for node in t.children(scope) {
         if t.kind(node) != K::Use {
@@ -87,58 +135,67 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             let prefix = leaf.path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
             let resolve = |n: &str| texts.if_written(file, at, &format!("{prefix}::{n}")).and_then(Result::ok);
             if resolve(target.name).is_some_and(|def| texts.ws.is_same_declaration(&def, target)) {
-                brings = Some(at);
-            } else if let Some(def) = resolve(name).filter(|def| type_item(def.kind)) {
-                other = Some((at, def));
+                brings.push(at);
+            } else {
+                if let Some(def) = resolve(name) {
+                    others.push((at, def));
+                }
+                if t.src.contains(name) && target.kind == DefKind::Struct {
+                    if let Some(d) = as_value(texts, file, at, &prefix, name).filter(|d| value_item(d.kind)) {
+                        others.push((at, d));
+                    }
+                }
             }
         }
     }
-    let at = brings?;
+    if brings.is_empty() || (!prelude(name) && others.is_empty()) {
+        return None;
+    }
     let cond = |pos| super::conditions_around(t, pos, &Default::default());
     let apart = |a, b| super::super::setting::are_apart(&cond(a), &cond(b));
-    if shadows.iter().any(|&s| !apart(at, s)) {
-        return None;
-    }
-    if let Some((other, _)) = &other {
-        // Two globs can supply the same name until something actually names it.
-        if root_use
-            && scope == t.root()
-            && !apart(at, *other)
-            && texts.if_written(file, at, &format!("crate::{}", target.name)).and_then(Result::ok).is_some_and(|d| texts.ws.is_same_declaration(&d, target))
-        {
-            return Some(*other);
+    let visible = |at, pos| !apart(at, pos) && !shadows.iter().any(|&s| !apart(at, s) && !apart(pos, s));
+    if root_use && scope == t.root() {
+        for &at in &brings {
+            // Two globs can supply the same name until something actually names it.
+            if let Some((other, _)) = others.iter().find(|(other, d)| type_item(d.kind) && visible(at, *other)) {
+                if texts.if_written(file, at, &format!("crate::{}", target.name)).and_then(Result::ok).is_some_and(|d| texts.ws.is_same_declaration(&d, target)) {
+                    return Some(*other);
+                }
+            }
         }
     }
-    if !prelude(name) && other.is_none() {
-        return None;
-    }
+    let has_constructor = std::cell::LazyCell::new(|| constructor(texts, target));
     raw_names::places(t.src, name).map(|word| word.start).find(|&pos| {
         let n = t.covering(pos);
         if t.kind(n) != K::PathSegment || !t.ancestors(n).take_while(|&p| t.kind(p) != K::Module).any(|p| p == scope) {
             return false;
         }
         let Some(path) = t.parent(n) else { return false };
-        if t.range(path).start != pos
-            || !t
-                .parent(path)
-                .is_some_and(|p| matches!(t.kind(p), K::PathType | K::Path | K::TypeBound | K::RecordExpr) || (t.kind(p) == K::PathExpr && t.text(path).contains("::")))
+        let parent = t.parent(path).map(|p| t.kind(p));
+        if t.range(path).start != pos || !matches!(parent, Some(K::PathType | K::Path | K::TypeBound | K::RecordExpr | K::PathExpr | K::TupleStructPat | K::PathPat | K::RecordPat))
         {
             return false;
         }
-        if apart(at, pos) {
+        let Some(d) = texts.target_at(file, t.src, pos).and_then(Result::ok) else {
+            return false;
+        };
+        if matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat)) && !t.text(path).contains("::") {
+            if !*has_constructor || !(value_item(d.kind) || constructor(texts, &d)) {
+                return false;
+            }
+        } else if !type_item(d.kind) {
             return false;
         }
-        texts.target_at(file, t.src, pos).and_then(Result::ok).is_some_and(|d| {
-            type_item(d.kind)
-                && (other.as_ref().is_some_and(|(start, def)| !apart(*start, pos) && !apart(at, *start) && texts.ws.is_same_declaration(def, &d))
-                    || (prelude(name) && (d.path.starts_with("std::") || d.path.starts_with("alloc::") || d.path.starts_with("core::") || d.file.contains("/library/"))))
+        brings.iter().any(|&at| {
+            visible(at, pos)
+                && (others.iter().any(|(start, def)| !apart(*start, pos) && !apart(at, *start) && texts.ws.is_same_declaration(def, &d)) || (prelude(name) && standard(texts, &d)))
         })
     })
 }
 
 pub(super) fn check(view: &mut IndexView, asked: &Asked, text: &str, name: &str, answer: &serde_json::Value, world: &mut World<'_>) -> LspResult<()> {
     let Some((ws, at)) = world.mr.find_workspace_for_path(Path::new(&asked.file)).zip(asked.at) else { return Ok(()) };
-    if !prelude(name) && !ws.exact_local_symbols_by_name(name).iter().any(|s| type_item(s.kind)) {
+    if !prelude(name) && !ws.exact_symbols_by_name(name).iter().any(|s| type_item(s.kind) || value_item(s.kind)) {
         return Ok(());
     }
     let Some(word) = raw_names::token_at(text, super::super::byte_at(text, at)) else { return Ok(()) };

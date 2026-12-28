@@ -20,11 +20,12 @@ use crate::live::LiveLocation;
 use crate::lsp::closed_files::is_of_library;
 use crate::lsp::error::LspResult;
 use crate::lsp::hierarchy::value_use::{is_value, Arguments};
+use crate::lsp::hierarchy::written::{Function, Written};
 use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::lsp::protocol::{lsp_symbol_kind, path_to_uri, uri_to_path};
 use ridx_format::{raw_names, DefKind, ResolvedDefinition};
-use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind as T};
+use ridx_syntax::{SyntaxKind as K, SyntaxTree, TokenKind as T};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -47,28 +48,26 @@ fn is_called(tree: &SyntaxTree<'_>, at: usize) -> bool {
 
 /// The names that the function whose name is at the byte `at` of `text` calls something by.
 pub(super) fn called_in(text: &str, at: usize) -> Vec<String> {
-    let tree = ridx_syntax::parse(text);
-    let node = tree.covering(at);
-    let Some(function) = std::iter::once(node).chain(tree.ancestors(node)).find(|&node| tree.kind(node) == K::Fn) else { return Vec::new() };
-    let called = names_called(&tree, function).into_iter().map(|name| raw_names::of_token(&text[name]).to_string());
+    let (tree, args) = (ridx_syntax::parse(text), Arguments::default());
+    let Some(function) = args.written.at(&tree, at) else { return Vec::new() };
+    let called = names_called(&tree, &function, &args).into_iter().map(|name| raw_names::of_token(&text[name]).to_string());
     called.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// Where the function `node` has these names, in the calls of macros too.
-fn names_called(tree: &SyntaxTree<'_>, node: NodeId) -> Vec<Range<usize>> {
-    let names = tree.tokens_of(node).iter().filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| token.range());
-    let args = Arguments::new();
-    names.filter(|name| is_called(tree, name.start) || is_value(tree, name.start, &args)).collect()
+/// Where `function` has these names, in the calls of macros too.
+fn names_called(tree: &SyntaxTree<'_>, function: &Function, args: &Arguments) -> Vec<Range<usize>> {
+    let first = tree.tokens.partition_point(|token| (token.start as usize) < function.all.start);
+    let names = tree.tokens[first..].iter().take_while(|token| (token.start as usize) < function.all.end);
+    let names = names.filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| token.range());
+    let is_own = |at: usize| args.written.around(tree, at).as_ref() == Some(function);
+    names.filter(|name| (is_called(tree, name.start) || is_value(tree, name.start, args)) && is_own(name.start)).collect()
 }
 
-/// The function that byte `at` of `text` is in, as an item of a hierarchy.
-fn function_around(tree: &SyntaxTree<'_>, uri: &str, at: usize) -> Option<Value> {
-    let node = tree.ancestors(tree.covering(at)).find(|&n| tree.kind(n) == K::Fn)?;
-    let name = tree.range(tree.child(node, K::Name)?);
-    let is_member = tree.ancestors(node).nth(1).is_some_and(|n| matches!(tree.kind(n), K::Impl | K::Trait));
-    let place = |bytes: std::ops::Range<usize>| range(place_at(tree.src, bytes.start), place_at(tree.src, bytes.end));
-    let kind = if is_member { DefKind::AssocFn } else { DefKind::Fn };
-    Some(json!({ "name": &tree.src[name.clone()], "kind": lsp_symbol_kind(kind), "uri": uri, "range": place(tree.range(node)), "selectionRange": place(name) }))
+/// `function` of the text of `tree` as an item of a hierarchy.
+fn written_item(tree: &SyntaxTree<'_>, uri: &str, function: &Function) -> Value {
+    let place = |bytes: &Range<usize>| range(place_at(tree.src, bytes.start), place_at(tree.src, bytes.end));
+    let kind = if function.is_member { DefKind::AssocFn } else { DefKind::Fn };
+    json!({ "name": &tree.src[function.name.clone()], "kind": lsp_symbol_kind(kind), "uri": uri, "range": place(&function.all), "selectionRange": place(&function.name) })
 }
 
 /// Adds a call to `calls`, where `end` (`from` or `to`) names the item at its other end.
@@ -135,7 +134,7 @@ impl IndexView {
             let is_of_library = if known_in.is_empty() { is_of_library(ws, &file) } else { known_in.iter().all(|&(unit, _)| ws.is_reader_external(unit)) };
             let (uri, texts) = (uri_of(&file, world.ov), Texts { ws, now: world.ov, files: &files });
             let mut tree = None;
-            let args = Arguments::new();
+            let args = Arguments::default();
             for (start, end) in places {
                 let bytes = byte_at(&text, start)..byte_at(&text, end);
                 let col = text[super::line_start(&text, start.0)..bytes.start].chars().count() as u32 + 1;
@@ -150,8 +149,8 @@ impl IndexView {
                 if !(is_called(tree, bytes.start) || is_value(tree, bytes.start, &args)) {
                     continue;
                 }
-                if let Some(caller) = function_around(tree, &uri, bytes.start) {
-                    add(calls, "from", caller, range(start, end));
+                if let Some(caller) = args.written.around(tree, bytes.start) {
+                    add(calls, "from", written_item(tree, &uri, &caller), range(start, end));
                 }
             }
         }
@@ -163,11 +162,11 @@ impl IndexView {
 fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &Files, world: &mut World<'_>, calls: &mut Vec<Value>) {
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
     let (tree, texts) = (ridx_syntax::parse(&moved.now), Texts { ws, now: world.ov, files });
-    let node = tree.covering(byte_at(&moved.now, at));
-    let Some(caller) = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Fn) else { return };
+    let args = Arguments::default();
+    let Some(caller) = args.written.at(&tree, byte_at(&moved.now, at)) else { return };
     let mut conv = of_index(files);
     let is_new = |name: &Range<usize>| is_all || moved.line_before(place_at(&moved.now, name.start).0).is_none();
-    for name in names_called(&tree, caller).into_iter().filter(is_new) {
+    for name in names_called(&tree, &caller, &args).into_iter().filter(is_new) {
         // Of a path the last name is what is called.
         let rest = moved.now[name.end..].trim_start();
         if rest.starts_with("::") && !rest.starts_with("::<") {
@@ -209,5 +208,7 @@ fn new_item(place: &LiveLocation, texts: &Texts<'_>) -> Option<Value> {
     let file = place.file.to_str()?;
     let text = texts.text_now(file)?;
     let at = byte_of_place(&text, place);
-    function_around(&ridx_syntax::parse(&text), &path_to_uri(file), at).filter(|item| span(&item["selectionRange"]).is_some_and(|(start, _)| start == place_at(&text, at)))
+    let tree = ridx_syntax::parse(&text);
+    let function = Written::default().at(&tree, at).filter(|function| function.name.start == at)?;
+    Some(written_item(&tree, &path_to_uri(file), &function))
 }

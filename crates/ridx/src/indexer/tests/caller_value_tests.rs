@@ -136,3 +136,72 @@ fn text_only() { println!("name {}", stringify!(name)); }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn only_the_nearest_function_body_owns_a_use() {
+    let _lock = lock_indexer_test();
+    let src="pub const fn name() {}\nfn holder() { let f = holder; }\nfn signature(_: [u8; { let f = name; name(); 0 }]) {}\nfn outer() {\n    fn inner() { let f = name; name(); }\n    let c = || name();\n}\nfn same() { fn nested() { name(); } }\nfn enclosing() { const X: () = name(); }\n";
+    let Some(mut s) = Sample::of("ridx_nearest_caller", &[("Cargo.toml", "[package]\nname='nested'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", src)]) else { return };
+    let mut failures = Vec::new();
+    for edit in [false, true] {
+        if edit {
+            s.edit("src/lib.rs", src.replace("{ ", "{  "));
+        }
+        for (name, inc, want) in [
+            ("holder", true, &["holder"][..]),
+            ("holder", false, &["holder"][..]),
+            ("signature", false, &[][..]),
+            ("outer", false, &["name"][..]),
+            ("inner", false, &["name", "name"][..]),
+            ("enclosing", false, &[][..]),
+            ("same", false, &[][..]),
+            ("nested", false, &["name"][..]),
+            ("name", true, &["inner", "inner", "nested", "outer"][..]),
+        ] {
+            let got = edges(&mut s, name, inc).into_iter().map(|v| v.0).collect::<Vec<_>>();
+            if got != want {
+                failures.push(format!("edited={edit} {name} incoming={inc} {got:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn functions_that_are_written_in_the_calls_of_macros() {
+    let _lock = lock_indexer_test();
+    let src = "macro_rules! made { ($($a:tt)*) => { $($a)* }; }
+pub fn helper() {}
+pub fn outer() {
+    made! {
+        fn inner() { helper(); }
+    }
+    inner();
+}
+made! {
+    pub fn top() { helper(); }
+}
+pub struct S;
+made! {
+    impl S {
+        pub fn method(&self) { helper(); }
+    }
+}
+";
+    let Some(mut s) = Sample::of("ridx_written_callers", &[("Cargo.toml", "[package]\nname='written'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", src)]) else { return };
+    for edited in [false, true] {
+        if edited {
+            s.edit("src/lib.rs", src.replace("{ helper", "{   helper"));
+        }
+        for (name, is_incoming, want) in [
+            ("helper", true, &["inner", "method", "top"][..]),
+            ("inner", false, &["helper"][..]),
+            ("top", false, &["helper"][..]),
+            ("method", false, &["helper"][..]),
+            ("outer", false, &["inner"][..]),
+        ] {
+            let got = edges(&mut s, name, is_incoming).into_iter().map(|edge| edge.0).collect::<Vec<_>>();
+            assert_eq!(got, want, "edited={edited} {name} incoming={is_incoming}");
+        }
+    }
+}

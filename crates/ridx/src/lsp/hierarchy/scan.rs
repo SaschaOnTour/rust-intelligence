@@ -103,8 +103,8 @@ pub(crate) fn find_function_body_end_line(lines: &[&str], start_line_1based: u32
 }
 
 /// The last line of each function of `text`, by the line and the column that its name starts at.
-fn function_ends(text: &str) -> HashMap<(u32, u32), u32> {
-    let tree = ridx_syntax::parse(text);
+fn function_ends(tree: &ridx_syntax::SyntaxTree<'_>) -> HashMap<(u32, u32), u32> {
+    let text = tree.src;
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
     let line_of = |byte: usize| starts.partition_point(|&start| start <= byte);
     let place_of = |name: usize| (line_of(name) as u32, text[starts[line_of(name) - 1]..name].chars().count() as u32 + 1);
@@ -135,7 +135,7 @@ pub(crate) struct FunctionsOf<'a> {
 }
 
 impl<'a> FunctionsOf<'a> {
-    pub fn new(ws: &'a WorkspaceIndex, file: &str, text: &str) -> Self {
+    pub fn new(ws: &'a WorkspaceIndex, file: &str, tree: &ridx_syntax::SyntaxTree<'_>) -> Self {
         let functions = |reader_idx: usize| {
             let reader = &ws.readers()[reader_idx];
             let fid = ws.target_file_id_for_reader(reader_idx, file)?;
@@ -144,7 +144,7 @@ impl<'a> FunctionsOf<'a> {
             functions.sort_by_key(|def| std::cmp::Reverse(def.span.start_line));
             Some((reader_idx, fid, functions))
         };
-        Self { ws, shards: ws.reader_indices_for_file(file).into_iter().filter_map(functions).collect(), ends: function_ends(text) }
+        Self { ws, shards: ws.reader_indices_for_file(file).into_iter().filter_map(functions).collect(), ends: function_ends(tree) }
     }
 
     /// The function whose body contains `line`, and the last line of that body: of every shard the latest-starting one whose body in the text, `lines`,
@@ -152,13 +152,27 @@ impl<'a> FunctionsOf<'a> {
     /// `reader_indices_for_file` is kept. The lib target of a crate indexes a file without its `#[cfg(test)]` functions, which exist only in the test
     /// target's shard, so a shard without a containing function does not end the lookup, and a function nested in one the other shard also holds wins
     /// whichever shard sorts first.
-    pub fn around(&mut self, line: u32, lines: &[&str]) -> Option<(WorkspaceSymbol<'a>, u32)> {
+    pub fn around(&mut self, line: u32, lines: &[&str], owner: Option<(u32, u32)>) -> Option<(WorkspaceSymbol<'a>, u32)> {
         // (shard, file id, definition, body end) of the best candidate so far
         let mut best: Option<(usize, u32, &DefEntry, u32)> = None;
         for (reader_idx, fid, functions) in &self.shards {
             let first = functions.partition_point(|def| def.span.start_line > line);
             // Candidates come latest first: one not starting after the best found so far cannot win, nor can any after it.
             for def in functions[first..].iter().take_while(|def| best.is_none_or(|(_, _, best, _)| def.span.start_line > best.span.start_line)) {
+                if let Some((l, c)) = owner {
+                    if l != def.span.start_line {
+                        continue;
+                    }
+                    if c != def.span.start_col {
+                        // Some shards point at the item start. Require the name of the nearest function on that line.
+                        let text = lines.get(l.checked_sub(1)? as usize)?;
+                        let at = text.char_indices().nth(c.checked_sub(1)? as usize)?.0;
+                        let name = self.ws.readers()[*reader_idx].get_str(def.name_offset);
+                        if !ridx_format::raw_names::token_at(text, at).is_some_and(|word| ridx_format::raw_names::is_token_of(&text[word], name)) {
+                            continue;
+                        }
+                    }
+                }
                 let end = *self.ends.entry((def.span.start_line, def.span.start_col)).or_insert_with(|| find_function_body_end_line(lines, def.span.start_line));
                 if line <= end {
                     best = Some((*reader_idx, *fid, def, end));
@@ -187,7 +201,7 @@ impl<'a> FunctionsOf<'a> {
 /// The function of `file` whose body contains `call_line`: see [`FunctionsOf::around`].
 #[cfg(test)]
 pub(crate) fn find_enclosing_function<'a>(ws: &'a WorkspaceIndex, file: &str, call_line: u32, file_lines: &[&str]) -> Option<(WorkspaceSymbol<'a>, u32)> {
-    FunctionsOf::new(ws, file, &file_lines.join("\n")).around(call_line, file_lines)
+    FunctionsOf::new(ws, file, &ridx_syntax::parse(&file_lines.join("\n"))).around(call_line, file_lines, None)
 }
 
 pub(crate) fn strip_leading_generics(s: &str) -> &str {

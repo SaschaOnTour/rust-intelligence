@@ -19,6 +19,7 @@ pub mod scan;
 pub mod type_index;
 pub mod types;
 pub mod value_use;
+pub(crate) mod written;
 
 #[cfg(test)]
 pub mod tests;

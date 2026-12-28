@@ -167,7 +167,7 @@ fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
     }
     let space = match t.parent(path).map(|p| t.kind(p)) {
         Some(K::PathType | K::RecordExpr | K::TypeBound) => TYPE,
-        Some(K::PathExpr) if t.text(path).contains("::") => TYPE,
+        Some(K::PathExpr) if qualified(t, path) => TYPE,
         Some(K::PathExpr) => VALUE,
         _ => return false,
     };
@@ -198,6 +198,11 @@ fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
                 | DefKind::Union
         )
     })
+}
+
+/// A turbofish belongs to the preceding segment.
+pub(super) fn qualified(t: &SyntaxTree<'_>, path: NodeId) -> bool {
+    t.children(path).filter(|&p| t.kind(p) == K::PathSegment).nth(1).is_some()
 }
 
 /// A macro input is just tokens. Only compare names the compiler places at the declarations themselves.

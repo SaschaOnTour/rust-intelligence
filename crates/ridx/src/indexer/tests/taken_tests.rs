@@ -39,6 +39,7 @@ fn taken_names_in_saved_and_edited_files() {
     let root = dir.0.canonicalize().unwrap().join("ws");
     write(&root, "Cargo.toml", "[package]\nname='taken'\nversion='0.1.0'\nedition='2021'\n");
     let cases = [
+        ("mod a {pub fn new<T>(){}} use a::*; fn old(){} fn f(){new::<u8>();}","fn |old","new",true),
         ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} const NEW:u8=1;}}}\nstruct W; make!(W);\nfn run(){W::old();}", "W::|old","NEW",true),
         ("macro_rules! make {($t:ty)=>{impl $t {fn new(){} const OLD:u8=1;}}}\nstruct W; make!(W);\nfn run(){let _=W::OLD;}", "W::|OLD","new",true),
         ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\n#[cfg(test)] fn from_test(){W::old();}", "W::|old","taken",true),
@@ -272,6 +273,34 @@ fn globs_respect_the_imports_namespace() {
         let ok = if conflict.is_empty() { answer["result"].is_object() } else { answer["error"]["message"].as_str().is_some_and(|why| why.contains(conflict)) };
         if !ok {
             failures.push(format!("{mark} -> {to}: {answer}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn nested_and_conditional_imports() {
+    use super::kept_settings_tests::Sample;
+    use crate::lsp::protocol::path_to_uri;
+    let _lock = lock_indexer_test();
+    let lib = "pub struct Old;\nmod inner;\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname='nested'\nversion='0.1.0'\nedition='2021'\n[features]\na=[]\n"),
+        ("src/lib.rs", lib),
+        ("src/inner.rs", "use super::*;\nfn f(){use std::string::String; let _=String::new();}\n#[cfg(feature=\"a\")] use std::vec::Vec;\nfn g(_:Vec<u8>){}\n"),
+    ];
+    let Some(mut s) = Sample::of("ridx_nested_imports", &files) else { return };
+    let uri = path_to_uri(s.root.join("src/lib.rs").to_str().unwrap());
+    let mut failures = Vec::new();
+    for (name, conflict) in [("String", ""), ("Vec", "inner.rs:4"), ("Option", "added.rs:2")] {
+        if name == "Option" {
+            s.edit("src/lib.rs", format!("{lib}mod added;\n"));
+            s.edit("src/added.rs", "use super::*;\nfn f(_:Option<u8>){}\n".into());
+        }
+        let answer = s.server.send(json!({"method":"textDocument/rename","params":{"textDocument":{"uri":uri},"position":{"line":0,"character":11},"newName":name}}));
+        let ok = if conflict.is_empty() { answer["result"].is_object() } else { answer["error"]["message"].as_str().is_some_and(|why| why.contains(conflict)) };
+        if !ok {
+            failures.push(format!("{name}: {answer}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

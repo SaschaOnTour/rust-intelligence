@@ -177,7 +177,7 @@ pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &st
             let path = format!("{owner}::{name}");
             // Filter before deduplication: the test and library builds share the same expansion span.
             for s in ws.exact_symbols_filtered(name, |reader| def.reader_idx == Some(reader)) {
-                if s.path != path || s.unit_key != def.unit_key || !s.is_macro_expansion || s.kind != def.kind {
+                if s.path != path || s.unit_key != def.unit_key || !s.is_macro_expansion || !associated(s.kind) || (s.kind == DefKind::AssocTy) != (def.kind == DefKind::AssocTy) {
                     continue;
                 }
                 let file = super::super::typed::name_of(&s.resolved_path());

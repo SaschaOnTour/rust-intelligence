@@ -39,6 +39,8 @@ fn taken_names_in_saved_and_edited_files() {
     let root = dir.0.canonicalize().unwrap().join("ws");
     write(&root, "Cargo.toml", "[package]\nname='taken'\nversion='0.1.0'\nedition='2021'\n");
     let cases = [
+        ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} const NEW:u8=1;}}}\nstruct W; make!(W);\nfn run(){W::old();}", "W::|old","NEW",true),
+        ("macro_rules! make {($t:ty)=>{impl $t {fn new(){} const OLD:u8=1;}}}\nstruct W; make!(W);\nfn run(){let _=W::OLD;}", "W::|OLD","new",true),
         ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\n#[cfg(test)] fn from_test(){W::old();}", "W::|old","taken",true),
         ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\n#[cfg(not(test))] fn from_lib(){W::old();}", "W::|old","taken",true),
         ("struct S; trait T {fn call(&self){}} impl T for S{}\nfn nested(){impl S {fn old(&self){}}}\nimpl S {fn f(&self){self.call()}}", "fn |old","call",true),
@@ -234,6 +236,42 @@ fn glob_competitors_and_prelude_values() {
         let ok = if where_.is_empty() { answer["result"].is_object() } else { answer["error"]["message"].as_str().is_some_and(|why| why.contains(where_)) };
         if !ok {
             failures.push(format!("{old} -> {name}: {answer}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn globs_respect_the_imports_namespace() {
+    use super::kept_settings_tests::Sample;
+    use crate::lsp::protocol::path_to_uri;
+    let _lock = lock_indexer_test();
+    let files = [
+        ("Cargo.toml", "[package]\nname='spaces'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e;\n"),
+        ("src/a.rs", "pub fn old(){}\npub const OLD:u8=0;\npub static DATA:u8=1;\npub struct Record{pub x:u8}\n"),
+        ("src/b.rs", "pub fn other(){} pub const NEW:u8=2; pub static MORE:u8=3; pub struct Type{pub y:u8}"),
+        ("src/c.rs", "use crate::a::*; use crate::b::*;\nfn f(){other();\nlet _=NEW;\nlet _=MORE;}"),
+        ("src/d.rs", "use crate::a::*; use crate::b::*; mod x {pub fn Type(){}} use x::Type;\nfn f(_:Type){}"),
+        ("src/e.rs", "use crate::a::*; mod x {pub struct invoke{pub x:u8}} use x::invoke; mod y {pub fn invoke(){}} use y::*;\nfn f(){invoke();}"),
+    ];
+    let Some(mut s) = Sample::of("ridx_glob_spaces", &files) else { return };
+    let uri = path_to_uri(s.root.join("src/a.rs").to_str().unwrap());
+    let mut failures = Vec::new();
+    for (mark, to, conflict) in [
+        ("fn |old", "other", "c.rs:2"),
+        ("const |OLD", "NEW", "c.rs:3"),
+        ("static |DATA", "MORE", "c.rs:4"),
+        ("struct |Record", "Type", "d.rs:2"),
+        ("fn |old", "invoke", "e.rs:2"),
+        ("struct |Record", "other", ""),
+        ("fn |old", "Type", ""),
+    ] {
+        let (line, character) = place(&s.text_of("src/a.rs"), mark);
+        let answer = s.server.send(json!({"method":"textDocument/rename","params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character},"newName":to}}));
+        let ok = if conflict.is_empty() { answer["result"].is_object() } else { answer["error"]["message"].as_str().is_some_and(|why| why.contains(conflict)) };
+        if !ok {
+            failures.push(format!("{mark} -> {to}: {answer}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

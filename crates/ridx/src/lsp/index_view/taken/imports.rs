@@ -78,17 +78,29 @@ fn prelude(name: &str) -> bool {
     )
 }
 
-/// Record structs have no constructor in the value namespace.
-fn constructor(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
-    if def.kind != DefKind::Struct {
-        return matches!(def.kind, DefKind::StructCtor | DefKind::VariantCtor | DefKind::Variant);
+fn kind_of(texts: &Texts<'_>, found: &Found<'_>) -> DefKind {
+    match found {
+        Ok(def) => def.kind,
+        Err(place) => texts.new_at(place.clone()).kind,
     }
-    let Some(place) = texts.on_kept_line(def).or_else(|| texts.place_now(def)) else {
-        return false;
+}
+
+fn is_type(texts: &Texts<'_>, found: &Found<'_>) -> bool {
+    type_item(kind_of(texts, found))
+}
+
+/// Whether it can stand in an expression. Record structs have no constructor in the value namespace.
+fn is_value(texts: &Texts<'_>, found: &Found<'_>) -> bool {
+    let kind = kind_of(texts, found);
+    if kind != DefKind::Struct {
+        return value_item(kind);
+    }
+    let place = match found {
+        Ok(def) => texts.on_kept_line(def).or_else(|| texts.place_now(def)),
+        Err(place) => Some(place.clone()),
     };
-    let Some(src) = texts.text_now(&super::super::typed::file_of(def)) else {
-        return false;
-    };
+    let Some(place) = place else { return false };
+    let Some(src) = texts.text_now(&super::super::typed::name_of(&place.file)) else { return false };
     let t = ridx_syntax::parse(&src);
     let at = super::super::byte_of_place(&src, &place);
     t.parent(t.covering(at)).is_some_and(|n| t.kind(n) == K::Struct && !t.child(n, K::TokenTree).is_some_and(|body| t.text(body).starts_with('{')))
@@ -112,7 +124,7 @@ fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, path: &str) -> Option<
     let probe = format!("{before}{path}; }} ");
     let db = crate::lsp::navigation::live_db_for(texts.ws);
     let target = db.lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(texts.ws, file, at as u32, &probe, &[name as u32], Some(texts.now))?.pop()??;
-    texts.known_target(target).filter(|found| found.as_ref().map_or(true, |def| value_item(def.kind)))
+    texts.known_target(target).filter(|found| is_value(texts, found))
 }
 
 fn standard(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
@@ -160,13 +172,13 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             if !leaf.is_glob {
                 if leaf.alias.or_else(|| path.last().cloned()).is_some_and(|r| raw_names::is_token_of(&t.src[r], name)) {
                     let ty = texts.if_written(file, at, &prefix);
-                    if ty.as_ref().is_some_and(|d| d.as_ref().map_or(true, |d| type_item(d.kind))) {
+                    if ty.as_ref().is_some_and(|found| is_type(texts, found)) {
                         types.push((owner, at));
                     }
                     if is_module {
                         continue;
                     }
-                    if ty.is_some_and(|d| d.is_ok_and(|d| constructor(texts, &d))) || as_value(texts, file, at, &prefix).is_some() {
+                    if ty.is_some_and(|found| is_value(texts, &found)) || as_value(texts, file, at, &prefix).is_some() {
                         values.push((owner, at));
                     }
                 }
@@ -181,11 +193,11 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
                 brings.push(at);
             } else {
                 if let Some(def) = resolve(name) {
-                    others.push((at, false, def));
+                    others.push((at, def));
                 }
                 if value_target || (t.src.contains(name) && target.kind == DefKind::Struct) {
                     if let Some(d) = as_value(texts, file, at, &format!("{prefix}::{name}")) {
-                        others.push((at, true, d));
+                        others.push((at, d));
                     }
                 }
             }
@@ -209,8 +221,8 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
     if root_use && scope == t.root() {
         for &at in &brings {
             // Two globs can supply the same name until something actually names it.
-            let is_of_kind = |value: bool, d: &Found<'_>| d.as_ref().map_or(value == value_target, |d| if value_target { value_item(d.kind) } else { type_item(d.kind) });
-            if let Some((other, ..)) = others.iter().find(|(other, value, d)| is_of_kind(*value, d) && visible(at, *other, value_target)) {
+            let is_of_kind = |found: &Found<'_>| if value_target { is_value(texts, found) } else { is_type(texts, found) };
+            if let Some((other, _)) = others.iter().find(|(other, found)| is_of_kind(found) && visible(at, *other, value_target)) {
                 let path = format!("crate::{}", target.name);
                 let original = if value_target { as_value(texts, file, at, &path) } else { texts.if_written(file, at, &path) };
                 if original.is_some_and(|d| d.is_ok_and(|d| texts.ws.is_same_declaration(&d, target))) {
@@ -219,7 +231,7 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             }
         }
     }
-    let has_constructor = std::cell::LazyCell::new(|| constructor(texts, target));
+    let has_constructor = std::cell::LazyCell::new(|| is_value(texts, &Ok(target.clone())));
     raw_names::places(t.src, name).map(|word| word.start).find(|&pos| {
         let n = t.covering(pos);
         if t.kind(n) != K::PathSegment || !t.ancestors(n).take_while(|&p| t.kind(p) != K::Module).any(|p| p == scope) {
@@ -232,22 +244,20 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
             return false;
         }
         let Some(found) = texts.target_at(file, t.src, pos) else { return false };
-        // Of new text the namespace alone is known.
-        let is_kind = |of: &dyn Fn(&ResolvedDefinition<'_>) -> bool| found.as_ref().map_or(true, of);
         // `Array<COUNT>` is read as one with a type.
         let is_argument = value_target && parent == Some(K::PathType) && t.ancestors(path).nth(1).is_some_and(|n| t.kind(n) == K::TypeArg);
         let value = (is_argument || matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat))) && !super::items::qualified(t, path);
         if value {
             // `Vec<UNIT>` with a struct that has a value, too.
-            if is_argument && found.as_ref().is_ok_and(|d| type_item(d.kind)) || !(value_target || *has_constructor) || !is_kind(&|d| value_item(d.kind) || constructor(texts, d)) {
+            if is_argument && is_type(texts, &found) || !(value_target || *has_constructor) || !is_value(texts, &found) {
                 return false;
             }
-        } else if value_target || !is_kind(&|d| type_item(d.kind)) {
+        } else if value_target || !is_type(texts, &found) {
             return false;
         }
         brings.iter().any(|&at| {
             visible(at, pos, value)
-                && (others.iter().any(|(start, _, def)| !apart(*start, pos) && !apart(at, *start) && is_same(texts, def, &found))
+                && (others.iter().any(|(start, def)| !apart(*start, pos) && !apart(at, *start) && is_same(texts, def, &found))
                     || prelude(name) && found.as_ref().is_ok_and(|d| standard(texts, d)))
         })
     })

@@ -177,7 +177,7 @@ impl WorkspaceIndex {
         if kind == DefKind::Field && !lines.get(idx).is_some_and(|l| l.trim_start().starts_with("fn ")) {
             return None;
         }
-        lines.get(idx).and_then(|_| find_enclosing_trait_in_impl_for(&lines, idx)).and_then(&check_trait_is_external)
+        lines.get(idx).and_then(|_| find_enclosing_trait_in_impl_for(&lines, idx)).and_then(check_trait_is_external)
     }
 }
 

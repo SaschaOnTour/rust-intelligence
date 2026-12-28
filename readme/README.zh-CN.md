@@ -1,7 +1,7 @@
-<!-- translation-source: 298d6e45a480b12a5a3865434ea7a294fb38d860 -->
+<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [298d6e4](https://github.com/alex09x/rust-intelligence/blob/298d6e45a480b12a5a3865434ea7a294fb38d860/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -64,19 +64,19 @@ ridx index .
 ridx inspect .
 ```
 
-安装脚本会安装 Rust 1.100.0，即 `ridx-driver` 运行所在的工具链（它链接该编译器的库；你的项目可以继续
+安装脚本会安装 Rust 1.101.0，即 `ridx-driver` 运行所在的工具链（它链接该编译器的库；你的项目可以继续
 使用任何工具链，ridx 会用正确的工具链构建索引），从 GitHub 下载适合你平台的发布包，校验其 SHA-256，
 并把 `ridx` 和 `ridx-driver` 放到 `~/.local/bin`（Windows 上为 `%USERPROFILE%\.local\bin`，并加入 PATH；
 `RIDX_INSTALL_DIR` 可更改目录，`RIDX_VERSION=v0.3.14` 可固定版本）。
 
-或者从 [crates.io](https://crates.io/crates/ridx) 安装。两个可执行文件都用 Rust 1.100.0 构建：`ridx-driver` 链接该编译器
+或者从 [crates.io](https://crates.io/crates/ridx) 安装。两个可执行文件都用 Rust 1.101.0 构建：`ridx-driver` 链接该编译器
 自身的库，因此需要 `rustc-dev` 和下面两个参数；`ridx` 会用构建它的工具链来构建索引。从仓库检出构建时，用
 `--path crates/ridx` 和 `--path crates/ridx-driver` 代替 crate 名称。
 
 ```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.101.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driver
 ```
 
 然后在编辑器中打开一个 Cargo 工作区。如果还没有索引，`ridx` 会在首次使用时构建并向编辑器报告进度；

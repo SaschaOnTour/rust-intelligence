@@ -57,8 +57,10 @@ impl HirVisitor<'_> {
         let (mut own, mut docs) = (Vec::new(), Vec::new());
         for attribute in self.tcx.hir_attrs(id) {
             match attribute {
-                hir::Attribute::Unparsed(item) if item.path.segments.first().is_some_and(|first| read.contains(first)) => own.extend(self.arguments_in(item.span, name)),
-                hir::Attribute::Parsed(hir::attrs::AttributeKind::DocComment { span, .. }) => docs.extend(self.arguments_in(*span, name)),
+                rustc_attr_ir::Attribute::DeriveHelper(item) | rustc_attr_ir::Attribute::Tool(item) if item.path.segments.first().is_some_and(|first| read.contains(first)) => {
+                    own.extend(self.arguments_in(item.span, name))
+                }
+                rustc_attr_ir::Attribute::Parsed(rustc_attr_ir::AttributeKind::DocComment { span, .. }) => docs.extend(self.arguments_in(*span, name)),
                 _ => {}
             }
         }

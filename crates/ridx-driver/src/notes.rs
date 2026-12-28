@@ -14,7 +14,7 @@
 
 use super::*;
 use ridx_format::{raw_names, RawNote, NOTE_CALL_ARGS, NOTE_LAYOUT};
-use rustc_middle::ty::{GenericArgsRef, Ty, TypingEnv};
+use rustc_middle::ty::{GenericArgs, Ty, TypingEnv};
 
 /// `ty` printed with its paths cut to their last segment, as rust-analyzer prints types; closures as `{closure}`.
 pub(crate) fn short_ty<'tcx>(ty: Ty<'tcx>) -> String {
@@ -26,7 +26,7 @@ pub(crate) fn short_ty<'tcx>(ty: Ty<'tcx>) -> String {
 
 /// `` `T` = `String`, `A` = `Global` `` for a call of `def_id` with `args`; `None` when it has no type or const
 /// parameters (lifetimes and `Self` are not listed) or an argument is not known.
-pub(crate) fn call_args_text<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: GenericArgsRef<'tcx>) -> Option<String> {
+pub(crate) fn call_args_text<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: GenericArgs<'tcx>) -> Option<String> {
     if args.is_empty() || args.has_infer() || args.references_error() {
         return None;
     }
@@ -69,7 +69,7 @@ pub(crate) fn layout_text<'tcx>(tcx: TyCtxt<'tcx>, env: TypingEnv<'tcx>, ty: Ty<
     let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let layout = tcx.layout_of(env.as_query_input(ty)).ok()?;
         let drops = ty.needs_drop(tcx, env);
-        Some((layout.size.bytes(), layout.align.abi.bytes(), drops))
+        Some((layout.size.bytes(), layout.align.bytes(), drops))
     }))
     .ok()
     .flatten()?;

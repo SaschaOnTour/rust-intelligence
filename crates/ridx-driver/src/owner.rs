@@ -71,21 +71,21 @@ pub fn resolve_owner_from_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: rustc_middle::ty::Ty<'
 pub fn resolve_owner_from_param<'tcx>(tcx: TyCtxt<'tcx>, param_ty: rustc_middle::ty::ParamTy, param_env: rustc_middle::ty::ParamEnv<'tcx>) -> Option<String> {
     let mut candidate_traits = Vec::new();
 
-    for clause in param_env.caller_bounds() {
-        if let rustc_middle::ty::ClauseKind::Trait(trait_pred) = clause.kind().skip_binder() {
-            let self_ty = trait_pred.self_ty();
-            if let rustc_middle::ty::TyKind::Param(p) = self_ty.kind() {
-                if p.index == param_ty.index {
-                    let trait_did = trait_pred.trait_ref.def_id;
-                    if tcx.lang_items().sized_trait() == Some(trait_did) || tcx.trait_is_auto(trait_did) {
-                        continue;
-                    }
-                    let trait_path = item_path(tcx, trait_did);
-                    if trait_path.starts_with("core::marker::") {
-                        continue;
-                    }
-                    candidate_traits.push((trait_did, trait_path));
+    use rustc_middle::ty::CallerBoundsIterator;
+    for clause in param_env.caller_bounds().trait_clauses(tcx).iter() {
+        let trait_pred = clause.skip_binder();
+        let self_ty = trait_pred.self_ty();
+        if let rustc_middle::ty::TyKind::Param(p) = self_ty.kind() {
+            if p.index == param_ty.index {
+                let trait_did = trait_pred.trait_ref.def_id;
+                if tcx.lang_items().sized_trait() == Some(trait_did) || tcx.trait_is_auto(trait_did) {
+                    continue;
                 }
+                let trait_path = item_path(tcx, trait_did);
+                if trait_path.starts_with("core::marker::") {
+                    continue;
+                }
+                candidate_traits.push((trait_did, trait_path));
             }
         }
     }

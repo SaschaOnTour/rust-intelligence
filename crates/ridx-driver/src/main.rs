@@ -15,6 +15,7 @@
 extern crate rustc_abi;
 extern crate rustc_ast;
 extern crate rustc_ast_pretty;
+extern crate rustc_attr_ir;
 extern crate rustc_driver;
 extern crate rustc_hir;
 extern crate rustc_interface;
@@ -238,7 +239,7 @@ pub fn run_driver_with_env(mut args: Vec<String>, env: DriverEnv) -> Result<(), 
     let is_query = args.iter().any(|a| a == "-vV" || a == "-V" || a == "--version" || a == "-h" || a == "--help" || a == "--print" || a.starts_with("--print="));
 
     if is_query {
-        let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&args, &mut NoopCallbacks));
+        let res = rustc_driver::catch_fatal_errors(|| rustc_driver::compiler_entrypoint(&args, &mut NoopCallbacks));
         return res.map_err(|_| ());
     }
 
@@ -261,7 +262,7 @@ fn compile_crate(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
     }
     let build_script = matches!(crate_name_arg, Some("build_script_build" | "build_script_main"));
     if build_script && !local_package {
-        let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(&args, &mut NoopCallbacks));
+        let res = rustc_driver::catch_fatal_errors(|| rustc_driver::compiler_entrypoint(&args, &mut NoopCallbacks));
         return res.map_err(|_| ());
     }
 
@@ -292,7 +293,7 @@ fn compile_crate(mut args: Vec<String>, mut env: DriverEnv) -> Result<(), ()> {
 
 #[allow(clippy::result_unit_err)]
 pub fn run_with_callbacks<C: Callbacks + Send>(args: &[String], callbacks: &mut C) -> Result<(), ()> {
-    let res = rustc_driver::catch_fatal_errors(|| rustc_driver::run_compiler(args, callbacks));
+    let res = rustc_driver::catch_fatal_errors(|| rustc_driver::compiler_entrypoint(args, callbacks));
     res.map_err(|_| ())
 }
 

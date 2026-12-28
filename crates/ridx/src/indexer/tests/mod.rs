@@ -115,6 +115,7 @@ pub mod configuration_tests;
 mod configurations_tests;
 pub mod crate_and_module_tests;
 pub mod crate_root_tests;
+mod derived_calls_tests;
 pub mod desugared_ref_tests;
 pub mod direct_tests;
 pub mod doc_link_tests;

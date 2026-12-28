@@ -99,12 +99,20 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
     let name_pos = if item["selectionRange"]["start"]["line"].is_u64() { &item["selectionRange"]["start"] } else { &item["range"]["start"] };
     let name_line = name_pos["line"].as_u64().unwrap_or(0) as u32 + 1;
     let name_col = conv.utf16_col_to_char_col(&item_file, name_line, name_pos["character"].as_u64().unwrap_or(0) as u32);
+    let item_name = item["name"].as_str().unwrap_or("");
+    let exact = || ws.method_at(&item_file, name_line, name_col, item_name);
     let refs = match ws.find_references_at(&item_file, name_line, name_col) {
-        Some(loc) if matches!(loc.target_kind, DefKind::Fn | DefKind::AssocFn) => loc.references,
-        _ => find_definition_in_workspace(ws, &item_file, item_start_line).map(|def| ws.uses_of(&def)).unwrap_or_default(),
+        Some(loc) if matches!(loc.target_kind, DefKind::Fn | DefKind::AssocFn) => {
+            // Several generated methods can share even the column.
+            if loc.target_symbol == item_name {
+                loc.references
+            } else {
+                exact().map_or(loc.references, |def| ws.uses_of(&def))
+            }
+        }
+        _ => exact().or_else(|| find_definition_in_workspace(ws, &item_file, item_start_line)).map(|def| ws.uses_of(&def)).unwrap_or_default(),
     };
 
-    let item_name = item["name"].as_str().unwrap_or("");
     let mut incoming_map: BTreeMap<String, (Value, Vec<Value>)> = BTreeMap::new();
     let mut by_file: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for r in refs {

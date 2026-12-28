@@ -93,6 +93,19 @@ fn a_parameter_in_place_of_a_constant() {
     assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["LIMIT"].into_iter());
 }
 
+/// The same, and only the line that brought the constant is gone.
+#[test]
+fn a_parameter_in_place_of_a_constant_of_another_module() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod more;\nuse more::LIMIT;\npub fn uses() -> u8 {\n    LIMIT\n}\n";
+    let Some((mut e, files)) = project_with("ridx_parameter_for_other_constant", &[MANIFEST], &[("src/lib.rs", lib), ("src/more.rs", "pub const LIMIT: u8 = 0;\n")]) else {
+        return;
+    };
+    let now = "#![allow(non_snake_case)]\npub mod more;\npub fn uses(«LIMIT»: u8) -> u8 {\n    «LIMIT»\n}\n".to_string();
+    e.edit(&files[0].0, &super::new_item_tests::with_name(&now, "", ""));
+    assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["LIMIT"].into_iter());
+}
+
 /// The line of the pattern got a comment, and nothing else changed.
 #[test]
 fn a_constant_in_a_pattern_of_a_new_line() {
@@ -135,6 +148,10 @@ fn a_module_that_a_use_brings_with_a_function() {
     let answer = e.ask("textDocument/rename", &lib_file, "pub fn ar|ea", json!({ "newName": "sum" }));
     assert!(answer["error"]["message"].as_str().is_some_and(|text| text.ends_with("stands for the module app::both::area too")), "{answer}");
     write(&mut e, &lib_file, &lib);
+    // The module that declares both can stand behind the use, in one line with it.
+    let in_line = "use both::area;\npub fn run() -> u32 { area::size() + area() } pub mod both { pub mod area { pub fn size() -> u32 { 1 } } pub fn area() -> u32 { 0 } }\n";
+    write(&mut e, &lib_file, in_line);
+    assert_refused(&mut e, &lib_file, "pub fn ar|ea", &refusal(1, &lib_file));
     // In the module that declares both no line has to bring them.
     let lib = lib.replace("self::area::size()", "area::size()");
     write(&mut e, &lib_file, &lib);

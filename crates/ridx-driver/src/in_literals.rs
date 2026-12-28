@@ -14,12 +14,13 @@
 use super::*;
 use ridx_format::{format_string, raw_names};
 use rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind};
-use rustc_span::{BytePos, Symbol};
+use rustc_span::{BytePos, Ident, Symbol};
 use std::ops::Range;
 
 impl HirVisitor<'_> {
-    /// Records that `span` stands for `res`, at the places that have the name when `span` is a string. `is_named_there`: see `written`.
-    pub(crate) fn add_ref(&mut self, span: Span, res: Res, is_named_there: bool) {
+    /// Records that `named` in the code stands for `res`, at the places that have the name when it is at a string. `is_named_there`: see `written`.
+    pub(crate) fn add_ref(&mut self, named: Ident, res: Res, is_named_there: bool) {
+        let span = named.span;
         let is_variable = matches!(res, Res::Local(_));
         let (is_named_there, res) = (is_named_there && !is_variable, self.field_or(res));
         let name = match res {
@@ -29,41 +30,52 @@ impl HirVisitor<'_> {
         };
         let in_string = name.filter(|_| !span.from_expansion()).and_then(|name| self.with_text(span, |text| (found(text, name.as_str()), name)));
         if let Some((places, name)) = in_string.filter(|(places, _)| !places.is_empty()) {
-            // What a name stands for that has several things in front is told when all of them are known.
-            let is_one = places.windows(2).all(|two| two[0].1 == two[1].1);
+            // What a name stands for that is there several times is told when all of them are known.
             let one = InString { span, name, res, is_named_there, in_derived_impl: self.in_derived_impl };
-            return if is_one { self.note_in_string(&one, None) } else { self.in_strings.push(one) };
+            let all: Vec<Range<usize>> = places.into_iter().map(|(place, _)| place).collect();
+            return if all.len() == 1 { self.note_in_string(&one, &all) } else { self.in_strings.push(one) };
         }
         if let (true, true, Res::Def(_, field)) = (is_variable, span.from_expansion(), res) {
             self.note_in_attributes(field, span);
         }
-        self.add_ref_at(span, res, is_named_there);
+        self.add_ref_at(named, res, is_named_there);
         if matches!(res, Res::Def(..) | Res::Local(_)) {
             for other in crate::format_refs::same_in_string(self.tcx, span) {
-                self.add_ref_at(other, res, is_named_there);
+                self.add_ref_at(Ident::new(named.name, other), res, is_named_there);
             }
         }
     }
 
-    /// Records the names in the strings that were left for the end. When all with one name stand for one item, it is that at each place.
+    /// Records the names in the strings that were left for the end. When all with one name stand for one item, it is that at each place. Of several items each has
+    /// the places with what it is in, and a place that can be two of them is none's.
     pub(crate) fn note_in_strings(&mut self) {
         let mut all = std::mem::take(&mut self.in_strings);
         let key = |one: &InString| (one.span.lo(), one.span.hi(), one.name.as_u32());
         all.sort_by_key(key);
         for alike in all.chunk_by(|one, other| key(one) == key(other)) {
             let is_one = alike.iter().all(|one| one.res == alike[0].res);
-            for one in alike {
-                let owner = (!is_one).then(|| self.owner_of(one.res));
-                self.note_in_string(one, owner);
+            let places: Vec<Vec<Range<usize>>> = alike
+                .iter()
+                .map(|one| {
+                    let owner = (!is_one).then(|| self.owner_of(one.res));
+                    self.with_text(one.span, |text| names(text, one.name.as_str(), owner)).unwrap_or_default()
+                })
+                .collect();
+            for (one, own) in alike.iter().zip(&places) {
+                let is_of_another = |place: &Range<usize>| alike.iter().zip(&places).any(|(other, places)| other.res != one.res && places.contains(place));
+                let own: Vec<Range<usize>> = own.iter().filter(|place| !is_of_another(place)).cloned().collect();
+                self.note_in_string(one, &own);
             }
         }
     }
 
-    /// Records `one` at the places of its name, or at those that are of an item of `owner`.
-    fn note_in_string(&mut self, one: &InString, owner: Option<Owner>) {
-        let places = self.with_text(one.span, |text| named(text, one.span, one.name, owner)).unwrap_or_default();
+    /// Records `one` at `places`, bytes of the string.
+    fn note_in_string(&mut self, one: &InString, places: &[Range<usize>]) {
         let around = std::mem::replace(&mut self.in_derived_impl, one.in_derived_impl);
-        places.into_iter().for_each(|place| self.add_ref_at(place, one.res, one.is_named_there));
+        let at = |byte: usize| one.span.lo() + BytePos(byte as u32);
+        for place in places {
+            self.add_ref_at(Ident::new(one.name, Span::new(at(place.start), at(place.end), one.span.ctxt(), None)), one.res, one.is_named_there);
+        }
         self.in_derived_impl = around;
     }
 
@@ -81,7 +93,7 @@ impl HirVisitor<'_> {
     }
 
     /// What `then` makes of the text that the sources of this crate have at `span`.
-    fn with_text<T>(&self, span: Span, then: impl FnOnce(&str) -> T) -> Option<T> {
+    pub(crate) fn with_text<T>(&self, span: Span, then: impl FnOnce(&str) -> T) -> Option<T> {
         let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
         let bytes = file.relative_position(span.lo()).0 as usize..file.relative_position(span.hi()).0 as usize;
         file.src.as_deref().and_then(|text| text.get(bytes)).map(then)
@@ -168,7 +180,8 @@ enum Before {
     Name(String),
 }
 
-/// Where the format string `literal`, or the doc comment that is one, has an argument `name`. That of `r#type` is `type`.
+/// Where the format string `literal`, or the doc comment that is one, has an argument `name`. That of `r#type` is `type`. In one of `thiserror` 1 it can be `r#type`,
+/// and `{type}` beside that is another argument.
 pub(crate) fn arguments(literal: &str, name: &str) -> Vec<Range<usize>> {
     let all = match kind_of(literal) {
         Some(TokenKind::Literal { .. }) => format_string::names(literal),
@@ -176,7 +189,12 @@ pub(crate) fn arguments(literal: &str, name: &str) -> Vec<Range<usize>> {
         Some(_) => format_string::names(&format!("r#\"{}\"#", &literal[3..])),
         None => Vec::new(),
     };
-    all.into_iter().filter(|argument| literal[argument.clone()] == *name.trim_start_matches("r#")).collect()
+    let mut all: Vec<Range<usize>> = all.into_iter().filter(|argument| literal[argument.clone()].trim_start_matches("r#") == name.trim_start_matches("r#")).collect();
+    let is_raw = |argument: &Range<usize>| literal[argument.clone()].starts_with("r#");
+    if all.iter().any(is_raw) {
+        all.retain(is_raw);
+    }
+    all
 }
 
 /// Where the code in the string `literal` has the name `name`. Nothing when that is text, with one word or string beside the other.
@@ -301,7 +319,13 @@ mod tests {
             assert_eq!(marked(literal, "name"), expected, "{literal}");
         }
         // A format string has it without `r#`, and code with it.
-        for (literal, expected) in [(r#""{type} type""#, "  ^^^^"), (r#""of(r#type)""#, "    ^^^^^^"), (r#""type""#, ""), (r#""(r#type, \"{type}\")""#, "  ^^^^^^     ^^^^")] {
+        for (literal, expected) in [
+            (r#""{type} type""#, "  ^^^^"),
+            (r#""of(r#type)""#, "    ^^^^^^"),
+            (r#""type""#, ""),
+            (r#""(r#type, \"{type}\")""#, "  ^^^^^^     ^^^^"),
+            (r#""{r#type:?} {type}""#, "  ^^^^^^"),
+        ] {
             assert_eq!(marked(literal, "r#type"), expected, "{literal}");
         }
     }

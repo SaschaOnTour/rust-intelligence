@@ -21,7 +21,11 @@ use std::collections::HashMap;
 /// Where the item `did` is declared: its name, or all of it if it has none.
 pub(crate) fn declared_at(tcx: TyCtxt<'_>, did: DefId) -> Span {
     let name = tcx.def_ident_span(did).unwrap_or_else(|| tcx.def_span(did));
-    let Some(item) = tcx.opt_item_name(did).filter(|_| is_variable_at(tcx, name)) else { return name };
+    let item = tcx.opt_item_name(did);
+    if let Some(in_string) = item.and_then(|item| in_string(tcx, name, item)) {
+        return in_string;
+    }
+    let Some(item) = item.filter(|_| is_variable_at(tcx, name)) else { return name };
     // Another crate does not tell where an `extern` block is.
     let parent = tcx.opt_parent(did).filter(|&of| of.is_local() || tcx.def_kind(of) != hir::def::DefKind::ForeignMod);
     let all = tcx.def_span(did);
@@ -29,6 +33,31 @@ pub(crate) fn declared_at(tcx: TyCtxt<'_>, did: DefId) -> Span {
     // A parameter is declared before it is used.
     let is_parameter = matches!(tcx.def_kind(did), hir::def::DefKind::TyParam | hir::def::DefKind::ConstParam | hir::def::DefKind::LifetimeParam);
     given_in_call(tcx, around, item, is_parameter).unwrap_or(name)
+}
+
+/// Where the string at `span` has the name `name`, when it is that and nothing else: `#[builder(name = "Maker")]` is where the type `Maker` is declared.
+fn in_string(tcx: TyCtxt<'_>, span: Span, name: Symbol) -> Option<Span> {
+    // Nearly always this is the name itself. A raw string can have 255 `#` on each side.
+    let is_wider = (2..=513).contains(&(span.hi() - span.lo()).0.saturating_sub(name.as_str().len() as u32));
+    if !is_wider || span.is_dummy() || span.from_expansion() {
+        return None;
+    }
+    let sources = tcx.sess.source_map();
+    let file = sources.lookup_source_file(span.lo());
+    let at = match file.src.as_deref() {
+        Some(text) => whole_name(text.get(file.relative_position(span.lo()).0 as usize..file.relative_position(span.hi()).0 as usize)?, name.as_str()),
+        // The text of another crate is read from its file.
+        None => sources.span_to_snippet(span).ok().filter(|_| is_edited(tcx, file.cnum)).and_then(|text| whole_name(&text, name.as_str())),
+    }?;
+    let start = span.lo() + BytePos(at as u32);
+    Some(Span::new(start, start + BytePos(name.as_str().len() as u32), span.ctxt(), None))
+}
+
+/// Where the string `literal` has `name`, if that is all of it.
+fn whole_name(literal: &str, name: &str) -> Option<usize> {
+    let hashes = literal.strip_prefix('r').map_or(0, |raw| 1 + raw.len() - raw.trim_start_matches('#').len());
+    let inside = literal[hashes..].strip_prefix('"')?.trim_end_matches('#').strip_suffix('"')?;
+    (inside == name).then_some(hashes + 1)
 }
 
 /// Where a call has the name `name` that the compiler has at `span`, if that is a `$name` in the body of a macro. `around` is what the
@@ -110,11 +139,27 @@ fn places(text: &str, name: &str) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::places;
+    use super::{places, whole_name};
 
     #[test]
     fn a_name_is_found_in_code_alone() {
         assert_eq!(places("m!(made, r#made, \"made\", /* made */ other.made, 'made: made_not)", "made"), [(3, 4), (9, 6), (42, 4)]);
         assert_eq!(places("m!(struct Of<'a, a>(&'a a, 'a'))", "'a"), [(13, 2), (21, 2)]);
+    }
+
+    #[test]
+    fn a_string_that_is_a_name() {
+        for (literal, expected) in [
+            (r#""name""#, Some(1)),
+            ("r\"name\"", Some(2)),
+            ("r##\"name\"##", Some(4)),
+            ("name", None),
+            ("r#name", None),
+            (r#""names""#, None),
+            (r#""{name}""#, None),
+            ("\"", None),
+        ] {
+            assert_eq!(whole_name(literal, "name"), expected, "{literal}");
+        }
     }
 }

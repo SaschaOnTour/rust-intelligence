@@ -31,13 +31,23 @@ pub(super) struct ReferenceTarget<'a> {
     pub coords: Option<DefCoords>,
     pub disambiguate_line: bool,
     pub is_qualified_path: bool,
+    /// Whether the uses are wanted that only the code of a macro has.
+    pub is_by_macro: bool,
 }
 
 type SeenKey = (PathBuf, u32, u32, u32, u32);
 
+/// Whether `r` has the name of a type or const parameter.
+fn is_of_parameter(r: &RefEntry) -> bool {
+    matches!(DefKind::from(r.kind), DefKind::TyParam | DefKind::ConstParam) && r.written() == Written::Name
+}
+
 /// Checks whether `r` matches the target definition kind, token width, and definition line.
 pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry, target: &ReferenceTarget<'_>) -> bool {
     let r_kind = DefKind::from(r.kind);
+    if target.is_by_macro && !r.is_macro_expansion() {
+        return false;
+    }
     if let Some(t_kind) = target.kind {
         if r_kind != DefKind::Other
             && ((t_kind == DefKind::Field) != (r_kind == DefKind::Field)
@@ -53,7 +63,7 @@ pub(super) fn matches_reference_target(reader: &IndexReader<Mmap>, r: &RefEntry,
         return false;
     }
 
-    if r_kind != DefKind::Macro && target.kind != Some(DefKind::Macro) {
+    if r_kind != DefKind::Macro && target.kind != Some(DefKind::Macro) && !target.is_by_macro {
         let span = r.span();
         if span.end_line() != span.start_line() {
             return false;
@@ -156,6 +166,22 @@ impl WorkspaceIndex {
         let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));
         let mut variables = uses.filter(|r| DefKind::from(r.kind) == DefKind::Local && r.has_name(name));
         variables.next().map(|r| (r.target_line(), r.target_col()))
+    }
+
+    /// Where the type or const parameter is declared that the index has at this place: the line and the column.
+    pub fn parameter_declared_at(&self, files: &[(usize, u32)], (line, col): (u32, u32)) -> Option<(u32, u32)> {
+        let mut uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));
+        uses.find(|r| is_of_parameter(r)).map(|r| (r.target_line(), r.target_col()))
+    }
+
+    /// The uses of the one that is declared at this place, in the code of macros too, each by its line and its column.
+    pub fn uses_of_parameter(&self, files: &[(usize, u32)], declared: (u32, u32)) -> Vec<(u32, u32)> {
+        let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_in_file(fid));
+        let is_use = |r: &&RefEntry| (r.target_line(), r.target_col()) == declared && is_of_parameter(r);
+        let mut places: Vec<(u32, u32)> = uses.filter(is_use).map(|r| (r.span().start_line(), r.span().start_col())).collect();
+        places.sort_unstable();
+        places.dedup();
+        places
     }
 
     /// The kinds and full paths of what the index has under the name `name` at this place.

@@ -10,6 +10,7 @@
 
 use super::*;
 use ridx_format::Written;
+use rustc_span::Ident;
 
 impl<'tcx> HirVisitor<'tcx> {
     /// `kind`: that of the target. What a macro makes can be another item of its path, recorded where it is called, and a `use` can bring a type and a function of
@@ -38,23 +39,25 @@ impl<'tcx> HirVisitor<'tcx> {
         self.current_body_owner.map(|owner| self.tcx.param_env(owner.to_def_id()))
     }
 
-    pub(crate) fn add_ref_from_res(&mut self, span: Span, res: Res) {
-        self.add_ref(span, res, true);
+    pub(crate) fn add_ref_from_res(&mut self, named: Ident, res: Res) {
+        self.add_ref(named, res, true);
     }
 
-    /// The same at `span` alone.
-    pub(crate) fn add_ref_at(&mut self, span: Span, res: Res, is_named_there: bool) {
+    /// The same at the place of `named` alone.
+    pub(crate) fn add_ref_at(&mut self, named: Ident, res: Res, is_named_there: bool) {
         let name = match res {
             Res::Def(_, did) => self.tcx.opt_item_name(did),
             Res::Local(id) => Some(self.tcx.hir_name(id)),
             _ => return,
         };
-        let span = name.and_then(|name| crate::given_names::given(self.tcx, self.around, span, name)).unwrap_or(span);
+        let span = name.and_then(|name| crate::given_names::given(self.tcx, self.around, named.span, name)).unwrap_or(named.span);
         self.note_in_macro(span, res, is_named_there);
         let Some((file, s_line, s_col, e_line, e_col, is_macro)) = resolve_span_coords(self.tcx, span, self.package_root.as_deref()) else {
             return;
         };
-        let is_macro = is_macro || self.in_derived_impl;
+        // A procedural macro can put its code at a name of the text: `value.as_dyn_error()` at the field `source`.
+        let named = Ident::new(named.name, span);
+        let is_macro = is_macro || self.in_derived_impl || !self.is_in_text(named);
 
         match res {
             Res::Def(kind, def_id) => {
@@ -72,7 +75,7 @@ impl<'tcx> HirVisitor<'tcx> {
                 let target_def_id = if def_id.krate == rustc_span::def_id::LOCAL_CRATE { Some(def_id.index.as_u32()) } else { None };
 
                 let target_unit = self.krate_to_unit.get(&def_id.krate).cloned();
-                let written = self.tcx.opt_item_name(def_id).map_or(Written::Unknown, |name| self.written(span, name, is_named_there));
+                let written = self.tcx.opt_item_name(def_id).map_or(Written::Unknown, |name| self.written(span, name, is_named_there && !is_macro));
 
                 let reference = RawReference {
                     file,
@@ -90,7 +93,8 @@ impl<'tcx> HirVisitor<'tcx> {
                     is_write: false,
                     is_macro_expansion: is_macro,
                 };
-                self.writer.add_reference_as(reference, written);
+                let is_by_macro = is_macro && name.is_some_and(|name| self.is_by_macro(named, name));
+                self.writer.add_reference_as(reference, written, is_by_macro);
             }
             Res::Local(hir_id) => {
                 let written = self.written(span, self.tcx.hir_name(hir_id), false);
@@ -122,7 +126,7 @@ impl<'tcx> HirVisitor<'tcx> {
                     is_write: false,
                     is_macro_expansion: is_macro,
                 };
-                self.writer.add_reference_as(reference, written);
+                self.writer.add_reference_as(reference, written, false);
             }
             _ => {}
         }
@@ -211,7 +215,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
 
     fn visit_path(&mut self, path: &hir::Path<'tcx>, hir_id: HirId) {
         // The `*` of `use a::Kind::{self, *}` stands for the enum and has no name. The one in front of the braces is on record.
-        let Some(span) = path.segments.last().map(|last| last.ident.span) else { return };
+        let Some(last) = path.segments.last().map(|last| last.ident) else { return };
         // A trait function named by a path in a body (`From::from`, `Default::default()`) is the implementation the
         // arguments select, as for a method call. Paths a macro or a desugaring wrote (a derive's
         // `Default::default()`) keep naming the trait's function: no implementation's name is written there.
@@ -224,11 +228,11 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             Res::Err => path.segments.last().filter(|s| s.ident.name != rustc_span::symbol::kw::PathRoot).map_or(path.res, |s| s.res),
             _ => path.res,
         };
-        self.add_ref_from_res(span, res);
+        self.add_ref_from_res(last, res);
         // Module segments of a path (`std::ops` in `std::ops::Bound`) are references to the modules.
         for seg in path.segments.iter().take(path.segments.len().saturating_sub(1)) {
             if let Res::Def(hir::def::DefKind::Mod, _) = seg.res {
-                self.add_ref_from_res(seg.ident.span, seg.res);
+                self.add_ref_from_res(seg.ident, seg.res);
             }
         }
         // `Trait<Assoc = T>`: the constraint's name refers to the trait's associated type.
@@ -236,7 +240,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             if let Some(args) = path.segments.last().and_then(|seg| seg.args) {
                 for c in args.constraints {
                     if let Some(d) = crate::assoc_res::trait_assoc_ty(self.tcx, trait_did, c.ident.name) {
-                        self.add_ref_from_res(c.ident.span, Res::Def(hir::def::DefKind::AssocTy, d));
+                        self.add_ref_from_res(c.ident, Res::Def(hir::def::DefKind::AssocTy, d));
                     }
                 }
             }
@@ -245,7 +249,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
         if let Res::SelfTyAlias { alias_to, .. } | Res::SelfCtor(alias_to) = path.res {
             if let Some(adt) = self.tcx.type_of(alias_to).skip_binder().ty_adt_def() {
                 if let Some(first) = path.segments.first().filter(|s| s.ident.name == rustc_span::symbol::kw::SelfUpper) {
-                    self.add_ref_from_res(first.ident.span, Res::Def(self.tcx.def_kind(adt.did()), adt.did()));
+                    self.add_ref_from_res(first.ident, Res::Def(self.tcx.def_kind(adt.did()), adt.did()));
                 }
             }
         }
@@ -257,11 +261,11 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                 Res::Def(hir::def::DefKind::Ctor(hir::def::CtorOf::Variant, _), ctor_did) => {
                     let var_did = self.tcx.parent(ctor_did);
                     let enum_did = self.tcx.parent(var_did);
-                    self.add_ref(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
+                    self.add_ref(pen_seg.ident, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
                 }
                 Res::Def(hir::def::DefKind::Variant, var_did) => {
                     let enum_did = self.tcx.parent(var_did);
-                    self.add_ref(pen_seg.ident.span, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
+                    self.add_ref(pen_seg.ident, Res::Def(hir::def::DefKind::Enum, enum_did), is_named_there);
                 }
                 // `<T as Trait>::Item` in a type names its trait too.
                 Res::Def(hir::def::DefKind::AssocFn | hir::def::DefKind::AssocConst | hir::def::DefKind::AssocTy, item_did) => {
@@ -278,7 +282,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                     } else {
                         Res::Def(parent_kind, parent_did)
                     };
-                    self.add_ref(pen_seg.ident.span, target_res, is_named_there);
+                    self.add_ref(pen_seg.ident, target_res, is_named_there);
                 }
                 _ => {}
             }
@@ -300,7 +304,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
             // trait is found from `Self` or the parameter.
             let known = self.typeck.map_or(Res::Err, |typeck| typeck.qpath_res(&hir::QPath::TypeRelative(qself, segment), ty.hir_id));
             let res = if known == Res::Err { crate::assoc_res::type_relative_assoc_res(self.tcx, qself, segment.ident.name) } else { known };
-            self.add_ref_from_res(segment.ident.span, res);
+            self.add_ref_from_res(segment.ident, res);
         }
         intravisit::walk_ty(self, ty);
         self.around = around;
@@ -314,7 +318,7 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                 hir::ExprKind::MethodCall(segment, ..) => {
                     if let Some(def_id) = typeck.type_dependent_def_id(expr.hir_id) {
                         let final_def_id = self.resolve_trait_instance(expr.hir_id, def_id).unwrap_or(def_id);
-                        self.add_ref_from_res(segment.ident.span, Res::Def(self.tcx.def_kind(final_def_id), final_def_id));
+                        self.add_ref_from_res(segment.ident, Res::Def(self.tcx.def_kind(final_def_id), final_def_id));
                         self.note_call_args(segment.ident.span, def_id, expr.hir_id);
                     }
                 }
@@ -332,27 +336,27 @@ impl<'tcx> Visitor<'tcx> for HirVisitor<'tcx> {
                                 res = Res::Def(self.tcx.def_kind(resolved_did), resolved_did);
                             }
                         }
-                        self.add_ref_from_res(segment.ident.span, res);
+                        self.add_ref_from_res(segment.ident, res);
                     }
                 }
                 hir::ExprKind::Field(base, field) => {
                     if let Some(adt) = typeck.expr_ty_adjusted(base).ty_adt_def() {
                         if !adt.is_enum() {
                             if let Some(def) = adt.non_enum_variant().fields.iter().find(|it| it.name == field.name) {
-                                self.add_ref_from_res(field.span, Res::Def(self.tcx.def_kind(def.did), def.did));
+                                self.add_ref_from_res(field, Res::Def(self.tcx.def_kind(def.did), def.did));
                             }
                         }
                     }
                 }
                 hir::ExprKind::Struct(qpath, fields, _) => {
                     if let hir::QPath::TypeRelative(_, segment) = qpath {
-                        self.add_ref_from_res(segment.ident.span, typeck.qpath_res(qpath, expr.hir_id));
+                        self.add_ref_from_res(segment.ident, typeck.qpath_res(qpath, expr.hir_id));
                     }
                     if let Some(variant) = typeck.expr_ty_opt(expr).and_then(|t| t.ty_adt_def()).and_then(|adt| literal_variant(adt, typeck.qpath_res(qpath, expr.hir_id))) {
                         // A shorthand (`S { x }`) names the field too, at the span its local shares.
                         for f in fields {
                             if let Some(def) = variant.fields.iter().find(|it| it.name == f.ident.name) {
-                                self.add_ref_from_res(f.ident.span, Res::Def(self.tcx.def_kind(def.did), def.did));
+                                self.add_ref_from_res(f.ident, Res::Def(self.tcx.def_kind(def.did), def.did));
                             }
                         }
                     }

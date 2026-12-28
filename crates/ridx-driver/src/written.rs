@@ -16,6 +16,12 @@ use ridx_format::{raw_names, Written};
 use rustc_span::{Ident, Span, Symbol};
 
 impl HirVisitor<'_> {
+    /// Whether the source has the name `named` where the code has it. Code that a macro makes can be at another one.
+    pub(crate) fn is_in_text(&self, named: Ident) -> bool {
+        let is_it = |text: &str| raw_names::is_token_of(text, named.as_str()) || text == named.as_str();
+        named.name == rustc_span::symbol::kw::PathRoot || self.with_text(named.span, is_it).unwrap_or(true)
+    }
+
     /// What the source has at `span` for something called `name`. `is_named_there`: the text stands for that alone, and not for a type
     /// alias of it.
     pub(crate) fn written(&self, span: Span, name: Symbol, is_named_there: bool) -> Written {

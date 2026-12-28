@@ -348,20 +348,25 @@ impl WorkspaceIndex {
         (found, refusal)
     }
 
-    /// A place that has the name of `def`, which a macro made: where it is used, or in the body that declares it. Its own place is where the
-    /// macro is called.
-    pub fn place_of_made<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Option<WorkspaceReference<'a>> {
-        let uses = self.uses_of(def);
+    /// The places that have the name of `def`, which a macro made: where it is used, and then in the body that declares it. Its own place is where the macro is
+    /// called.
+    pub fn places_of_made<'a: 'b, 'b>(&'a self, def: &'b ResolvedDefinition<'a>) -> impl Iterator<Item = WorkspaceReference<'a>> + 'b {
         // What a macro is called with can name other items too: `$name` and `other::$name` of its body.
-        let is_alone = |r: &WorkspaceReference<'a>| {
-            let there = self.find_definition_at(&r.resolved_path().to_string_lossy(), r.span.start_line(), r.span.start_col());
-            !r.is_macro_expansion && there.is_some_and(|there| (there.path, there.kind) == (def.path, def.kind))
+        let of_type = |kind: DefKind| match kind {
+            DefKind::StructCtor => DefKind::Struct,
+            DefKind::VariantCtor => DefKind::Variant,
+            kind => kind,
         };
-        uses.into_iter().find(is_alone).or_else(|| {
+        let is_alone = move |r: &WorkspaceReference<'a>| {
+            let there = self.find_definition_at(&r.resolved_path().to_string_lossy(), r.span.start_line(), r.span.start_col());
+            !r.is_macro_expansion && there.is_some_and(|there| (there.path, of_type(there.kind)) == (def.path, of_type(def.kind)))
+        };
+        let declared = || {
             let (item, places) = (self.meaning_of(def), self.names_in_macros(def.name));
             let declared = places.values().flatten().find(|of| of.entry.is_declared_in_macro() && item.is_same(&of.meaning));
             declared.map(|of| self.reference_in_macro(of))
-        })
+        };
+        self.uses_of(def).into_iter().filter(is_alone).chain(std::iter::once_with(declared).flatten())
     }
 }
 

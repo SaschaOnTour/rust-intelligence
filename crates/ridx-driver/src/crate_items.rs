@@ -344,6 +344,10 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
         if is_macro {
             visitor.note_declared_in_macro(item_span, kind, did);
         }
+        let named = tcx.opt_item_name(did).zip(tcx.def_ident_span(did).filter(|span| *span == item_span));
+        if named.is_some_and(|(name, span)| visitor.is_by_macro(rustc_span::Ident::new(name, span), name)) {
+            visitor.writer.set_by_macro(def_idx);
+        }
         match kind {
             hir::def::DefKind::Fn | hir::def::DefKind::AssocFn => callables.push((did, def_idx)),
             hir::def::DefKind::Struct | hir::def::DefKind::Union | hir::def::DefKind::Enum => adts.push((did, def_idx)),

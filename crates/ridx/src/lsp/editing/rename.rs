@@ -38,6 +38,15 @@ fn bytes_of(text: &str, start: Option<usize>, line: u32, (from, to): (u32, u32))
 }
 
 pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+    rename(msg, workspace, overlay_mgr, conv, false)
+}
+
+/// The edits of the uses of an item that a macro makes, which gets the new name from the macro.
+pub(in crate::lsp) fn rename_uses_of_made(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+    rename(msg, workspace, overlay_mgr, conv, true)
+}
+
+fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter, is_made: bool) -> LspResult<Value> {
     let new_name = msg["params"]["newName"].as_str().unwrap_or("");
     let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
     let file = uri_to_path(uri);
@@ -51,7 +60,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
     if let Some((msg, _)) = full_text.and_then(|text| super::alias_again::about_item(msg, text)) {
-        return handle_rename(&msg, workspace, overlay_mgr, conv);
+        return rename(&msg, workspace, overlay_mgr, conv, is_made);
     }
 
     let col_1based = if let Some(overlay) = overlay_opt {
@@ -110,10 +119,10 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     let (tf, tl, tc) = self_res?;
                     ws.try_find_rename_references_at(&tf, tl, tc)
                 } else {
-                    ws.try_find_rename_references_at(&file, line_1based, col_1based)
+                    ws.rename_references_at(&file, (line_1based, col_1based), is_made)
                 }
             } else {
-                ws.try_find_rename_references_at(&file, line_1based, col_1based)
+                ws.rename_references_at(&file, (line_1based, col_1based), is_made)
             };
             if loc_res_opt.is_none() {
                 if let Some((tf, tl, tc)) =

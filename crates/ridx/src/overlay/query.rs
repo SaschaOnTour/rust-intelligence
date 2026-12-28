@@ -16,6 +16,7 @@ use super::parser::is_rust_ident_continue;
 use super::{DocumentOverlay, OverlayDefinition, OverlaySymbol};
 use ridx_format::raw_names::{of_bare, path_before, plain, token_at};
 use ridx_format::DefKind;
+use ridx_syntax::SyntaxKind;
 
 /// Whether what is of `kind` can stand before a `:`: a type with its bounds. A variable or a function there is the name of a field.
 fn is_type(kind: DefKind) -> bool {
@@ -77,6 +78,18 @@ impl DocumentOverlay {
             // The link of a doc comment names items.
             None => !is_opaque || kind != DefKind::Local,
         }
+    }
+
+    /// Whether the name at byte `at` is all of a type: `bool` in `fn not(bool: &bool)` is no variable there.
+    fn is_type_at(&self, at: usize) -> bool {
+        let names = self.types.get_or_init(|| {
+            let tree = ridx_syntax::parse(&self.text);
+            let types = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == SyntaxKind::PathType);
+            let mut starts: Vec<usize> = types.filter_map(|node| tree.child(node, SyntaxKind::Path)).map(|path| tree.range(path).start).collect();
+            starts.sort_unstable();
+            starts
+        });
+        names.binary_search(&at).is_ok()
     }
 
     /// What the index calls the name or path `written` at byte `at`. The link of a doc comment and a format string name an
@@ -214,6 +227,9 @@ impl DocumentOverlay {
             is_later && known.is_declared_in_call(&(ident_start..ident_end), in_call, found.is_none() && in_calls.len() == 1)
         });
         let sym = in_call.or(found).filter(|sym| self.can_name(sym.kind, ident_start..ident_end, suffix, known))?;
+        if sym.kind == DefKind::Local && self.is_type_at(ident_start) {
+            return None;
+        }
         Some(OverlayDefinition {
             name: sym.name.clone(),
             kind: sym.kind,

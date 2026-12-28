@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 /// Where to ask about `def` in the indexed texts: at its declaration, and for what a macro made at another place that names it.
 pub(super) fn place_to_ask(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>, conv: &mut PositionConverter) -> (String, Place) {
-    let Some(named) = Some(def).filter(|def| def.is_macro_expansion).and_then(|def| ws.place_of_made(def)) else { return place_of(def, conv) };
+    let Some(named) = Some(def).filter(|def| def.is_macro_expansion || ws.is_made(def)).and_then(|def| ws.places_of_made(def).next()) else { return place_of(def, conv) };
     let file = name_of(&named.resolved_path());
     let character = conv.char_col_to_utf16_col(&file, named.span.start_line(), named.span.start_col());
     (file, (named.span.start_line() - 1, character))

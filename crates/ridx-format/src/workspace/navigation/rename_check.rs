@@ -311,8 +311,17 @@ impl WorkspaceIndex {
     /// Resolves and expands all workspace rename references at `(file, line, col)`, returning an explicit
     /// `RenameRefusal` if renaming the target symbol is semantically unsafe or disallowed.
     pub fn try_find_rename_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<Result<LocationReferences<'a>, RenameRefusal>> {
+        self.rename_references_at(file, (line, col), false)
+    }
+
+    /// The same for an item that a macro makes when `is_made`: its uses, which get the name that the macro writes after another rename.
+    pub fn rename_references_at<'a>(&'a self, file: &str, (line, col): (u32, u32), is_made: bool) -> Option<Result<LocationReferences<'a>, RenameRefusal>> {
         let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
-        let (renamed, is_declared_in_macro) = match self.add_renamed(&def, &mut refs) {
+        let found = match self.add_renamed(&def, &mut refs) {
+            Err(RenameRefusal::MadeByMacro { .. }) if is_made => Ok((vec![def.clone()], true)),
+            found => found,
+        };
+        let (renamed, is_declared_in_macro) = match found {
             Ok(renamed) => renamed,
             Err(refusal) => return Some(Err(refusal)),
         };

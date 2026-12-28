@@ -14,7 +14,7 @@ use super::*;
 use ridx_format::raw_names;
 use rustc_lexer::FrontmatterAllowed;
 use rustc_metadata::creader::{CStore, LoadedMacro};
-use rustc_span::{BytePos, ExpnKind, Symbol};
+use rustc_span::{BytePos, ExpnKind, Ident, Symbol};
 
 impl HirVisitor<'_> {
     /// Remembers the field `did` of the type `of`, declared at `span`. That of a type which a macro makes, `FileBuilder`, is another one at the same place.
@@ -64,7 +64,7 @@ impl HirVisitor<'_> {
         }
         // Where the attributes say nothing the comment does.
         for place in if own.is_empty() { docs } else { own } {
-            self.add_ref_at(place, Res::Def(hir::def::DefKind::Field, did), false);
+            self.add_ref_at(Ident::new(name, place), Res::Def(hir::def::DefKind::Field, did), false);
         }
     }
 

@@ -23,10 +23,11 @@ use crate::syntax_kind::SyntaxKind as K;
 use crate::token::TokenKind as T;
 use crate::tree::NodeId;
 
-pub(super) fn extract_label_span(st: &crate::tree::SyntaxTree<'_>, node: NodeId) -> Option<(u32, u32)> {
-    let lbl = st.child(node, K::Label)?;
-    let (_, tok) = st.own_tokens(lbl).find(|(_, t)| t.kind == T::Lifetime)?;
-    Some((tok.start, tok.end))
+/// The label of a loop or a block: `'a` of `'a: loop {}`.
+pub(super) fn label_of(st: &crate::tree::SyntaxTree<'_>, node: NodeId) -> Option<Box<str>> {
+    let label = st.child(node, K::Label)?;
+    let (_, token) = st.own_tokens(label).find(|(_, token)| token.kind == T::Lifetime)?;
+    Some(token.text(st.src).into())
 }
 
 impl<'a, 's> Runner<'a, 's> {
@@ -194,9 +195,9 @@ impl<'a, 's> Runner<'a, 's> {
     }
 
     pub(super) fn infer_loop_expr(&mut self, expr: NodeId, expectation: Expectation) -> InferTyId {
-        let (ls, le) = extract_label_span(self.st, expr).unwrap_or((0, 0));
+        let label = label_of(self.st, expr);
         let coercer = BranchCoercer::new(&mut self.ctx.table, expectation);
-        self.ctx.break_stack.push(BreakTarget { label_start: ls, label_end: le, coercer, break_count: 0, allow_unlabeled: true, allow_value: true });
+        self.ctx.break_stack.push(BreakTarget { label, coercer, break_count: 0, allow_unlabeled: true, allow_value: true });
         if let Some(body) = self.st.child(expr, K::BlockExpr) {
             let _ = self.infer_expr(body, Expectation::HasType(InferTyId::UNIT));
         }
@@ -211,14 +212,14 @@ impl<'a, 's> Runner<'a, 's> {
     }
 
     pub(super) fn infer_while_expr(&mut self, expr: NodeId) -> InferTyId {
-        let (ls, le) = extract_label_span(self.st, expr).unwrap_or((0, 0));
+        let label = label_of(self.st, expr);
         let mut kids = self.st.children(expr).filter(|&c| is_expr_node(self.st.kind(c)));
         if let Some(cond) = kids.next() {
             let cty = self.infer_expr(cond, Expectation::HasType(InferTyId::BOOL));
             let _ = self.coerce_expr(cty, InferTyId::BOOL);
         }
         let coercer = BranchCoercer::new(&mut self.ctx.table, Expectation::HasType(InferTyId::UNIT));
-        self.ctx.break_stack.push(BreakTarget { label_start: ls, label_end: le, coercer, break_count: 0, allow_unlabeled: true, allow_value: false });
+        self.ctx.break_stack.push(BreakTarget { label, coercer, break_count: 0, allow_unlabeled: true, allow_value: false });
         if let Some(body) = kids.next() {
             let _ = self.infer_expr(body, Expectation::HasType(InferTyId::UNIT));
         }
@@ -227,7 +228,7 @@ impl<'a, 's> Runner<'a, 's> {
     }
 
     pub(super) fn infer_for_expr(&mut self, expr: NodeId) -> InferTyId {
-        let (ls, le) = extract_label_span(self.st, expr).unwrap_or((0, 0));
+        let label = label_of(self.st, expr);
         let mut kids = self.st.children(expr).filter(|&c| is_expr_node(self.st.kind(c)));
         let iter_ty = kids.next().map_or(InferTyId::UNKNOWN, |it| self.infer_expr(it, Expectation::None));
         let text = self.in_text();
@@ -237,7 +238,7 @@ impl<'a, 's> Runner<'a, 's> {
             self.infer_pat(pat, elem_ty, BindingMode::ByValue, None);
         }
         let coercer = BranchCoercer::new(&mut self.ctx.table, Expectation::HasType(InferTyId::UNIT));
-        self.ctx.break_stack.push(BreakTarget { label_start: ls, label_end: le, coercer, break_count: 0, allow_unlabeled: true, allow_value: false });
+        self.ctx.break_stack.push(BreakTarget { label, coercer, break_count: 0, allow_unlabeled: true, allow_value: false });
         if let Some(body) = kids.next() {
             let _ = self.infer_expr(body, Expectation::HasType(InferTyId::UNIT));
         }
@@ -248,7 +249,7 @@ impl<'a, 's> Runner<'a, 's> {
     pub(super) fn infer_break_expr(&mut self, expr: NodeId) -> InferTyId {
         let target_lbl = self.st.child(expr, K::Lifetime).map(|lt| self.st.text(lt));
         let target_idx = self.ctx.break_stack.iter().rposition(|bt| match target_lbl {
-            Some(lbl) => bt.label_end > bt.label_start && &self.st.src[bt.label_start as usize..bt.label_end as usize] == lbl,
+            Some(label) => bt.label.as_deref() == Some(label),
             None => bt.allow_unlabeled,
         });
         let val_exp = target_idx.filter(|&i| self.ctx.break_stack[i].allow_value).map_or(Expectation::None, |i| self.ctx.break_stack[i].coercer.arm_expectation());

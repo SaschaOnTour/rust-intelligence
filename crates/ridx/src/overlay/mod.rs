@@ -46,6 +46,8 @@ pub use scan::*;
 
 use parser::{OverlayParser, Scope};
 use ridx_format::{normalized_source_hash, DefKind};
+use ridx_syntax::ty_infer::DirtyFileTracker;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Representation of a symbol in the live document overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +156,7 @@ impl DocumentOverlay {
             scopes: Vec::new(),
             opaque: Vec::new(),
             macro_args: Default::default(),
-            dirty_tracker: ridx_syntax::ty_infer::DirtyFileTracker::new(),
+            dirty_tracker: DirtyFileTracker::new(),
             instance: next_instance(),
         };
         overlay.reparse();
@@ -168,7 +170,7 @@ impl DocumentOverlay {
         let content_hash = normalized_source_hash(text.as_bytes());
         let disk_text = std::fs::read_to_string(&file_path).ok();
         let compiled_text = if is_compiled { Some(text.clone()) } else { None };
-        let mut dirty_tracker = ridx_syntax::ty_infer::DirtyFileTracker::new();
+        let mut dirty_tracker = DirtyFileTracker::new();
         if let Some(ref compiled) = compiled_text {
             dirty_tracker.set_baseline(compiled);
         }
@@ -200,7 +202,7 @@ impl DocumentOverlay {
         let content_hash = normalized_source_hash(text.as_bytes());
         let disk_text = std::fs::read_to_string(&file_path).ok();
         let compiled_text = resolve_compiled_text(content_hash, &text, disk_text.as_deref(), expected_hash);
-        let mut dirty_tracker = ridx_syntax::ty_infer::DirtyFileTracker::new();
+        let mut dirty_tracker = DirtyFileTracker::new();
         if let Some(ref compiled) = compiled_text {
             dirty_tracker.set_baseline(compiled);
         }
@@ -261,7 +263,7 @@ impl DocumentOverlay {
         self.dirty_tracker.set_baseline(&text);
         self.compiled_text = Some(text);
         if self.is_dirty() {
-            self.dirty_tracker.on_did_change(&self.text);
+            self.infer_changed(DirtyFileTracker::on_did_change);
         }
     }
 
@@ -339,10 +341,22 @@ impl DocumentOverlay {
         // 3. Incrementally reparse CST and infer only modified function bodies (Checkbox 4.1)
         if self.dirty_tracker.has_baseline() {
             if self.is_dirty() || !self.dirty_tracker.dirty_fns().is_empty() {
-                self.dirty_tracker.on_did_change(&self.text);
+                self.infer_changed(DirtyFileTracker::on_did_change);
             }
         } else if (!self.uri.is_empty() || !self.file_path.is_empty()) && self.is_dirty() {
-            self.dirty_tracker.on_did_change(&self.text);
+            self.infer_changed(DirtyFileTracker::on_did_change);
+        }
+    }
+
+    /// Finds the types in the functions that changed. A panic there leaves them unknown. The text is kept in any case: the client goes
+    /// on from it, and other files use what it declares.
+    fn infer_changed<R>(&mut self, infer: impl FnOnce(&mut DirtyFileTracker, &str) -> R) {
+        let (tracker, text) = (&mut self.dirty_tracker, &self.text);
+        if catch_unwind(AssertUnwindSafe(|| infer(tracker, text))).is_err() {
+            self.dirty_tracker = DirtyFileTracker::new();
+            if let Some(compiled) = &self.compiled_text {
+                self.dirty_tracker.set_baseline(compiled);
+            }
         }
     }
 }

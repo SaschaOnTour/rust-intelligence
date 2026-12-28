@@ -252,6 +252,30 @@ fn refs_derefs_if_match_coercion_ergonomics_and_loops() {
     assert_eq!(local_ty_by_name(src, &fres, &res, "inf"), InferTyId::NEVER);
 }
 
+/// What a macro writes is a text of its own, and a label can stand further from the start of the file than that is long.
+#[test]
+fn a_macro_breaks_out_of_what_is_around_it() {
+    let source = r#"
+        fn check(n: u32, flag: bool) {
+            let looped = 'a: loop {
+                macro_rules! leave { ($v:expr) => { break 'a $v; }; }
+                loop { leave!(n); }
+            };
+            let block = 'b: {
+                macro_rules! leave { ($v:expr) => { break 'b $v; }; }
+                if flag { leave!(2u8); }
+                3
+            };
+        }
+    "#;
+    let fx = StdFixture::new();
+    for source in [source.to_string(), format!("// {}{source}", "x".repeat(400))] {
+        let (_, fres, _, res) = fx.infer_fn_by_name(&source, "check");
+        let of = |name: &str| local_ty_by_name(&source, &fres, &res, name);
+        assert_eq!((of("looped"), of("block")), (InferTyId::U32, InferTyId::U8));
+    }
+}
+
 #[test]
 fn try_operator_await_future_and_async_blocks() {
     let fx = StdFixture::new();

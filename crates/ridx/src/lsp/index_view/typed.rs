@@ -106,7 +106,15 @@ impl<'a> Texts<'a> {
         }
         let bytes: Vec<u32> = names.iter().map(|&at| at as u32).collect();
         let found = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_in(self.ws, file, text, (&bytes, of_fields), Some(self.now));
-        found.map_or_else(|| vec![None; names.len()], |found| found.into_iter().map(|target| self.known_target(target?)).collect())
+        let mut targets: Vec<_> = found.map_or_else(|| vec![None; names.len()], |found| found.into_iter().map(|target| self.known_target(target?)).collect());
+        if !of_fields && text.is_none() {
+            for (target, &at) in targets.iter_mut().zip(names) {
+                if target.is_some() {
+                    *target = self.with_derive(file, at, target.take());
+                }
+            }
+        }
+        targets
     }
 
     /// What the last name of `path` would stand for in front of `::`, were it written at the byte `at` of `file`, where an item can stand.
@@ -123,7 +131,7 @@ impl<'a> Texts<'a> {
     /// What the field or method at the byte `name` of `file` is.
     fn member(&self, file: &str, name: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(self.ws, file, name, Some(self.now));
-        self.known_target(target?)
+        self.with_derive(file, name, target.and_then(|t| self.known_target(t)))
     }
 
     /// What the name at byte `at` of `text`, the file `file`, declares: a definition of the index, or the place itself.

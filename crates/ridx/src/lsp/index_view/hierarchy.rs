@@ -88,18 +88,23 @@ fn from_references<'a>(texts: &Texts<'a>, table: &ImplTable, def: &ResolvedDefin
             continue;
         };
         let Some(header) = headers.get(&line.saturating_sub(1)) else { continue };
-        let resolve = |at| {
-            let (line, col) = super::visibilities::line_and_col(text, at);
-            ws.find_definition_at(file, line + 1, col).map(Ok).or_else(|| texts.target_at(file, text, at))
-        };
+        let units = ws.resolved_reader_file_ids(file);
         let (this, other) = if up { (header.ty, Some(header.tr)) } else { (Some(header.tr), header.ty) };
-        if !matches!(this.and_then(resolve), Some(Ok(ref d)) if same(d, def)) {
-            continue;
-        }
-        if let Some(end) = other.and_then(resolve) {
-            add(end);
-        } else if !up {
-            sites.push(header.value.clone());
+        for unit in &units {
+            // A shared header can resolve to a different pair in each crate.
+            let resolve = |at| {
+                let (line, col) = super::visibilities::line_and_col(text, at);
+                let mut found = ws.resolve_definitions_in(std::slice::from_ref(unit), file, &[(line + 1, col)]);
+                found.pop()?.map(Ok).or_else(|| if units.len() == 1 { texts.target_at(file, text, at) } else { None })
+            };
+            if !matches!(this.and_then(resolve), Some(Ok(ref d)) if same(d, def)) {
+                continue;
+            }
+            if let Some(end) = other.and_then(resolve) {
+                add(end);
+            } else if !up {
+                sites.push(header.value.clone());
+            }
         }
     }
     sites
@@ -134,7 +139,10 @@ fn site(tree: &SyntaxTree<'_>, node: NodeId, uri: &str, parent: &Value, text: &s
 
 fn nominal(tree: &SyntaxTree<'_>, node: NodeId) -> Option<usize> {
     // Only a path names the self type. The Foo in [Foo] names its element.
-    let outer = tree.children(node).filter(|&n| tree.kind(n).is_type()).last()?;
+    let mut outer = tree.children(node).filter(|&n| tree.kind(n).is_type()).last()?;
+    while tree.kind(outer) == K::ParenType {
+        outer = tree.children(outer).find(|&n| tree.kind(n).is_type())?;
+    }
     if tree.kind(outer) != K::PathType {
         return None;
     }

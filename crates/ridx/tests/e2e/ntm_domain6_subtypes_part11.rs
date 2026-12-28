@@ -26,6 +26,9 @@ use std::sync::{Arc, Mutex};
 
 static SUB_P11_COUNTER: AtomicU64 = AtomicU64::new(1100);
 
+#[path = "shared_impl.rs"]
+mod shared_impl;
+
 #[test]
 fn test_reference_only_slice_impl() {
     let id = SUB_P11_COUNTER.fetch_add(1, Ordering::Relaxed);

@@ -38,6 +38,12 @@ impl Body<'_> {
         let mut found = Vec::new();
         defs.trait_impl_method_cands(target, meta.trait_def, name, step, st, res, &self.db, table, &mut found);
         self.db.trait_impl_method_cands(target, meta.trait_def, name, step, &mut table.arena, &mut table.vars, &mut found);
+        if found.is_empty() {
+            let key = ImplTargetKey::Param;
+            defs.trait_impl_method_cands(key, meta.trait_def, name, step, st, res, &self.db, table, &mut found);
+            self.db.trait_impl_method_cands(key, meta.trait_def, name, step, &mut table.arena, &mut table.vars, &mut found);
+            found.retain(|cand| cand.container_generics == 1 && self.db.check_blanket_method_bounds(cand, &[step], &mut table.arena, &mut table.vars));
+        }
         // Two substitutions may pick different overrides, including the default on the trait.
         let first = found.first()?.method_def;
         (first != meta.trait_fn_def && found.iter().all(|c| c.method_def == first)).then_some(first)

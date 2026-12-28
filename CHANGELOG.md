@@ -17,6 +17,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 
 - A rename of a variable that a pattern declares by the name of a field, asked at a use of it. In `if let Shape::Rect { w, .. } = shape`, `while let`, `for` and `matches!` the pattern became `Shape::Rect { width, .. }`, and the code did not compile. It becomes `Shape::Rect { w: width, .. }`.
+- Rename refuses a name that would clash with another declaration or change which binding a use refers to. The error names the file and line of the conflict.
 - In a function under `#[tokio::test]` the first word of the last statement stands for what the text has there. Go to Definition, hover and a rename took it for the code that the attribute puts at this place, and led into Tokio.
 - A field in a struct with a derive that reads it into a variable of its name, as that of `clap` does. Asked where the field is declared, references gave none and a rename changed the declaration alone. So it was with a struct that a derive makes a `ConfigBuilder` of.
 - `use life::Life;` can bring a struct and a function. A rename changed one of the two and the `use`, so the other one was not found any more. Both are renamed now. A module or an item of a dependency stays as it is. Where code uses one by the same `use` as the function, the rename is refused.

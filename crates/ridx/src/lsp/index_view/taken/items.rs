@@ -1,0 +1,172 @@
+/*
+ * Rust Intelligence — compiler-backed Rust code intelligence
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Compare declarations in the same Rust namespace and owner.
+
+use super::{Rename, K};
+use crate::lsp::navigation::declared::{header_of, part_at};
+use ridx_format::DefKind;
+use ridx_syntax::{use_leaves, NodeId, SyntaxTree, TokenKind as T};
+
+const TYPE: u8 = 1;
+const VALUE: u8 = 2;
+const MACRO: u8 = 4;
+
+struct Item {
+    part_of: Option<usize>,
+    scope: NodeId,
+    space: u8,
+    owner: Option<NodeId>,
+}
+
+fn scope(tree: &SyntaxTree<'_>, node: NodeId) -> NodeId {
+    tree.ancestors(node).find(|&p| matches!(tree.kind(p), K::BlockExpr | K::ItemList | K::SourceFile)).unwrap_or(tree.root())
+}
+
+/// Only tuple and unit structs also bring a value constructor into scope.
+fn record(tree: &SyntaxTree<'_>, node: NodeId) -> bool {
+    tree.child(node, K::TokenTree).is_some_and(|body| tree.text(body).starts_with('{'))
+}
+
+fn imported_record(r: &Rename<'_>, at: usize) -> Option<bool> {
+    let def = r.definition(at)?;
+    let path = super::super::typed::file_of(&def);
+    let text = std::fs::read_to_string(path).ok()?;
+    let tree = ridx_syntax::parse(&text);
+    let start = super::super::line_start(&text, def.start_line.checked_sub(1)?);
+    let offset = start + super::super::places::byte_of_col(text[start..].lines().next()?, def.start_col);
+    let node = tree.parent(tree.covering(offset)).filter(|&p| tree.kind(p) == K::Struct)?;
+    Some(record(&tree, node))
+}
+
+fn item(r: &Rename<'_>, at: usize) -> Option<Item> {
+    let tree = &r.tree;
+    let node = tree.covering(at);
+    let parent = tree.parent(node)?;
+    let scope = scope(tree, node);
+    let mut owner = None;
+    let space = if let Some(import) = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Use) {
+        let binds = use_leaves(tree, import).into_iter().any(|leaf| leaf.alias.or_else(|| leaf.path.last().cloned()).is_some_and(|range| range.start == at));
+        if !binds {
+            return None;
+        }
+        match r.kind(at) {
+            Some(DefKind::Fn | DefKind::Const | DefKind::Static) => VALUE,
+            Some(DefKind::Mod | DefKind::Trait | DefKind::Enum | DefKind::TyAlias | DefKind::Union) => TYPE,
+            Some(DefKind::Macro) => MACRO,
+            Some(DefKind::Struct) if imported_record(r, at) == Some(true) => TYPE,
+            _ => TYPE | VALUE,
+        }
+    } else if tree.kind(node) == K::Name {
+        let space = match tree.kind(parent) {
+            K::Fn | K::Const | K::Static => VALUE,
+            K::Struct if !record(tree, parent) => TYPE | VALUE,
+            K::Module | K::Enum | K::Union | K::TypeAlias | K::Trait | K::Struct => TYPE,
+            K::MacroRules => MACRO,
+            _ => return None,
+        };
+        owner = tree.parent(scope).filter(|&p| tree.kind(p) == K::Impl);
+        space
+    } else {
+        let (kind, owner) = part_at(tree, at)?;
+        let space = if kind == DefKind::Variant { TYPE | VALUE } else { VALUE };
+        return Some(Item { scope: parent, space, owner: None, part_of: Some(owner) });
+    };
+    Some(Item { scope, space, owner, part_of: None })
+}
+
+fn self_type<'a>(tree: &SyntaxTree<'a>, imp: NodeId) -> Option<&'a str> {
+    let ty = tree.children(imp).filter(|&c| tree.kind(c).is_type()).last()?;
+    Some(&tree.src[tree.range(ty)])
+}
+
+fn inherent(tree: &SyntaxTree<'_>, imp: NodeId) -> bool {
+    !tree.own_tokens(imp).any(|(_, t)| t.kind == T::For)
+}
+
+fn siblings(tree: &SyntaxTree<'_>, a: &Item, b: &Item) -> bool {
+    if a.space & b.space == 0 {
+        return false;
+    }
+    if a.scope == b.scope {
+        return a.part_of == b.part_of;
+    }
+    let (Some(x), Some(y)) = (a.owner, b.owner) else { return false };
+    inherent(tree, x) && inherent(tree, y) && super::methods::same_type(tree, x, y)
+}
+
+/// A new inherent method takes precedence over a trait method even when both calls compile.
+fn captures_call(r: &Rename<'_>, imp: NodeId, at: usize) -> bool {
+    let t = &r.tree;
+    if !inherent(t, imp) {
+        return false;
+    }
+    let node = t.covering(at);
+    let Some(call) = t.parent(node).filter(|&n| t.kind(n) == K::MethodCallExpr && t.kind(node) == K::Name) else { return false };
+    let Some((ty, _)) = header_of(t, imp) else { return false };
+    let Some(receiver) = t.children(call).next() else { return false };
+    let recv = t.text(receiver);
+    let ty = &t.src[ty];
+    if recv == "self" {
+        return t.ancestors(call).find(|&p| t.kind(p) == K::Impl).and_then(|p| self_type(t, p)) == Some(ty);
+    }
+    let Some(receiver_type) = r.type_at(t.range(receiver).start) else { return false };
+    let base = receiver_type.trim_start_matches('&').trim_start_matches("mut ").split('<').next().unwrap_or_default();
+    base.rsplit("::").next() == Some(ty) && super::methods::takes_receiver(t, imp, receiver_type)
+}
+
+/// An unqualified path already in scope can be supplied by a glob or the prelude.
+fn hidden(r: &Rename<'_>, item: &Item, at: usize) -> bool {
+    let t = &r.tree;
+    if item.part_of.is_some() {
+        return false;
+    }
+    if let Some(imp) = item.owner {
+        return captures_call(r, imp, at);
+    }
+    let n = t.covering(at);
+    if t.kind(n) != K::PathSegment {
+        return false;
+    }
+    let Some(path) = t.parent(n) else { return false };
+    if t.range(path).start != at {
+        return false;
+    }
+    let space = match t.parent(path).map(|p| t.kind(p)) {
+        Some(K::PathType | K::RecordExpr) => TYPE,
+        Some(K::PathExpr) => VALUE,
+        _ => return false,
+    };
+    if item.space & space == 0 || !t.ancestors(n).take_while(|&p| t.kind(p) != K::Module).any(|p| p == item.scope) {
+        return false;
+    }
+    r.kind(at).is_some_and(|kind| {
+        matches!(
+            kind,
+            DefKind::Fn | DefKind::Const | DefKind::Struct | DefKind::Trait | DefKind::Enum | DefKind::Variant | DefKind::Static | DefKind::TyAlias | DefKind::Mod | DefKind::Union
+        )
+    })
+}
+
+pub(super) fn conflict(r: &Rename<'_>) -> Option<usize> {
+    for &at in &r.changed {
+        let Some(a) = item(r, at) else { continue };
+        for &pos in &r.existing {
+            let taken = match item(r, pos) {
+                Some(b) => siblings(&r.tree, &a, &b),
+                None => hidden(r, &a, pos),
+            };
+            if taken && r.together(at, pos) {
+                return Some(pos);
+            }
+        }
+    }
+    None
+}

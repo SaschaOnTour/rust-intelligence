@@ -93,11 +93,12 @@ fn constructor(texts: &Texts<'_>, def: &ResolvedDefinition<'_>) -> bool {
 }
 
 /// Resolve the value of a glob path separately. A function and a module can share a name.
-fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, prefix: &str, name: &str) -> Option<ResolvedDefinition<'a>> {
-    let before = format!("\nfn r#written() {{ let _ = {prefix}::");
-    let probe = format!("{before}{name}; }} ");
+fn as_value<'a>(texts: &Texts<'a>, file: &str, at: usize, path: &str) -> Option<ResolvedDefinition<'a>> {
+    let before = "\nfn r#written() { let _ = ";
+    let name = before.len() + raw_names::token_at(path, path.len())?.start;
+    let probe = format!("{before}{path}; }} ");
     let db = crate::lsp::navigation::live_db_for(texts.ws);
-    let target = db.lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(texts.ws, file, at as u32, &probe, &[before.len() as u32], Some(texts.now))?.pop()??;
+    let target = db.lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(texts.ws, file, at as u32, &probe, &[name as u32], Some(texts.now))?.pop()??;
     texts.known_target(target)?.ok()
 }
 
@@ -114,34 +115,57 @@ fn conflict(file: &str, text: &str, pos: usize, name: &str) -> LspError {
 fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &Texts<'_>, target: &ResolvedDefinition<'_>, root_use: bool) -> Option<usize> {
     let mut brings = Vec::new();
     let mut others = Vec::new();
-    let mut shadows = Vec::new();
-    for node in t.children(scope) {
+    let mut types = Vec::new();
+    let mut values = Vec::new();
+    let value_target = value_item(target.kind);
+    if !t.children(scope).any(|n| t.kind(n) == K::Use && t.text(n).contains('*')) {
+        return None;
+    }
+    for node in t.descendants(scope) {
+        let Some(owner) = t.parent(node) else { continue };
+        if owner != scope && t.kind(owner) != K::BlockExpr {
+            continue;
+        }
         if t.kind(node) != K::Use {
-            if matches!(t.kind(node), K::Struct | K::Enum | K::Trait | K::TypeAlias | K::Union | K::Module)
-                && t.child(node, K::Name).is_some_and(|n| raw_names::is_token_of(t.text(n), name))
-            {
-                shadows.push(t.range(node).start);
+            if t.child(node, K::Name).is_some_and(|n| raw_names::is_token_of(t.text(n), name)) {
+                let at = t.range(node).start;
+                if matches!(t.kind(node), K::Struct | K::Enum | K::Trait | K::TypeAlias | K::Union | K::Module) {
+                    types.push((owner, at));
+                }
+                if matches!(t.kind(node), K::Fn | K::Const | K::Static) || (t.kind(node) == K::Struct && !t.child(node, K::TokenTree).is_some_and(|b| t.text(b).starts_with('{'))) {
+                    values.push((owner, at));
+                }
             }
             continue;
         }
         let at = t.range(node).start;
         for leaf in use_leaves(t, node) {
+            let prefix = leaf.path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
             if !leaf.is_glob {
                 if leaf.alias.or_else(|| leaf.path.last().cloned()).is_some_and(|r| raw_names::is_token_of(&t.src[r], name)) {
-                    shadows.push(at);
+                    let ty = texts.if_written(file, at, &prefix).and_then(Result::ok);
+                    if ty.as_ref().is_some_and(|d| type_item(d.kind)) {
+                        types.push((owner, at));
+                    }
+                    if ty.as_ref().is_some_and(|d| constructor(texts, d)) || as_value(texts, file, at, &prefix).is_some_and(|d| value_item(d.kind)) {
+                        values.push((owner, at));
+                    }
                 }
                 continue;
             }
-            let prefix = leaf.path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
+            if owner != scope {
+                continue;
+            }
             let resolve = |n: &str| texts.if_written(file, at, &format!("{prefix}::{n}")).and_then(Result::ok);
-            if resolve(target.name).is_some_and(|def| texts.ws.is_same_declaration(&def, target)) {
+            let original = if value_target { as_value(texts, file, at, &format!("{prefix}::{}", target.name)) } else { resolve(target.name) };
+            if original.is_some_and(|def| texts.ws.is_same_declaration(&def, target)) {
                 brings.push(at);
             } else {
                 if let Some(def) = resolve(name) {
                     others.push((at, def));
                 }
-                if t.src.contains(name) && target.kind == DefKind::Struct {
-                    if let Some(d) = as_value(texts, file, at, &prefix, name).filter(|d| value_item(d.kind)) {
+                if value_target || (t.src.contains(name) && target.kind == DefKind::Struct) {
+                    if let Some(d) = as_value(texts, file, at, &format!("{prefix}::{name}")).filter(|d| value_item(d.kind)) {
                         others.push((at, d));
                     }
                 }
@@ -153,12 +177,23 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
     }
     let cond = |pos| super::conditions_around(t, pos, &Default::default());
     let apart = |a, b| super::super::setting::are_apart(&cond(a), &cond(b));
-    let visible = |at, pos| !apart(at, pos) && !shadows.iter().any(|&s| !apart(at, s) && !apart(pos, s));
+    let visible = |at, pos, value| {
+        let shadows = if value { &values } else { &types };
+        let blocked: Vec<_> = shadows.iter().filter(|(owner, _)| t.range(*owner).contains(&pos)).map(|&(_, s)| cond(s)).collect();
+        if blocked.is_empty() {
+            return !apart(at, pos);
+        }
+        let mut both = cond(at);
+        both.extend(cond(pos));
+        super::super::setting::can_be_without(&both, &blocked)
+    };
     if root_use && scope == t.root() {
         for &at in &brings {
             // Two globs can supply the same name until something actually names it.
-            if let Some((other, _)) = others.iter().find(|(other, d)| type_item(d.kind) && visible(at, *other)) {
-                if texts.if_written(file, at, &format!("crate::{}", target.name)).and_then(Result::ok).is_some_and(|d| texts.ws.is_same_declaration(&d, target)) {
+            if let Some((other, _)) = others.iter().find(|(other, d)| (if value_target { value_item(d.kind) } else { type_item(d.kind) }) && visible(at, *other, value_target)) {
+                let path = format!("crate::{}", target.name);
+                let original = if value_target { as_value(texts, file, at, &path) } else { texts.if_written(file, at, &path).and_then(Result::ok) };
+                if original.is_some_and(|d| texts.ws.is_same_declaration(&d, target)) {
                     return Some(*other);
                 }
             }
@@ -179,15 +214,16 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
         let Some(d) = texts.target_at(file, t.src, pos).and_then(Result::ok) else {
             return false;
         };
-        if matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat)) && !t.text(path).contains("::") {
-            if !*has_constructor || !(value_item(d.kind) || constructor(texts, &d)) {
+        let value = matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat)) && !super::items::qualified(t, path);
+        if value {
+            if !(value_target || *has_constructor) || !(value_item(d.kind) || constructor(texts, &d)) {
                 return false;
             }
-        } else if !type_item(d.kind) {
+        } else if value_target || !type_item(d.kind) {
             return false;
         }
         brings.iter().any(|&at| {
-            visible(at, pos)
+            visible(at, pos, value)
                 && (others.iter().any(|(start, def)| !apart(*start, pos) && !apart(at, *start) && texts.ws.is_same_declaration(def, &d)) || (prelude(name) && standard(texts, &d)))
         })
     })
@@ -202,7 +238,7 @@ pub(super) fn check(view: &mut IndexView, asked: &Asked, text: &str, name: &str,
     let files = edited(world.mr, world.ov);
     let texts = Texts { ws, now: world.ov, files: &files };
     let Some(Ok(target)) = item_at(asked, (at, text, word.start), &texts, true) else { return Ok(()) };
-    if !type_item(target.kind) || !raw_names::is_token_of(&text[word], target.name) {
+    if !(type_item(target.kind) || matches!(target.kind, DefKind::Fn | DefKind::Const | DefKind::Static)) || !raw_names::is_token_of(&text[word], target.name) {
         return Ok(());
     }
     let root_use = documents_of(answer).into_iter().any(|(uri, edits)| {
@@ -212,7 +248,13 @@ pub(super) fn check(view: &mut IndexView, asked: &Asked, text: &str, name: &str,
     });
     let indexed = texts.target_of(Ok(target.clone()));
     let uses = Uses { texts, name: target.name, target: &indexed };
-    for (file, _) in view.sources.of(ws).iter().filter(|(file, _)| uses.can_be_in(file)) {
+    let sources = view.sources.of(ws);
+    let mut candidates = std::collections::BTreeSet::new();
+    candidates.extend(sources.iter().map(|(f, _)| f.as_str()));
+    candidates.extend(files.keys().map(String::as_str));
+    let new = view.left_out.new_files(ws, &mut view.sources);
+    candidates.extend(new.iter().map(String::as_str));
+    for file in candidates.into_iter().filter(|f| uses.can_be_in(f)) {
         let Some(src) = texts.text_now(file) else { continue };
         if !src.contains('*') || !src.contains("use") || (!src.contains(name) && !(root_use && src.contains("pub use"))) {
             continue;

@@ -41,7 +41,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             let hdr = self.tcx.impl_trait_header(impl_did);
             let tr = hdr.trait_ref.skip_binder();
             let t_def = self.lower_def(tr.def_id, writer);
-            let args_after_self = if tr.args.is_empty() { &[][..] } else { &tr.args[1..] };
+            let args_after_self = if tr.args.is_empty() { &[][..] } else { &tr.args.as_slice()[1..] };
             let (oa, ex) = self.lower_generic_args(args_after_self, writer);
             let mut fl = IMPL_FLAG_TRAIT;
             match hdr.polarity {

@@ -18,8 +18,8 @@ import { driverToolchain, expectedSha, findRidx, isOlder, parseVersion, releaseA
 test("the driver selects the compiler from the verified archive", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ridx-pin-"));
   assert.equal(await driverToolchain(dir), "1.98.1");
-  writeFileSync(join(dir, "rust-version"), "1.100.0\r\n");
-  assert.equal(await driverToolchain(dir), "1.100.0");
+  writeFileSync(join(dir, "rust-version"), "1.101.0\r\n");
+  assert.equal(await driverToolchain(dir), "1.101.0");
   writeFileSync(join(dir, "rust-version"), "stable");
   await assert.rejects(driverToolchain(dir), /Invalid compiler version/);
 });

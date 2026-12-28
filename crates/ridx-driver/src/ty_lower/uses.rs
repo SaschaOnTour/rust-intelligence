@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use ridx_format::{IndexWriter, ItemVis, RawUse, TyDefId, UseOwner, UsePrimTy, USE_FLAG_EXTERN_CRATE, USE_FLAG_GLOB, USE_FLAG_PRELUDE, USE_FLAG_REEXPORT, USE_FLAG_UNDERSCORE};
+use rustc_attr_ir::{Attribute, AttributeKind};
 use rustc_hir as hir;
 use rustc_hir::def::{DefKind, Res};
 use rustc_middle::middle::resolve::{ModChild, Reexport};
@@ -22,7 +23,7 @@ use rustc_middle::ty::{self, FloatTy, IntTy, TyCtxt, UintTy};
 use rustc_span::def_id::{CrateNum, DefId, LocalDefId, CRATE_DEF_ID, LOCAL_CRATE};
 use rustc_span::edition::Edition;
 use rustc_span::hygiene::{AstPass, ExpnKind};
-use rustc_span::symbol::{kw, sym, Ident};
+use rustc_span::symbol::{kw, Ident};
 
 use super::fields::def_visibility;
 use super::TcxTypeLowerer;
@@ -207,7 +208,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                             flags |= USE_FLAG_GLOB;
                             let is_prelude = owner == UseOwner::CrateRoot
                                 && (matches!(item.span.ctxt().outer_expn_data().kind, ExpnKind::AstPass(AstPass::StdImports))
-                                    || tcx.hir_attrs(item.hir_id()).iter().any(|a| a.has_name(sym::prelude_import)));
+                                    || tcx.hir_attrs(item.hir_id()).iter().any(|a| matches!(a, Attribute::Parsed(AttributeKind::PreludeImport))));
                             if is_prelude {
                                 flags |= USE_FLAG_PRELUDE;
                             }
@@ -277,7 +278,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             }
         }
 
-        let no_implicit_prelude = tcx.hir_attrs(hir::CRATE_HIR_ID).iter().any(|a| a.has_name(sym::no_implicit_prelude));
+        let no_implicit_prelude = tcx.hir_attrs(hir::CRATE_HIR_ID).iter().any(|a| matches!(a, Attribute::Parsed(AttributeKind::NoImplicitPrelude)));
         if !emitted_prelude && !no_implicit_prelude {
             if let Some(prelude_did) = std_imports_cnum.and_then(|c| resolve_edition_prelude_did(tcx, c)) {
                 let target_def = self.lower_def(prelude_did, writer);

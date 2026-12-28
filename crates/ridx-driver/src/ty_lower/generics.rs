@@ -157,7 +157,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let flags = base_flags | if is_pos { 0 } else { WHERE_FLAG_NEGATIVE };
                     let lhs_ty = self.lower_ty(tp.self_ty(), writer);
                     let trait_def = self.lower_def(trait_did, writer);
-                    let args_slice = if tp.trait_ref.args.len() > 1 { &tp.trait_ref.args[1..] } else { &[] };
+                    let args_slice = if tp.trait_ref.args.len() > 1 { &tp.trait_ref.args.as_slice()[1..] } else { &[] };
                     let (args, exprs) = self.lower_generic_args(args_slice, writer);
                     owned_preds.push(OwnedPred::TraitBound { lhs_ty, trait_def, args, exprs, flags });
                 }
@@ -165,7 +165,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let trait_did = hp.trait_ref.def_id;
                     let lhs_ty = self.lower_ty(hp.self_ty(), writer);
                     let trait_def = self.lower_def(trait_did, writer);
-                    let args_slice = if hp.trait_ref.args.len() > 1 { &hp.trait_ref.args[1..] } else { &[] };
+                    let args_slice = if hp.trait_ref.args.len() > 1 { &hp.trait_ref.args.as_slice()[1..] } else { &[] };
                     let (args, exprs) = self.lower_generic_args(args_slice, writer);
                     owned_preds.push(OwnedPred::TraitBound { lhs_ty, trait_def, args, exprs, flags: base_flags | WHERE_FLAG_CONST });
                 }
@@ -175,7 +175,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                             let self_ty = self.lower_ty(pp.projection_term.self_ty(), writer);
                             let trait_did = self.tcx.parent(assoc_did);
                             let trait_def = self.lower_def(trait_did, writer);
-                            let args_slice = if pp.projection_term.args.len() > 1 { &pp.projection_term.args[1..] } else { &[] };
+                            let args_slice = if pp.projection_term.args.len() > 1 { &pp.projection_term.args.as_slice()[1..] } else { &[] };
                             let (args, exprs) = self.lower_generic_args(args_slice, writer);
                             let rhs_ty = pp.term.as_type().map(|t| self.lower_ty(t, writer));
                             owned_preds.push(OwnedPred::ProjectionEq { self_ty, trait_def, args, exprs, assoc_name: sym.to_string(), rhs_ty, flags: base_flags });
@@ -220,7 +220,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let ty_or_default = if has_default && !is_self { Some(self.lower_ty(self.tcx.type_of(p.def_id).skip_binder(), writer)) } else { None };
                     owned_params.push(OwnedParam { def_index, name: p.name.to_string(), param_idx, kind: GenericParamKind::Type, ty_or_default, flags });
                 }
-                ty::GenericParamDefKind::Const { has_default } => {
+                ty::GenericParamDefKind::Const { has_default, .. } => {
                     let flags = if has_default { GENERIC_PARAM_FLAG_HAS_DEFAULT } else { 0 };
                     let const_ty = self.lower_ty(self.tcx.type_of(p.def_id).skip_binder(), writer);
                     owned_params.push(OwnedParam { def_index, name: p.name.to_string(), param_idx, kind: GenericParamKind::Const, ty_or_default: Some(const_ty), flags });

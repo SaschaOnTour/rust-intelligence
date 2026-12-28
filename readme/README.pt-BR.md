@@ -1,7 +1,7 @@
-<!-- translation-source: 298d6e45a480b12a5a3865434ea7a294fb38d860 -->
+<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [298d6e4](https://github.com/alex09x/rust-intelligence/blob/298d6e45a480b12a5a3865434ea7a294fb38d860/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -65,21 +65,21 @@ ridx index .
 ridx inspect .
 ```
 
-O instalador adiciona o Rust 1.100.0, a toolchain dentro da qual o `ridx-driver` roda (ele se liga às
+O instalador adiciona o Rust 1.101.0, a toolchain dentro da qual o `ridx-driver` roda (ele se liga às
 bibliotecas desse compilador; seus projetos mantêm qualquer toolchain e o ridx constrói o índice com a certa),
 baixa do GitHub o arquivo da versão para a sua plataforma, confere o SHA-256 e coloca `ridx` e `ridx-driver`
 em `~/.local/bin` (no Windows, `%USERPROFILE%\.local\bin`, que ele adiciona ao seu PATH; `RIDX_INSTALL_DIR`
 muda o diretório, `RIDX_VERSION=v0.3.14` fixa uma versão).
 
-Ou pelo [crates.io](https://crates.io/crates/ridx). Compile os dois binários com o Rust 1.100.0: o `ridx-driver` se
+Ou pelo [crates.io](https://crates.io/crates/ridx). Compile os dois binários com o Rust 1.101.0: o `ridx-driver` se
 liga às bibliotecas desse compilador, por isso precisa do `rustc-dev` e destas duas opções, e o `ridx` constrói o
 índice com a toolchain com que foi compilado. A partir de um clone do repositório, use `--path crates/ridx` e
 `--path crates/ridx-driver` no lugar dos nomes dos crates.
 
 ```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.101.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driver
 ```
 
 Depois abra um workspace do Cargo no editor. Sem índice ainda, o `ridx` constrói um no primeiro uso e mostra o

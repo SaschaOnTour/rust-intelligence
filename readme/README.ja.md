@@ -1,7 +1,7 @@
-<!-- translation-source: 298d6e45a480b12a5a3865434ea7a294fb38d860 -->
+<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
 
 > [!NOTE]
-> これはコミット [298d6e4](https://github.com/alex09x/rust-intelligence/blob/298d6e45a480b12a5a3865434ea7a294fb38d860/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -65,21 +65,21 @@ ridx index .
 ridx inspect .
 ```
 
-インストーラーは Rust 1.100.0（`ridx-driver` が内部で動くツールチェーン。そのコンパイラのライブラリにリンクします。
+インストーラーは Rust 1.101.0（`ridx-driver` が内部で動くツールチェーン。そのコンパイラのライブラリにリンクします。
 あなたのプロジェクトは任意のツールチェーンのままで構いません。ridx が正しいツールチェーンでインデックスを作ります）を
 追加し、GitHub からプラットフォーム用のリリースアーカイブをダウンロードして SHA-256 を検証し、`ridx` と
 `ridx-driver` を `~/.local/bin` に置きます（Windows では `%USERPROFILE%\.local\bin` に置き、PATH に追加します。
 `RIDX_INSTALL_DIR` で変更、`RIDX_VERSION=v0.3.14` でリリースを固定）。
 
-または [crates.io](https://crates.io/crates/ridx) から。2 つのバイナリはどちらも Rust 1.100.0 でビルドします。`ridx-driver` は
+または [crates.io](https://crates.io/crates/ridx) から。2 つのバイナリはどちらも Rust 1.101.0 でビルドします。`ridx-driver` は
 そのコンパイラ自身のライブラリにリンクするため `rustc-dev` と次の 2 つのフラグが必要で、`ridx` は自分をビルドした
 ツールチェーンでインデックスを作ります。リポジトリのチェックアウトからは、クレート名の代わりに `--path crates/ridx`
 と `--path crates/ridx-driver` を使います。
 
 ```bash
-rustup toolchain install 1.100.0 --profile minimal --component rustc-dev,rust-src
-cargo +1.100.0 install ridx
-RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.100.0 install ridx-driver
+rustup toolchain install 1.101.0 --profile minimal --component rustc-dev,rust-src
+cargo +1.101.0 install ridx
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driver
 ```
 
 あとはエディタで Cargo ワークスペースを開くだけです。インデックスがまだなければ、`ridx` が初回使用時に作成し、

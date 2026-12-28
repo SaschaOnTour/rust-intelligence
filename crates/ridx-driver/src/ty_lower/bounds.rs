@@ -35,7 +35,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
             match pred.skip_binder() {
                 ty::ExistentialPredicate::Trait(tr) => {
                     let trait_def = self.lower_def(tr.def_id, writer);
-                    let (args, exprs) = self.lower_generic_args(tr.args, writer);
+                    let (args, exprs) = self.lower_generic_args(tr.args.as_slice(), writer);
                     owned_bounds.push(OwnedBound { trait_did: tr.def_id, trait_def, args, exprs, assocs: Vec::new(), is_maybe: false });
                 }
                 ty::ExistentialPredicate::AutoTrait(auto_did) => {
@@ -63,7 +63,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                     let trait_ref = alias_ty.trait_ref(self.tcx);
                     let trait_def = self.lower_def(trait_ref.def_id, writer);
                     let self_ty = self.lower_ty(alias_ty.self_ty(), writer);
-                    let trait_args_slice = if trait_ref.args.len() > 1 { &trait_ref.args[1..] } else { &[] };
+                    let trait_args_slice = if trait_ref.args.len() > 1 { &trait_ref.args.as_slice()[1..] } else { &[] };
                     let (owned_args, exprs) = self.lower_generic_args(trait_args_slice, writer);
                     let raw_args = build_raw_generic_args(&owned_args, &exprs);
                     writer.intern_ty(RawTy::Assoc { trait_def, name: name.as_str(), self_ty, trait_args: &raw_args })
@@ -87,7 +87,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
         }
     }
 
-    fn lower_item_bounds_as_opaque(&mut self, def_id: DefId, args: ty::GenericArgsRef<'tcx>, writer: &mut IndexWriter) -> TyId {
+    fn lower_item_bounds_as_opaque(&mut self, def_id: DefId, args: ty::GenericArgs<'tcx>, writer: &mut IndexWriter) -> TyId {
         if self.alias_stack.contains(&def_id) {
             return writer.intern_ty(RawTy::Unknown);
         }
@@ -110,7 +110,7 @@ impl<'tcx, 'a> TcxTypeLowerer<'tcx, 'a> {
                         continue;
                     }
                     let trait_def = self.lower_def(trait_did, writer);
-                    let args_slice = if tp.trait_ref.args.len() > 1 { &tp.trait_ref.args[1..] } else { &[] };
+                    let args_slice = if tp.trait_ref.args.len() > 1 { &tp.trait_ref.args.as_slice()[1..] } else { &[] };
                     let (b_args, exprs) = self.lower_generic_args(args_slice, writer);
                     owned_bounds.push(OwnedBound { trait_did, trait_def, args: b_args, exprs, assocs: Vec::new(), is_maybe });
                 }

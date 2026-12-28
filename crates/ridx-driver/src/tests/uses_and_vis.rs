@@ -247,7 +247,7 @@ pub fn scoped_fn() -> u32 {
     let probe_src = temp_dir.join("probe_sys.rs");
     fs::write(&probe_src, "pub fn noop() {}\n").unwrap();
     let mut chk = SysrootG7Check(false);
-    rustc_driver::run_compiler(
+    rustc_driver::compiler_entrypoint(
         &[
             "rustc".into(),
             probe_src.to_str().unwrap().into(),

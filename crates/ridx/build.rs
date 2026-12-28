@@ -47,7 +47,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RUSTC");
 
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    // `rustc 1.100.0 (hash date)`. The name of the toolchain can be `stable`.
+    // `rustc 1.101.0 (hash date)`. The name of the toolchain can be `stable`.
     if let Ok(out) = Command::new(&rustc).arg("--version").output() {
         if let Some(version) = String::from_utf8_lossy(&out.stdout).split(' ').nth(1) {
             println!("cargo:rustc-env=RIDX_BUILD_RUSTC_VERSION={}", version.trim());

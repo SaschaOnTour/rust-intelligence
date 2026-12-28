@@ -4,6 +4,12 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### Changed
+
+- Both binaries now use Rust 1.101.0. The driver builds against the new compiler APIs and can index workspaces that require this toolchain (#241). The first run after upgrading rebuilds the index. The installer adds the matching toolchain and leaves your project's Rust version alone.
+
 ### Performance
 
 - When a rename follows code behind `cfg` into more files, ridx now discovers the modules first and resolves their names once. On Tokio 1.55.0, the first rename of `spawn` in a 30-query sample went from 2.28 s to 1.94 s.

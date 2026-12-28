@@ -301,27 +301,3 @@ fn cursor_path_ignores_strings_raw_strings_and_comments_but_resolves_adjacent_co
     let adj = ws.find_definition_at("src/lib.rs", 13, 24).unwrap();
     assert_eq!(adj.path, "k::inner::IsTerminal");
 }
-
-/// What is asked about is `name`, the last one.
-#[test]
-fn the_code_in_front_of_a_name() {
-    for (text, expected) in [
-        ("pub fn name()", "pub fn"),
-        ("pub fn\n    name()", "pub fn"),
-        ("pub fn // of\n    // more::\n    name()", "pub fn"),
-        ("pub fn /* of */ name()", "pub fn"),
-        ("pub fn /* of */ // more\n/* yet\n more */ name()", "pub fn"),
-        ("dep::\n        name!()", "dep::"),
-        ("let a = 1; // see dep::\nname!()", "let a = 1;"),
-        ("open(\"http://of\")\n    .name()", "open(\"http://of\")\n    ."),
-        ("open(\"http://of\", // more\n    name)", "open(\"http://of\","),
-        ("let вид = 1; name", "let вид = 1;"),
-        ("// only\nname", ""),
-        ("name", ""),
-    ] {
-        let at = text.rfind("name").unwrap();
-        let line = text[..at].rfind('\n').map_or(0, |end| end + 1);
-        let place = (text[..at].matches('\n').count() as u32 + 1, text[line..at].chars().count() as u32 + 1);
-        assert_eq!(super::cursor_path::code_before(text, place.0, place.1), expected, "{text}");
-    }
-}

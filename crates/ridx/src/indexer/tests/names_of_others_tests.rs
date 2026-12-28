@@ -16,7 +16,7 @@ use super::uses_left_out_tests::{assert_renamed_in, project_with};
 use serde_json::json;
 use std::path::Path;
 
-const WITH_MACROS: [(&str, &str); 2] = [
+pub(super) const WITH_MACROS: [(&str, &str); 2] = [
     ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"macros\"]\n\n[dependencies]\nmacros = { path = \"macros\" }\n"),
     ("macros/Cargo.toml", "[package]\nname = \"macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n"),
 ];

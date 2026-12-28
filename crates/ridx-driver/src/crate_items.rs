@@ -252,6 +252,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
                 }
                 let struct_path = item_path(tcx, parent_did);
                 owners.push(struct_path);
+                visitor.note_field(did, parent_did, item_span);
             }
             hir::def::DefKind::Fn
             | hir::def::DefKind::Struct
@@ -385,6 +386,7 @@ pub(crate) fn extract_crate_items<'tcx>(tcx: TyCtxt<'tcx>, visitor: &mut HirVisi
 
     // Traverse all item bodies for references and types
     tcx.hir_visit_all_item_likes_in_crate(visitor);
+    visitor.note_in_strings();
     visitor.note_macro_calls();
     expr_dump
 }

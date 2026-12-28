@@ -11,14 +11,16 @@
 //! The names whose places are all in the text of one document: variables, with those in the strings that macros format, and the parameters
 //! of items (see [`generic_params`](super::generic_params)).
 
+use super::declared::line_of;
 use super::{conditional_lets, generic_params};
 use crate::overlay::macro_args::Argument;
 use crate::overlay::query::Known;
 use crate::overlay::{DocumentOverlay, OverlaySymbol};
-use ridx_format::{raw_names, WorkspaceIndex};
+use ridx_format::{raw_names, ResolvedDefinition, WorkspaceIndex};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 
 /// A place in a document: the first line and column, and the last ones.
 pub(in crate::lsp) type Span = (u32, u32, u32, u32);
@@ -137,17 +139,34 @@ impl Known for Indexed<'_> {
     }
 }
 
+/// Whether the file of `def` declares it now, as far as `document` and the files on disk tell.
+fn is_still_declared(def: &ResolvedDefinition<'_>, document: &DocumentOverlay) -> bool {
+    let file = def.resolved_path();
+    let text = if file == Path::new(&document.file_path) { Some(document.text.clone()) } else { std::fs::read_to_string(&file).ok() };
+    text.is_some_and(|text| line_of(&text, def, def.start_line).is_some())
+}
+
 /// The places of the variable at `line` and `col` of `document`, in their order; none when that is no variable. What a macro does with a
 /// name in its call the index `ws` knows, where the call was compiled.
 pub(in crate::lsp) fn variable_places(ws: Option<&WorkspaceIndex>, document: &DocumentOverlay, line: u32, col: u32) -> Vec<Span> {
     let indexed = Indexed { ws, document, files: OnceCell::new(), compiled: RefCell::default() };
-    let name = raw_names::token_at(&document.text, document.line_char_col_to_byte(line, col));
-    let is_constant = name.zip(ws).is_some_and(|(name, ws)| {
-        let place = indexed.before(name.start);
-        place.is_some_and(|place| ws.is_constant_at(indexed.files(ws), place, raw_names::of_token(&document.text[name])))
+    let all = document.local_binding_references(line, col, &indexed);
+    // What a pattern has can be a constant instead of a new variable.
+    let declared = all.first().and_then(|&(line, col, ..)| document.find_definition_at(line, col));
+    let is_constant = declared.zip(ws).is_some_and(|(declared, ws)| {
+        let is_one = |place: &(u32, u32)| ws.is_constant_at(indexed.files(ws), *place, &declared.name);
+        match document.map_live_to_compiled(declared.start_line, declared.start_col) {
+            Some(place) => is_one(&place),
+            // The line of the pattern is a new one. A use tells it, as long as the constant is there.
+            None => {
+                let place = all.iter().filter_map(|&(line, col, ..)| document.map_live_to_compiled(line, col)).find(is_one);
+                place.and_then(|(line, col)| ws.find_definition_at(&document.file_path, line, col)).is_some_and(|def| is_still_declared(&def, document))
+            }
+        }
     });
     if is_constant {
-        return Vec::new();
+        Vec::new()
+    } else {
+        all
     }
-    document.local_binding_references(line, col, &indexed)
 }

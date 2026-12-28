@@ -58,6 +58,10 @@ struct Meaning {
     span: Span,
 }
 
+fn is_member(kind: RDefKind) -> bool {
+    matches!(kind, RDefKind::AssocFn | RDefKind::AssocConst | RDefKind::AssocTy | RDefKind::Field)
+}
+
 impl<'tcx> HirVisitor<'tcx> {
     /// Records that the name at `span`, if the body of a macro has it, stands for `res`. `is_named_there`: see `written`.
     pub(crate) fn note_in_macro(&mut self, span: Span, res: Res, is_named_there: bool) {
@@ -100,9 +104,10 @@ impl<'tcx> HirVisitor<'tcx> {
         }
     }
 
-    /// Whether a macro made the code at `span`, in a crate that is edited. The code of a derive is none that a name in the sources stands for.
+    /// Whether a macro made the code at `span`, in a crate that is edited. The code of a derive is none that a name in the sources stands for, but for that of a
+    /// string.
     fn is_made(&self, span: Span) -> bool {
-        span.from_expansion() && self.package_root.is_none() && !self.in_derived_impl
+        span.from_expansion() && self.package_root.is_none() && (!self.in_derived_impl || self.is_string(span))
     }
 
     /// Whether the tokens at `span` are from the body of a macro that the user can edit, and not what a call gave it.
@@ -170,9 +175,16 @@ impl<'tcx> HirVisitor<'tcx> {
     }
 
     fn note_meaning(&mut self, span: Span, meaning: &Meaning, is_named_there: bool, is_declaration: bool) {
+        let span = span.with_ctxt(SyntaxContext::root());
+        let text = self.tcx.sess.source_map().span_to_snippet(span).unwrap_or_default();
+        let owner = crate::in_literals::Owner { name: meaning.path.rsplit("::").nth(1).map(str::to_string), is_member: is_member(meaning.kind) };
+        let in_string = crate::in_literals::named(&text, span, meaning.name, Some(owner));
+        if !in_string.is_empty() {
+            return in_string.into_iter().for_each(|place| self.note_place(place, meaning, is_named_there, is_declaration));
+        }
         self.note_place(span, meaning, is_named_there, is_declaration);
         // A string that is formatted can have the name again.
-        for other in crate::format_refs::same_in_string(self.tcx, span.with_ctxt(SyntaxContext::root())) {
+        for other in crate::format_refs::same_in_string(self.tcx, span) {
             self.note_place(other, meaning, is_named_there, is_declaration);
         }
     }
@@ -182,7 +194,7 @@ impl<'tcx> HirVisitor<'tcx> {
         // The compiler has places in a body for what `Self` and `$name` stand for, too.
         let written = match place.text.trim_start_matches('\'') {
             text if !crate::written::is_name(text) => return,
-            text if raw_names::is_token_of(text, meaning.name.as_str().trim_start_matches('\'')) => Written::Name,
+            text if raw_names::is_token_of(text, meaning.name.as_str().trim_start_matches('\'')) || text == meaning.name.as_str() => Written::Name,
             _ if is_named_there => Written::OtherName,
             _ => return,
         };

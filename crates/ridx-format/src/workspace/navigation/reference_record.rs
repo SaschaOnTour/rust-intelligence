@@ -133,6 +133,11 @@ impl WorkspaceIndex {
         !self.named_at(files, place, name).is_empty()
     }
 
+    /// Whether the index knows what the name at a line and a column of `file` is, in the body of a macro too: it is not only in what a macro makes around it.
+    pub fn is_name_at(&self, file: &str, (line, col): (u32, u32), name: &str) -> bool {
+        self.is_known_at(&self.resolved_reader_file_ids(file), (line, col), name) || self.definition_in_macro_at(file, line, col).is_some()
+    }
+
     /// Whether the index has a local variable under the name `name` at this place.
     pub fn is_variable_at(&self, files: &[(usize, u32)], place: (u32, u32), name: &str) -> bool {
         self.named_at(files, place, name).iter().any(|(kind, _)| *kind == DefKind::Local)

@@ -14,6 +14,7 @@
 
 pub mod cache_resolver;
 pub mod cargo_targets;
+mod code_before;
 mod cursor_path;
 mod cursor_path_assoc;
 mod definition_at;

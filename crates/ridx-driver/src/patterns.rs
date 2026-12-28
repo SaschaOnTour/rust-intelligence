@@ -46,6 +46,7 @@ impl<'tcx> HirVisitor<'tcx> {
                     for f in fields {
                         if let Some(def) = variant.fields.iter().find(|it| it.name == f.ident.name) {
                             self.note_name_in_pattern(f.ident.span, Res::Def(self.tcx.def_kind(def.did), def.did));
+                            self.note_variable_of_field(f.pat, def.did);
                         }
                     }
                 }

@@ -12,7 +12,7 @@
 
 use super::super::error::LspResult;
 use super::super::protocol::{uri_to_path, PositionConverter};
-use super::hover_word::{in_comment, is_keyword, is_literal_at, word_at};
+use super::hover_word::{in_comment, is_in_string, is_keyword, is_literal_at, word_at};
 use super::types_now::{changed_type, is_crate_edited};
 use crate::lsp::editing::ident::is_keyword_of_file;
 use crate::lsp::navigation::doc_link;
@@ -39,9 +39,12 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
     let line_text = overlay_opt.and_then(|o| o.text.lines().nth(line_0based as usize)).or_else(|| conv.get_line(&file, line_1based)).unwrap_or_default().to_string();
 
     // A keyword names nothing the index keeps: under `let` it found the enclosing block's `()`, under `mut` the
-    // binding's type labelled `let mut: Cart`. (In a doc comment's link it is an item: see `in_comment`.)
+    // binding's type labelled `let mut: Cart`. (In a doc comment's link it is an item: see `in_comment`. `{type}` in a string is `r#type`.)
     let word = overlay_opt.and_then(|o| o.get_ident_at(line_1based, col_1based)).or_else(|| word_at(&line_text, col_1based).map(str::to_string));
-    if word.is_some_and(|word| is_keyword(&word) && is_keyword_of_file(&word, &file)) && !in_comment(overlay_opt, &line_text, line_1based, col_1based) {
+    if word.as_ref().is_some_and(|word| is_keyword(word) && is_keyword_of_file(word, &file))
+        && !in_comment(overlay_opt, &line_text, line_1based, col_1based)
+        && !is_in_string(&line_text, col_1based)
+    {
         return Ok(Value::Null);
     }
 
@@ -77,8 +80,10 @@ pub fn handle_hover(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr
             // Not a variable whose type nothing tells any more.
             if let Some(hover) = found.filter(|hover| hover.definition.is_some() || hover.inferred_type.is_some()) {
                 // A literal names nothing: inside a macro's arguments the index's widest reference there is the call
-                // the macro expands to (`println!(.., f(2))` → `std::io::_print`), which is not what the cursor is on.
-                if hover.definition.is_some() && is_literal_at(&line_text, col_1based) {
+                // the macro expands to (`println!(.., f(2))` → `std::io::_print`), which is not what the cursor is on. The
+                // string of an attribute can name an item: `#[serde(default = "make")]`.
+                let is_named = || word.as_ref().is_some_and(|word| ws.is_name_at(&file, (il, start_col), &raw_names::of_bare(word)));
+                if hover.definition.is_some() && is_literal_at(&line_text, col_1based) && !is_named() {
                     return Ok(hover.inferred_type.map_or(Value::Null, |ty| json!({ "contents": { "kind": "markdown", "value": format!("```rust\n{ty}\n```") } })));
                 }
                 if let (None, Some(ty)) = (&hover.definition, hover.inferred_type) {

@@ -284,7 +284,9 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                             return Err(LspError::request_failed("Failed to locate identifier at reference position"));
                         }
                     };
-                    if !is_token_of(&occ_str, target_name) {
+                    // `{type}` in a format string is `r#type`.
+                    let is_bare = r.written == Written::Name && target_name.strip_prefix("r#") == Some(occ_str.as_str());
+                    if !is_token_of(&occ_str, target_name) && !is_bare {
                         continue;
                     }
 

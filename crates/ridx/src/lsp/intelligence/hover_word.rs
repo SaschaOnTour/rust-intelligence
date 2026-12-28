@@ -42,6 +42,18 @@ pub(super) fn word_at(line: &str, col: u32) -> Option<&str> {
     raw_names::token_at(line, at).filter(|name| at < name.end).map(|name| &line[name])
 }
 
+/// Whether the 1-based character column `col` of `line` is inside a string.
+pub(super) fn is_in_string(line: &str, col: u32) -> bool {
+    let (mut is_in, mut is_escaped) = (false, false);
+    for c in line.chars().take(col.saturating_sub(1) as usize) {
+        (is_in, is_escaped) = match c {
+            '"' if !is_escaped => (!is_in, false),
+            c => (is_in, is_in && !is_escaped && c == '\\'),
+        };
+    }
+    is_in
+}
+
 /// Whether the 1-based character column `col` of `line` is on a literal: a number, or inside a string or char literal.
 pub(super) fn is_literal_at(line: &str, col: u32) -> bool {
     let chars: Vec<char> = line.chars().collect();

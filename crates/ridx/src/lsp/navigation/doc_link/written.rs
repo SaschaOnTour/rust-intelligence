@@ -11,7 +11,7 @@
 //! The links of a doc comment to items, as Markdown has them: `` [`Made::size`] ``, `[the tools](crate::tools::make)`, `[made][Made]` and
 //! `[made]: crate::Made` on a line of its own.
 
-use ridx_format::raw_names;
+use ridx_format::{format_string, raw_names};
 use ridx_syntax::{Token, TokenKind};
 use std::ops::Range;
 
@@ -80,6 +80,16 @@ fn attribute_before(tokens: &[Token], end: usize) -> Option<usize> {
 }
 
 impl<'t> Docs<'t> {
+    /// Whether byte `at` is in a name between braces: `path` in `/// no file {path}`.
+    pub fn is_argument_at(&self, at: usize) -> bool {
+        let line = self.lines.iter().find(|line| (line.start..=line.end).contains(&at));
+        line.is_some_and(|line| {
+            let start = "r#\"".len();
+            let names = format_string::names(&format!("r#\"{}\"#", &self.text[line.clone()]));
+            names.into_iter().any(|name| (name.start..=name.end).contains(&(at - line.start + start)))
+        })
+    }
+
     /// The one that byte `at` of `text`, which has the tokens `tokens`, is in.
     pub fn at(text: &'t str, tokens: &[Token], at: usize) -> Option<Self> {
         let of = |token: &Token| doc_kind(token.kind, token.text(text));

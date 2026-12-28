@@ -82,6 +82,67 @@ fn a_constant_that_a_pattern_names() {
     assert_renamed_twice(&mut e, &files, &["zero", "other"]);
 }
 
+/// The constant is gone, and the function has a parameter of its name now. The line that uses it is the one that was indexed.
+#[test]
+fn a_parameter_in_place_of_a_constant() {
+    let _lock = lock_indexer_test();
+    let lib = "pub const LIMIT: u8 = 0;\npub fn uses() -> u8 {\n    LIMIT\n}\n";
+    let Some((mut e, files)) = project_with("ridx_parameter_for_constant", &[MANIFEST], &[("src/lib.rs", lib), ("src/more.rs", "")]) else { return };
+    let now = "#![allow(non_snake_case)]\npub fn uses(«LIMIT»: u8) -> u8 {\n    «LIMIT»\n}\n".to_string();
+    e.edit(&files[0].0, &super::new_item_tests::with_name(&now, "", ""));
+    assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["LIMIT"].into_iter());
+}
+
+/// The line of the pattern got a comment, and nothing else changed.
+#[test]
+fn a_constant_in_a_pattern_of_a_new_line() {
+    let _lock = lock_indexer_test();
+    let lib = "#![allow(non_upper_case_globals)]\npub const «zero»: u8 = 0;\npub fn uses(of: u8) -> u8 {\n    match of {\n        «zero» => {\n            «zero» + 1\n        }\n        _ => 42,\n    }\n}\n";
+    let Some((mut e, files)) = project_with("ridx_constant_in_new_line", &[MANIFEST], &[("src/lib.rs", lib), ("src/more.rs", "")]) else { return };
+    let now = lib.replace("«zero» => {", "«zero» => { // the first");
+    e.edit(&files[0].0, &super::new_item_tests::with_name(&now, "", ""));
+    assert_renamed(&mut e, &[(files[0].0.clone(), now)], ["zero"].into_iter());
+}
+
+/// A module and a function have one name. The function can be renamed while no code needs the module by the lines that bring both.
+#[test]
+fn a_module_that_a_use_brings_with_a_function() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod again;\npub mod user;\npub mod both {\n    pub mod area {\n        pub fn size() -> u32 {\n            1\n        }\n    }\n    pub fn area() -> u32 {\n        self::area::size()\n    }\n    pub mod inner {\n        pub fn deep() -> u32 {\n            super::area::size() + super::area()\n        }\n    }\n}\npub fn one_line() -> u32 { use crate::both::area; area::size() + area() }\n";
+    let again = "pub use crate::both::{area, inner};\n";
+    let user = "pub fn uses() -> u32 {\n    crate::again::area::size() + crate::both::area::size()\n}\n";
+    let Some((mut e, files)) = project_with("ridx_module_and_function", &[MANIFEST], &[("src/lib.rs", lib), ("src/again.rs", again), ("src/user.rs", user)]) else { return };
+    let (lib_file, again_file, user_file) = (files[0].0.clone(), files[1].0.clone(), files[2].0.clone());
+    let refusal = |line: u32, file: &Path| format!("Cannot rename 'area': the name in line {line} of {} stands for the module app::both::area too", file.display());
+    let expected = [refusal(18, &lib_file), refusal(1, &again_file)];
+    let answer = e.ask("textDocument/rename", &lib_file, "pub fn ar|ea", json!({ "newName": "sum" }));
+    assert!(expected.iter().any(|expected| answer["error"]["message"] == **expected), "{answer}");
+    // No longer in one line, then not in the other file, and then not in this one.
+    let lib = lib.replace("use crate::both::area; area::size() + area()", "use crate::both::area; area()");
+    let write = |e: &mut Edited, file: &Path, text: &str| {
+        std::fs::write(file, text).unwrap();
+        e.texts.insert(file.to_path_buf(), text.to_string());
+        e.index_again();
+    };
+    write(&mut e, &lib_file, &lib);
+    assert_refused(&mut e, &lib_file, "pub fn ar|ea", &expected[1]);
+    write(&mut e, &user_file, &user.replace("crate::again::area::size() + ", ""));
+    let more = "mod facade {\n    pub use crate::both::area;\n    pub mod area_of {\n        pub fn size() -> u32 {\n            super::area::size()\n        }\n    }\n}\n";
+    write(&mut e, &lib_file, &format!("{lib}{more}"));
+    assert_refused(&mut e, &lib_file, "pub fn ar|ea", &refusal(20, &lib_file));
+    // By a `*`, which has no name.
+    write(&mut e, &lib_file, &format!("{lib}mod facade {{\n    pub use crate::again::*;\n}}\npub fn far() -> u32 {{\n    facade::area::size()\n}}\n"));
+    let answer = e.ask("textDocument/rename", &lib_file, "pub fn ar|ea", json!({ "newName": "sum" }));
+    assert!(answer["error"]["message"].as_str().is_some_and(|text| text.ends_with("stands for the module app::both::area too")), "{answer}");
+    write(&mut e, &lib_file, &lib);
+    // In the module that declares both no line has to bring them.
+    let lib = lib.replace("self::area::size()", "area::size()");
+    write(&mut e, &lib_file, &lib);
+    let renamed = e.renamed(&lib_file, "pub fn ar|ea", "sum");
+    assert_eq!(renamed[&lib_file], lib.replace("pub fn area", "pub fn sum").replace("super::area()", "super::sum()").replace("both::area; area()", "both::sum; sum()"));
+    assert_eq!(renamed[&again_file], again.replace("{area", "{sum"));
+}
+
 /// The file that declares the items uses them by the path of another module, and is not open.
 #[test]
 fn a_name_that_its_own_file_has_from_another_module() {

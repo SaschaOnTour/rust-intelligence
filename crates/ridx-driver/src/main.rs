@@ -51,6 +51,7 @@ mod format_refs;
 mod generated;
 mod given_names;
 mod hir_visitor;
+mod in_literals;
 mod in_macros;
 mod item_path;
 mod keep;
@@ -58,6 +59,7 @@ pub(crate) mod macro_extract;
 mod metadata;
 mod no_build;
 mod notes;
+mod of_fields;
 mod patterns;
 mod span_and_kind;
 mod stand_in;
@@ -165,6 +167,14 @@ struct HirVisitor<'tcx> {
     /// The names in macro calls that have a type.
     typed_names: std::collections::HashSet<rustc_span::Span>,
     in_macros: in_macros::Known,
+    /// The names in strings that are to be told at the end.
+    in_strings: Vec<in_literals::InString>,
+    /// The fields that the sources declare, by where each name starts.
+    fields: std::collections::HashMap<(rustc_span::BytePos, rustc_span::SyntaxContext), DefId>,
+    /// The variables that macros read fields into, each with its field.
+    of_fields: std::collections::HashMap<HirId, DefId>,
+    /// The fields that were looked for in the attributes of their types, each with the macro that reads those.
+    in_attributes: std::collections::HashSet<(DefId, DefId)>,
     /// What a macro made around the code that is visited.
     around: Span,
     /// Inside an `#[automatically_derived]` impl: everything in it is the derive's code, wherever its spans point.

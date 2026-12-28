@@ -42,17 +42,8 @@ impl<'tcx> HirVisitor<'tcx> {
         self.add_ref(span, res, true);
     }
 
-    /// `is_named_there`: see `written`.
-    fn add_ref(&mut self, span: Span, res: Res, is_named_there: bool) {
-        self.add_ref_at(span, res, is_named_there);
-        if matches!(res, Res::Def(..) | Res::Local(_)) {
-            for other in crate::format_refs::same_in_string(self.tcx, span) {
-                self.add_ref_at(other, res, is_named_there);
-            }
-        }
-    }
-
-    fn add_ref_at(&mut self, span: Span, res: Res, is_named_there: bool) {
+    /// The same at `span` alone.
+    pub(crate) fn add_ref_at(&mut self, span: Span, res: Res, is_named_there: bool) {
         let name = match res {
             Res::Def(_, did) => self.tcx.opt_item_name(did),
             Res::Local(id) => Some(self.tcx.hir_name(id)),

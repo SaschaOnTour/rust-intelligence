@@ -39,6 +39,8 @@ fn taken_names_in_saved_and_edited_files() {
     let root = dir.0.canonicalize().unwrap().join("ws");
     write(&root, "Cargo.toml", "[package]\nname='taken'\nversion='0.1.0'\nedition='2021'\n");
     let cases = [
+        ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\n#[cfg(test)] fn from_test(){W::old();}", "W::|old","taken",true),
+        ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\n#[cfg(not(test))] fn from_lib(){W::old();}", "W::|old","taken",true),
         ("struct S; trait T {fn call(&self){}} impl T for S{}\nfn nested(){impl S {fn old(&self){}}}\nimpl S {fn f(&self){self.call()}}", "fn |old","call",true),
         ("struct Wrap<T, const N: usize>(Vec<T>);\nimpl<T, const N: usize> Wrap<T, N> {fn old(&self){}}\ntrait A {fn f(self);}\nimpl<'a,T, const N: usize> A for &'a Wrap<T, N> {fn f(self){let _=self.0.iter();}}", "fn |old","iter",false),
         ("struct Wrap<T, const N: usize>(Vec<T>);\nimpl<T, const N: usize> core::ops::Deref for Wrap<T, N>{type Target=[T]; fn deref(&self)->&[T]{&self.0}}\nimpl<T, const N: usize> Wrap<T, N> {fn old(&self){}}\ntrait A {fn f(self);}\nimpl<'a,T, const N: usize> A for &'a Wrap<T, N> {fn f(self){let _=self.iter();}}", "fn |old","iter",true),

@@ -175,7 +175,8 @@ pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &st
         // A macro expansion can supply the whole impl. Its body is not an impl in the source tree.
         if let Some((owner, _)) = def.path.rsplit_once("::") {
             let path = format!("{owner}::{name}");
-            for s in ws.exact_local_symbols_by_name(name) {
+            // Filter before deduplication: the test and library builds share the same expansion span.
+            for s in ws.exact_symbols_filtered(name, |reader| def.reader_idx == Some(reader)) {
                 if s.path != path || s.unit_key != def.unit_key || !s.is_macro_expansion || s.kind != def.kind {
                     continue;
                 }

@@ -109,6 +109,9 @@ fn edited_reference_and_slice_impls_are_not_impls_of_the_element() {
     e.edit(&file, &format!("{lib}impl Draw for &Foo {{}}\nimpl Draw for [Foo] {{}}\n"));
     check(&mut e, &file, "trait |Draw", false, &[(&file, "&Foo", 2), (&file, "[Foo]", 3)]);
     check(&mut e, &file, "struct |Foo", true, &[]);
+    e.edit(&file, &format!("{lib}impl Draw for ((Foo)) {{}}\nimpl Draw for (Foo,) {{}}\n"));
+    check(&mut e, &file, "trait |Draw", false, &[(&file, "Foo", 1), (&file, "(Foo,)", 3)]);
+    check(&mut e, &file, "struct |Foo", true, &[(&file, "Draw", 0)]);
 }
 
 #[test]

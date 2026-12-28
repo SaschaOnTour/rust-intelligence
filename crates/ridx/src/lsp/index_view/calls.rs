@@ -12,7 +12,7 @@
 
 use super::alternatives::now;
 use super::places::{place, place_at, position, range, span, Place, Span};
-use super::typed::{place_of, Texts};
+use super::typed::{place_of, Same, Texts, Uses};
 use super::uses::{text_of, uri_of};
 use super::uses_left_out::Left;
 use super::{byte_at, byte_of_place, edited, of_index, Asked, Files, Handler, IndexView, Items, World};
@@ -124,7 +124,7 @@ impl IndexView {
         let asked = Asked::of(msg);
         let at = place(&msg["params"]["item"]["selectionRange"]["start"]).or_else(|| place(&msg["params"]["item"]["range"]["start"]));
         if let Some(at) = at.filter(|_| is_incoming) {
-            self.add_callers((&asked, at, is_new), &mut world, &mut calls)?;
+            self.add_callers((&asked, at, is_new), &mut world, &mut calls, msg["params"]["item"]["name"].as_str().unwrap_or_default())?;
         } else if let Some((at, moved)) = at.zip(files.get(&asked.file)) {
             outgoing(&asked, (at, is_new), moved, &files, &mut world, &mut calls);
         }
@@ -132,11 +132,24 @@ impl IndexView {
     }
 
     /// Adds the calls that the index does not have: those in new text, and in code that a `#[cfg(…)]` leaves out.
-    fn add_callers(&mut self, (asked, at, is_new): (&Asked, Place, bool), world: &mut World<'_>, calls: &mut Vec<Value>) -> LspResult<()> {
+    fn add_callers(&mut self, (asked, at, is_new): (&Asked, Place, bool), world: &mut World<'_>, calls: &mut Vec<Value>, name: &str) -> LspResult<()> {
         let params = json!({ "textDocument": { "uri": asked.uri }, "position": position(at), "context": { "includeDeclaration": false } });
         let (question, there) = (json!({ "method": "textDocument/references", "params": params }), World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv });
         let uses = self.all_uses(&question, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default())?;
         let (mut by_file, files): (BTreeMap<String, Vec<Span>>, _) = (BTreeMap::new(), edited(world.mr, world.ov));
+        // The selection of a generated method can spell the trait rather than the method.
+        if let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| !files.is_empty()) {
+            let texts = Texts { ws, now: world.ov, files: &files };
+            if let Some(def) = texts.generated_at(&asked.file, at, name) {
+                let target = texts.target_of(Ok(def));
+                let finder = Uses { texts, name, target: &target };
+                let mut conv = of_index(&files);
+                for (file, changed) in files.iter().filter(|(_, m)| m.has_new(name)) {
+                    let found = finder.in_new_text(file, changed, &mut conv);
+                    by_file.entry(file.clone()).or_default().extend(found.into_iter().filter_map(|(at, same)| (same == Same::Yes).then_some(at)));
+                }
+            }
+        }
         for one in uses.as_array().into_iter().flatten() {
             let file = uri_to_path(one["uri"].as_str().unwrap_or_default());
             by_file.entry(file).or_default().extend(span(&one["range"]));

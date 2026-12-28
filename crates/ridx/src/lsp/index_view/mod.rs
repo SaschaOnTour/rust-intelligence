@@ -20,6 +20,7 @@ mod calls;
 mod closed;
 mod conditional_texts;
 mod conditions;
+mod derived;
 mod features;
 mod file_facts;
 mod flags;

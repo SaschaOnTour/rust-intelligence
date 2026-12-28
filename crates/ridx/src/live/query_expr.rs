@@ -196,6 +196,34 @@ impl LiveDb {
         })
     }
 
+    /// The concrete receiver of a dot call or qualified call in the current text.
+    pub(crate) fn receiver_type(&mut self, ws: &WorkspaceIndex, file: &str, name: usize, overlays: &OverlayManager) -> Option<NameTarget> {
+        self.in_body(ws, Path::new(file), name, Some(overlays), |body, _| {
+            let st = body.parsed.tree();
+            let arena = &body.entry.arena;
+            let node = st.ancestors(st.covering(name)).find(|&n| matches!(st.kind(n), K::PathExpr | K::MethodCallExpr))?;
+            let ty = if st.kind(node) == K::MethodCallExpr {
+                if st.child(node, K::Name).is_none_or(|n| st.range(n).start != name) {
+                    return None;
+                }
+                let ty = body.type_of(&st.range(st.children(node).next()?))?;
+                // A second reference can itself implement the trait, as in clone on &&S.
+                if let InferTyKind::Ref { inner, .. } = arena.kind(ty) {
+                    inner
+                } else {
+                    ty
+                }
+            } else {
+                let call = st.parent(node).filter(|&n| st.kind(n) == K::CallExpr)?;
+                body.function()?;
+                let InferTyKind::FnDef { args, .. } = arena.kind(body.type_of(&st.range(node))?) else { return None };
+                arena.slice(args).first().copied().or_else(|| body.type_of(&st.range(call)))?
+            };
+            let InferTyKind::Adt { def, .. } = arena.kind(ty) else { return None };
+            body.target(def)
+        })
+    }
+
     /// What the field or method stands for whose name starts at the byte `name` of `file`, by the type of what is before the dot.
     pub fn member_target(&mut self, ws: &WorkspaceIndex, file: impl AsRef<Path>, name: usize, overlays: Option<&OverlayManager>) -> Option<NameTarget> {
         self.in_body(ws, file.as_ref(), name, overlays, |body, _| body.target(body.member()?))

@@ -14,6 +14,29 @@ use super::edited_questions_tests::Edited;
 use super::lock_indexer_test;
 use serde_json::json;
 
+#[test]
+fn a_blanket_method_through_its_trait() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Bound {}
+pub trait Draw { fn draw(&self); }
+pub struct Circle;
+impl Bound for Circle {}
+impl<T: Bound> Draw for T { fn draw(&self) {} }
+pub fn direct(c: &Circle) { c.draw(); }
+pub fn by_trait(c: &Circle) { Draw::draw(c); }
+pub fn generic<T: Draw>(t: &T) { Draw::draw(t); }
+";
+    let Some(mut e) = Edited::with("ridx_blanket_method", lib) else { return };
+    let file = e.lib.clone();
+    for now in [lib.to_string(), lib.replace(" Draw::", "  Draw::")] {
+        e.edit(&file, &now);
+        for (mark, line) in [("Draw::|draw(c)", 4), ("Draw::|draw(t)", 1)] {
+            let item = e.ask("textDocument/prepareCallHierarchy", &file, mark, json!({}));
+            assert_eq!(item["result"][0]["selectionRange"]["start"]["line"], line, "{mark}: {item}");
+        }
+    }
+}
+
 const LIB: &str = "pub mod shapes;
 use shapes::Circle;
 pub trait Draw {

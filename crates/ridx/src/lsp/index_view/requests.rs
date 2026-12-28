@@ -42,7 +42,7 @@ impl IndexView {
             "textDocument/implementation" => self.implementations(msg, world, &|msg, mr, ov, conv| Ok(handle_implementation(msg, mr.doc_ws(msg), ov, conv))),
             "textDocument/prepareCallHierarchy" => self.item(msg, world, &|msg, mr, ov, conv| handle_prepare_call_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/prepareRename" => self.prepare_rename(msg, world, &|msg, mr, ov, conv| handle_prepare_rename(msg, mr.doc_ws(msg), ov, conv)),
-            "textDocument/prepareTypeHierarchy" => self.items(msg, world, &|msg, mr, ov, conv| handle_prepare_type_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
+            "textDocument/prepareTypeHierarchy" => self.prepare_type(msg, world, &|msg, mr, ov, conv| handle_prepare_type_hierarchy(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/references" => {
                 let there = World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv };
                 let answer = self.all_uses(msg, there, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default());
@@ -51,8 +51,10 @@ impl IndexView {
             "textDocument/rename" => self.rename(msg, world, &|msg, mr, ov, conv| handle_rename(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/signatureHelp" => self.now_or_indexed(msg, world, &|msg, mr, ov, conv| handle_signature_help(msg, mr.doc_ws(msg), ov, conv)),
             "textDocument/typeDefinition" => self.now_or_indexed(msg, world, &|msg, mr, ov, conv| Ok(handle_type_definition(msg, mr.doc_ws(msg), ov, conv))),
-            "typeHierarchy/subtypes" => self.items(msg, world, &|msg, mr, _, _| Ok(handle_type_hierarchy_subtypes(msg, mr.first_workspace()))),
-            "typeHierarchy/supertypes" => self.items(msg, world, &|msg, mr, _, _| Ok(handle_type_hierarchy_supertypes(msg, mr.first_workspace()))),
+            "typeHierarchy/subtypes" => self.related(msg, world, false, &|msg, mr, _, _| Ok(handle_type_hierarchy_subtypes(msg, mr.item_ws(msg).or_else(|| mr.first_workspace())))),
+            "typeHierarchy/supertypes" => {
+                self.related(msg, world, true, &|msg, mr, _, _| Ok(handle_type_hierarchy_supertypes(msg, mr.item_ws(msg).or_else(|| mr.first_workspace()))))
+            }
             "workspace/symbol" => self.symbols(msg, world, &|msg, mr, _, conv| Ok(handle_workspace_symbol(msg, mr.all_workspaces(), conv))),
             _ => return None,
         })

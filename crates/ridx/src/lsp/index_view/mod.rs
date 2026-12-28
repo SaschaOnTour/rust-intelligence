@@ -26,6 +26,7 @@ mod flags;
 mod found;
 mod given;
 mod givers;
+mod hierarchy;
 mod implementations;
 mod in_calls;
 mod in_library;

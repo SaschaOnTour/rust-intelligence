@@ -28,7 +28,7 @@ impl Text<'_, '_> {
         let end = members.or_else(|| self.tree.child(item, K::BlockExpr)).map_or(self.tree.node(item).end, |body| self.tree.node(body).first);
         let tokens = &self.tree.tokens[self.tree.node(first).first as usize..end as usize];
         let mut code = tokens.iter().filter(|token| !token.is_trivia()).peekable();
-        let (mut depth, mut last, mut is_text, mut found) = (0, None, false, Vec::new());
+        let (mut depth, mut last, mut key, mut is_text, mut found) = (0, None, "", false, Vec::new());
         while let Some(token) = code.next() {
             match token.kind {
                 T::LBracket if depth > 0 || last == Some(T::Hash) => {
@@ -38,7 +38,9 @@ impl Text<'_, '_> {
                     depth += 1;
                 }
                 T::RBracket if depth > 0 => depth -= 1,
-                T::Str | T::RawStr if depth > 0 && !is_text => found.push(*token),
+                // `#[cfg_attr(docs, doc = "…")]` has text, too.
+                T::Str | T::RawStr if depth > 0 && !is_text && !(last == Some(T::Eq) && matches!(key, "doc" | "path" | "reason")) => found.push(*token),
+                T::Ident => key = token.text(self.tree.src),
                 _ => {}
             }
             last = Some(token.kind);

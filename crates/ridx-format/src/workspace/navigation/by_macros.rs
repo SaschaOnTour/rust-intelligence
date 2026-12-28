@@ -60,7 +60,8 @@ impl WorkspaceIndex {
     pub fn is_made_alone(&self, def: &ResolvedDefinition<'_>) -> bool {
         let is_it = |symbol: &WorkspaceSymbol<'_>| {
             let place = (symbol.span.start_line(), symbol.span.start_col());
-            matches!(symbol.kind, DefKind::Impl | DefKind::Use) || place == (def.start_line, def.start_col) && symbol.resolved_path() == def.resolved_path()
+            matches!(symbol.kind, DefKind::Impl | DefKind::Use)
+                || symbol.path == def.path && place == (def.start_line, def.start_col) && symbol.resolved_path() == def.resolved_path()
         };
         self.is_made(def) && self.exact_symbols_by_name(def.name.rsplit("::").next().unwrap_or(def.name)).iter().all(is_it)
     }
@@ -71,24 +72,21 @@ impl WorkspaceIndex {
         let container = def.path.rsplit_once("::").filter(|_| is_item).and_then(|(of, _)| self.resolve_workspace_trait_container(of, def.reader_idx, false));
         let Some((idx, local, global)) = container else { return Vec::new() };
         let of_trait = self.trait_named_as((idx, &local), &global);
-        let mut found = Vec::new();
-        for (idx, reader) in self.readers.iter().enumerate().filter(|(idx, _)| !self.is_reader_external(*idx)) {
-            for entry in reader.deref_entries().iter().filter(|entry| self.is_named(idx, strip_generics(reader.get_str(entry.target_type_offset)), &of_trait)) {
-                let own = reader.find_definitions_by_owner(reader.get_str(entry.source_type_offset)).into_iter().filter(|own| {
-                    let is_one = own.is_by_macro() && DefKind::from(own.kind) == def.kind && reader.get_str(own.name_offset()) == def.name;
-                    is_one && extract_impl_trait(reader.get_str(own.path_offset())).is_some_and(|of| self.is_named(idx, strip_generics(of), &of_trait))
-                });
-                found.extend(own.map(|own| (self.path_of_file(idx, reader.get_file(own.span().file_id())), own.span().start_line(), own.span().start_col())));
-            }
-        }
-        let cache = self.rename_cache();
-        for &(idx, number) in cache.assoc_refs_by_macros.get(def.name).into_iter().flatten() {
+        let (cache, mut found) = (self.rename_cache(), Vec::new());
+        let mut add = |idx: u32, kind: u8, path: u32, span: crate::format::Span| {
             let (idx, reader) = (idx as usize, &self.readers[idx as usize]);
-            let r = &reader.references()[number as usize];
-            let is_of_trait = || extract_impl_trait(reader.get_str(r.target_path_offset())).is_some_and(|of| self.is_named(idx, strip_generics(of), &of_trait));
-            if DefKind::from(r.kind) == def.kind && !self.is_outdated((idx, r.span().file_id())) && is_of_trait() {
-                found.push((self.path_of_file(idx, reader.get_file(r.span().file_id())), r.span().start_line(), r.span().start_col()));
+            let is_of_trait = || extract_impl_trait(reader.get_str(path)).is_some_and(|of| self.is_named(idx, strip_generics(of), &of_trait));
+            if DefKind::from(kind) == def.kind && !self.is_outdated((idx, span.file_id())) && is_of_trait() {
+                found.push((self.path_of_file(idx, reader.get_file(span.file_id())), span.start_line(), span.start_col()));
             }
+        };
+        for &(idx, number) in cache.assoc_defs_by_macros.get(def.name).into_iter().flatten() {
+            let own = &self.readers[idx as usize].definitions()[number as usize];
+            add(idx, own.kind, own.path_offset(), own.span());
+        }
+        for &(idx, number) in cache.assoc_refs_by_macros.get(def.name).into_iter().flatten() {
+            let r = &self.readers[idx as usize].references()[number as usize];
+            add(idx, r.kind, r.target_path_offset(), r.span());
         }
         found
     }

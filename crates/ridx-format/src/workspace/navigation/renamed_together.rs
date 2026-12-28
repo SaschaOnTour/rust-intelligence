@@ -171,7 +171,7 @@ impl WorkspaceIndex {
     }
 
     /// Refuses what a build script writes: it has the name again after the next build.
-    fn check_not_generated<'d, 'a: 'd>(&'a self, all: impl Iterator<Item = &'d ResolvedDefinition<'a>>, refs: &[WorkspaceReference<'a>]) -> Result<(), RenameRefusal> {
+    pub(super) fn check_not_generated<'d, 'a: 'd>(&'a self, all: impl Iterator<Item = &'d ResolvedDefinition<'a>>, refs: &[WorkspaceReference<'a>]) -> Result<(), RenameRefusal> {
         let mut seen = HashSet::new();
         let declared = all.map(|def| (def.source_root, def.file, def.name, def.start_line));
         let name = |r: &WorkspaceReference<'a>| (r.source_root, r.file, "", r.span.start_line());

@@ -27,6 +27,8 @@ pub struct RenameWorkspaceCache {
     pub assoc_refs_by_name: HashMap<String, Vec<(u32, u32)>>,
     /// The same for those that the code of macros names, without the items of the standard library.
     pub assoc_refs_by_macros: HashMap<String, Vec<(u32, u32)>>,
+    /// Name -> `(reader_idx, def_idx)` of the associated items that the code of macros declares in the same way.
+    pub assoc_defs_by_macros: HashMap<String, Vec<(u32, u32)>>,
     /// Uppercase-starting short path segment -> deduplicated `(reader_idx, file_id)` pairs referencing it.
     pub trait_ref_files_by_short: HashMap<String, Vec<(u32, u32)>>,
     /// Short identifier names that participate in at least one dual-bound macro call-site token (`M2`).
@@ -140,6 +142,7 @@ impl RenameWorkspaceCache {
         let cargo_targets = CargoWorkspaceTargets::discover(ws);
         let mut assoc_refs_by_name: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut assoc_refs_by_macros: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+        let mut assoc_defs_by_macros: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut trait_ref_files_by_short: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut dual_bound_short_names: HashSet<String> = HashSet::new();
         let mut ws_trait_short_names: HashSet<String> = HashSet::new();
@@ -151,6 +154,12 @@ impl RenameWorkspaceCache {
                 continue;
             }
             let cname = reader.crate_name();
+            for (number, own) in reader.definitions().iter().enumerate().filter(|(_, own)| own.is_by_macro()) {
+                let is_assoc = matches!(DefKind::from(own.kind), DefKind::AssocFn | DefKind::AssocTy | DefKind::AssocConst);
+                if is_assoc && !is_of_std(reader.get_str(own.path_offset())) {
+                    assoc_defs_by_macros.entry(reader.get_str(own.name_offset()).to_string()).or_default().push((i as u32, number as u32));
+                }
+            }
             let refs = reader.references();
             let mut span_name_refs: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
             for (r_idx, r) in refs.iter().enumerate() {
@@ -328,6 +337,7 @@ impl RenameWorkspaceCache {
             cargo_targets,
             assoc_refs_by_name,
             assoc_refs_by_macros,
+            assoc_defs_by_macros,
             trait_ref_files_by_short,
             dual_bound_short_names,
             ws_trait_short_names,

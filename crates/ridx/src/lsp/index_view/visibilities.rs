@@ -44,7 +44,7 @@ impl IndexView {
         let target = Target::Indexed(def, HashSet::new(), None);
         let (uses, mut conv, mut found) = (Uses { texts, name, target: &target }, of_index(&files), Found::new(msg, answer));
         for (file, _) in self.sources.of(ws).iter().filter(|(file, _)| found.is_about(file, &asked) && uses.can_be_in(file)).cloned().collect::<Vec<_>>() {
-            let is_in_path = |now: &str| now.match_indices(name).any(|(at, _)| matches!(now[at + name.len()..].trim_start().as_bytes(), [b':', b':', ..] | [b')', ..]));
+            let is_in_path = |now: &str| now.match_indices(name).any(|(at, _)| matches!(now[at + name.len()..].trim_start().as_bytes(), [b':', b':', ..] | [b')' | b'/', ..]));
             let Some(now) = texts.text_now(&file).filter(|now| is_in_path(now)) else { continue };
             let (in_attributes, places): (Vec<InPath>, Vec<InPath>) = in_paths(&now, name).into_iter().partition(|one| one.is_in_attribute);
             if places.is_empty() && in_attributes.is_empty() {
@@ -82,7 +82,7 @@ fn in_paths(text: &str, name: &str) -> Vec<InPath> {
     let kind = |at: usize| tokens.get(at).map(|token| token.kind);
     let before = |at: usize, number: usize| at.checked_sub(number).and_then(kind);
     let is_segment = |at: usize| kind(at + 1) == Some(T::Colon) && kind(at + 2) == Some(T::Colon);
-    let (mut found, mut is_in_visibility, mut depth) = (Vec::new(), false, 0);
+    let (mut found, mut is_in_visibility, mut depth, mut behind_lints) = (Vec::new(), false, 0, 0);
     for (at, token) in tokens.iter().enumerate() {
         // How many brackets are open in an attribute.
         match token.kind {
@@ -92,7 +92,11 @@ fn in_paths(text: &str, name: &str) -> Vec<InPath> {
             T::RParen => is_in_visibility = false,
             _ => {}
         }
-        if !raw_names::is_token_of(token.text(text), name) || !is_in_visibility && !is_segment(at) {
+        // `clippy::needless_return` is in no module `clippy`.
+        if depth > 0 && at >= behind_lints && matches!(token.text(text), "allow" | "deny" | "expect" | "forbid" | "warn") && kind(at + 1) == Some(T::LParen) {
+            behind_lints = (at..tokens.len()).find(|&at| tokens[at].kind == T::RParen).unwrap_or(tokens.len());
+        }
+        if at < behind_lints || !raw_names::is_token_of(token.text(text), name) || !is_in_visibility && !is_segment(at) {
             continue;
         }
         let mut last = at;
@@ -140,5 +144,8 @@ mod tests {
         assert_eq!(shown("a"), ["crate::a", "#a", "#x::a", "a", "#a", "#a", "#a", "a", "x::a"]);
         assert_eq!(shown("b"), ["crate::a::b", "#x::a::b"]);
         assert!(shown("made").is_empty() && shown("Draw").is_empty());
+        // A lint is in no module, and what stands behind the list of them can be.
+        let text = "#[allow(clippy::all)]\n#[cfg_attr(x, warn(clippy::pedantic), derive(clippy::Draw))]\nstruct A;\n";
+        assert_eq!(in_paths(text, "clippy").into_iter().map(|one| one.path.start).collect::<Vec<_>>(), [text.rfind("clippy").unwrap()]);
     }
 }

@@ -189,6 +189,11 @@ impl<One> Plan<One> {
 ";
     let Some((mut e, files)) = project_with("ridx_parameter_in_strings", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", macros)]) else { return };
     assert_renamed_twice(&mut e, &files, &["One"]);
+    // The string of `#[limits("…")]` is code, and that of `#[title("…")]` has a format.
+    let file = files[0].0.clone();
+    e.edit(&file, &super::new_item_tests::with_name(lib, "", ""));
+    let renamed = e.renamed(&file, "pub struct Plan<On|e>", "r#type");
+    assert!(renamed[&file].contains("#[limits(\"r#type: Copy") && renamed[&file].contains("of {type}\")"), "{}", renamed[&file]);
 }
 
 #[test]

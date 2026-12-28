@@ -318,7 +318,7 @@ impl WorkspaceIndex {
     pub fn rename_references_at<'a>(&'a self, file: &str, (line, col): (u32, u32), is_made: bool) -> Option<Result<LocationReferences<'a>, RenameRefusal>> {
         let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
         let found = match self.add_renamed(&def, &mut refs) {
-            Err(RenameRefusal::MadeByMacro { .. }) if is_made => Ok((vec![def.clone()], true)),
+            Err(RenameRefusal::MadeByMacro { .. }) if is_made => self.check_not_generated(std::iter::once(&def), &refs).map(|()| (vec![def.clone()], true)),
             found => found,
         };
         let (renamed, is_declared_in_macro) = match found {

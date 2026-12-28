@@ -111,9 +111,11 @@ fn quoted_items(content: &str, (kind, item): (DefKind, &str), of: &str) -> Vec<(
                 let is_named = before.ends_with(">::") && before.contains(of) || before.ends_with(&format!("::{of}::"));
                 let is_called = after.starts_with('(') || after.starts_with("::<");
                 // A function of the macro itself is in no `quote!`.
-                let is_quoted = || trait_around(&lines, line).is_some_and(|around| around == of) || opened_around(&lines, line).is_some_and(|above| lines[above].contains("quote"));
+                let has_quote = |line: usize| lines[line].contains("quote!") || lines[line].contains("quote_spanned!");
+                let is_quoted =
+                    || trait_around(&lines, line).is_some_and(|around| around == of) || std::iter::successors(Some(line), |&line| opened_around(&lines, line)).any(has_quote);
                 before.ends_with("fn") && after.starts_with(['(', '<']) && is_implemented && !is_macro() && is_quoted()
-                    || is_called && (is_named || is_implemented && is_of_type(before))
+                    || is_called && (is_named || is_implemented && is_of_type(before) && is_quoted())
             } else {
                 before.ends_with("type") && after.starts_with(['=', '<', ':'])
                     || before.ends_with("Self::") && content.contains(&format!("type {item}"))
@@ -332,9 +334,12 @@ mod tests {
         // The last one can be of a trait above `Contiguous`.
         assert_eq!([places(DefKind::AssocTy, "Item", "SystemParam"), places(DefKind::AssocTy, "Item", "QueryData")], [vec![4, 5, 13], vec![9, 13]]);
         assert_eq!([places(DefKind::AssocFn, "get", "SystemParam"), places(DefKind::AssocFn, "get", "Contiguous")], [vec![5, 5, 5], vec![13]]);
-        let helper = format!("fn get() {{}}\nmod m {{\n    fn get() {{}}\n}}\n{text}fn f() {{ quote! {{\n    fn get() {{}}\n}} }}\n");
+        let helper = format!("fn get() {{}}\nimpl M {{\n    fn quote_a() {{ Self::get() }}\n}}\n{text}fn f() {{ quote! {{\n    fn get() {{}}\n}} }}\n");
         let lines: Vec<usize> = quoted_items(&helper, (DefKind::AssocFn, "get"), "SystemParam").into_iter().map(|(line, _)| line).collect();
         assert_eq!(lines, [9, 9, 9, 21]);
+        // The macro can have its name on a line of its own, or other brackets.
+        let split = "f(quote!\n(\n    impl #path::Draw for #name {\n        fn draw() { Self::draw() }\n    }\n))";
+        assert_eq!(quoted_items(split, (DefKind::AssocFn, "draw"), "Draw").len(), 2);
         for (before, expected) in
             [("a(Self::", true), ("<#field>::", true), ("let a = <#a<'_, B>>::", true), ("<Self as #path::A>::", false), ("Vec::<u8>::", false), ("#path::A::", false)]
         {

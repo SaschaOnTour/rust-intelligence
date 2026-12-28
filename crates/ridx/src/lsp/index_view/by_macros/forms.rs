@@ -64,11 +64,11 @@ fn words_of(name: &str, split: Split) -> Vec<String> {
     for part in name.split('_').filter(|part| !part.is_empty()) {
         let letters: Vec<char> = part.chars().collect();
         let mut word = String::new();
-        // Whether the last letter was a small one. A digit is what the letter in front of it is.
-        let mut is_small = false;
+        // Whether the last letter was a small one, and whether it was a capital. A digit is what the letter in front of it is.
+        let (mut is_small, mut is_capital) = (false, false);
         for (at, &letter) in letters.iter().enumerate() {
             let before = at.checked_sub(1).map(|before| letters[before]);
-            let is_last_capital = before.is_some_and(char::is_uppercase) && letters.get(at + 1).is_some_and(|next| next.is_lowercase());
+            let is_last_capital = is_capital && letters.get(at + 1).is_some_and(|next| next.is_lowercase());
             let is_number = |letter: char| letter.is_ascii_digit();
             let starts = match split {
                 Split::Capitals => letter.is_uppercase(),
@@ -79,7 +79,9 @@ fn words_of(name: &str, split: Split) -> Vec<String> {
                 words.push(std::mem::take(&mut word));
             }
             word.push(letter);
-            is_small = if letter.is_alphabetic() { !letter.is_uppercase() } else { is_small };
+            if letter.is_alphabetic() {
+                (is_small, is_capital) = (!letter.is_uppercase(), letter.is_uppercase());
+            }
         }
         words.push(word);
     }
@@ -98,6 +100,7 @@ mod tests {
             ("high_up", "high_up", "HighUp"),
             ("HTTPServer", "http_server", "HttpServer"),
             ("parseHTTP", "parse_http", "ParseHttp"),
+            ("HTTP2Server", "http2_server", "Http2Server"),
             ("Color2D", "color2_d", "Color2D"),
             ("A", "a", "A"),
             ("LIMIT_MAX", "limit_max", "LimitMax"),

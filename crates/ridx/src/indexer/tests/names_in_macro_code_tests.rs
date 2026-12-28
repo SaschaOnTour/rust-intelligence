@@ -160,6 +160,9 @@ fn a_name_that_a_macro_writes_itself_stays() {
     pub const fn marked() -> usize {
         4
     }
+    pub trait Turn {
+        fn turned(&self);
+    }
     pub trait Spin {
         fn spin(&self) -> usize;
     }
@@ -193,7 +196,7 @@ pub fn uses(plan: &PlanBuilder) -> u32 {
         assert_eq!(answer["error"]["message"], *expected, "{mark}: {answer}");
     };
     for (mark, name) in [("trait Dr|aw", "Draw"), ("const WI|DTH: usize;", "WIDTH"), ("fn dr|aw(&self) -> usize;", "draw"), ("fn hel|per", "helper"), ("mod sha|pes", "shapes")] {
-        refused(&mut e, mark, name, 38);
+        refused(&mut e, mark, name, 41);
     }
     // Asked where another type implements it, and what the code of the macro uses of a type.
     for (mark, name) in [
@@ -202,19 +205,20 @@ pub fn uses(plan: &PlanBuilder) -> u32 {
         ("struct To|ol", "Tool"),
         ("pub si|ze", "size"),
         ("fn tu|rn", "turn"),
+        ("fn turn|ed(&self);", "turned"),
         ("fn sp|in(&self) -> usize;", "spin"),
         ("fn sp|in(&self) -> usize {", "spin"),
     ] {
-        refused(&mut e, mark, name, 38);
+        refused(&mut e, mark, name, 41);
     }
     // The code at the name of the struct is no use of either there.
     for (mark, name) in [("fn mar|ked", "marked"), ("fn ma|rk(", "mark")] {
-        refused(&mut e, mark, name, 39);
+        refused(&mut e, mark, name, 42);
         let found = e.ask("textDocument/references", &file, mark, json!({ "context": { "includeDeclaration": false } }));
         assert_eq!(found["result"], json!([]), "{mark}: {found}");
     }
-    refused(&mut e, "&Plan|Builder", "PlanBuilder", 47);
-    refused(&mut e, "plan.with_|wide", "with_wide", 46);
+    refused(&mut e, "&Plan|Builder", "PlanBuilder", 50);
+    refused(&mut e, "plan.with_|wide", "with_wide", 49);
     // A `use … as` gives this name.
     let given = format!("use shapes::Draw as Drawn;\n{lib}pub fn all(of: &dyn Drawn<>) {{}}\n");
     e.edit(&file, &given.replace("<>", ""));
@@ -226,7 +230,7 @@ pub fn uses(plan: &PlanBuilder) -> u32 {
     assert!(!Path::new(&file).with_file_name("shapes.rs").exists());
     // The line is told as it is now, and a derive that is not there any more writes nothing.
     e.edit(&file, &format!("// One more line.\n{lib}").replace("#[derive(macros::Draw)]", "#[derive(Default, macros::Draw)]"));
-    refused(&mut e, "fn dr|aw(&self) -> usize;", "draw", 39);
+    refused(&mut e, "fn dr|aw(&self) -> usize;", "draw", 42);
     let without = lib.replace("#[derive(macros::Draw)]\n", "");
     e.edit(&file, &without);
     assert_eq!(e.renamed(&file, "fn dr|aw(&self) -> usize;", "paint")[&file], without.replace("fn draw", "fn paint"));

@@ -112,7 +112,8 @@ pub fn make(item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn args(_: TokenStream, item: TokenStream) -> TokenStream {
     let (name, takes) = parts(item.clone(), \"fn\");
-    let args = ident(format!(\"{}Args\", name.to_string().replacen(&name.to_string()[..1], &name.to_string()[..1].to_uppercase(), 1)), Span::call_site());
+    let words: Vec<String> = name.to_string().split('_').map(|word| word[..1].to_uppercase() + &word[1..]).collect();
+    let args = ident(format!(\"{}Args\", words.concat()), Span::call_site());
     let mut made = item;
     made.extend(code(\"#[derive(Default)] pub struct\"));
     made.extend(args.clone());
@@ -145,6 +146,7 @@ pub fn draw(item: TokenStream) -> TokenStream {
         token.set_span(name.span());
         token
     });
+    made.extend(code(\"pub const fn of_tool(crate::shapes::Tool { size: _ }: &crate::shapes::Tool) {} impl crate::shapes::Turn for (Square,) { fn turned(&self) {} }\"));
     made.extend(code(\"pub const fn of_name() -> usize\"));
     made.extend(group(Delimiter::Brace, there.by_ref().collect()));
     made

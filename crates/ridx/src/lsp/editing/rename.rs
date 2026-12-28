@@ -18,7 +18,7 @@ use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
-use ridx_format::{DefKind, WorkspaceIndex, Written};
+use ridx_format::{format_string, DefKind, WorkspaceIndex, Written};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -100,7 +100,7 @@ fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &Overlay
             for (sl, sc, el, ec) in local_refs {
                 let place = overlay.line_char_col_to_byte(sl, sc)..overlay.line_char_col_to_byte(el, ec);
                 // `r#` is no part of a name in a format string.
-                let new_name = if overlay.is_opaque(place.start) { new_name.trim_start_matches("r#") } else { new_name };
+                let new_name = if overlay.is_opaque(place.start) && format_string::can_have(text, &place) { new_name.trim_start_matches("r#") } else { new_name };
                 let of_place = shorthands.edits(place.clone(), &text[place], DefKind::Local, new_name).into_iter();
                 edits.extend(of_place.map(|(range, new_text)| json!({ "range": super::alias_again::range_of(text, &range), "newText": new_text })));
             }

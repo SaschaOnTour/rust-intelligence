@@ -149,7 +149,7 @@ impl IndexView {
     /// `answer`, that to a rename, with the edits of the uses of such names.
     pub(super) fn with_made(&mut self, msg: &Value, answer: Value, mut world: World<'_>) -> LspResult<Value> {
         let new_name = msg["params"]["newName"].as_str().unwrap_or_default().to_string();
-        let (files, mut more) = (edited(world.mr, world.ov), Vec::new());
+        let (files, mut more, mut all) = (edited(world.mr, world.ov), Vec::new(), Vec::new());
         let old = old_name(&answer, &mut world).unwrap_or_default();
         let marks = Marks::of(&old);
         for (uri, edits) in documents_of(&answer) {
@@ -170,17 +170,19 @@ impl IndexView {
                     Some((there, at))
                 });
                 more.extend(there.map(|(there, at)| (there, at, name, Some(def.name))));
+                all.push((ws, def));
             }
             more.extend(with.parameters.into_iter().filter_map(|at| Some((file.clone(), indexed.name_now(at)?, new_name.clone(), None))));
         }
         let mut found = Found::new(msg, answer);
+        let of_made = |made: &str, error: LspError| LspError::request_failed(format!("Cannot rename `{old}`: a macro makes `{made}` of it. {}", error.message));
         for (file, at, name, made) in more {
             let mut question = about(msg, &uri_of(&file, world.ov), at);
             question["params"]["newName"] = json!(name);
             let there = if let Some(made) = made {
                 let world = World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv };
                 let there = self.rename_in_texts(&question, world, &|msg, mr, ov, conv| rename_uses_of_made(msg, mr.doc_ws(msg), ov, conv), true);
-                there.map_err(|error| LspError::request_failed(format!("Cannot rename `{old}`: a macro makes `{made}` of it. {}", error.message)))?
+                there.map_err(|error| of_made(made, error))?
             } else {
                 // It is a variable to the text of its function alone.
                 let mut open = OverlayManager::new();
@@ -194,6 +196,10 @@ impl IndexView {
                     found.add_edit(&file, &uri_of(&file, world.ov), edit["range"].clone(), edit["newText"].as_str().unwrap_or_default());
                 }
             }
+        }
+        // Another macro can have such a name in its own code, and be the only one that has it.
+        for (ws, made) in all {
+            check_not_written(ws, &made, &found.value, (&files, &mut *world.conv)).map_err(|error| of_made(made.name, error))?;
         }
         Ok(found.value)
     }

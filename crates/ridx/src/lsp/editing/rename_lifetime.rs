@@ -54,6 +54,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lifetime_in_the_string_of_an_attribute() {
+        let text = "#[serde(borrow = \"'a\")]\nstruct S<'a>(&'a str);\n";
+        for (at, _) in text.match_indices("'a") {
+            for new_name in ["'b", "b"] {
+                let edits = edits(text, at + 1, new_name).unwrap().unwrap();
+                assert!(edits.len() == 3 && edits.iter().all(|edit| edit["newText"] == "'b"), "{edits:?}");
+            }
+        }
+        assert!(prepare(text, text.find("borrow").unwrap()).is_none());
+    }
+
+    #[test]
     fn a_lifetime_is_renamed_from_each_of_its_places() {
         let text = "impl<'a> View<'a> {\n    fn text(&self) -> &'a str { self.text }\n}\nfn f(a: &'static u8, b: &'_ u8, c: &'x u8, d: 'a') {}\n";
         for (at, _) in text.match_indices("'a").take(3) {

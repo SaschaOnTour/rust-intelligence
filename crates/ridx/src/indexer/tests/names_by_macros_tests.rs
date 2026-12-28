@@ -142,7 +142,7 @@ pub fn uses(made: &«Maker») -> u32 {
 }
 ";
     let files = [("src/lib.rs", lib), ("src/user.rs", user)];
-    assert_made("ridx_named_in_strings", &files, &[("Maker", "VeryNew"), ("stop", "very_new"), ("far", "very_new"), ("OpenError", "VeryNew")]);
+    assert_made("ridx_named_in_strings", &files, &[("Maker", "VeryNew"), ("stop", "very_new"), ("far", "very_new"), ("OpenError", "VeryNewError")]);
 }
 
 /// The lines of the names have other code since the index was made, and one with a use of a made name is gone.

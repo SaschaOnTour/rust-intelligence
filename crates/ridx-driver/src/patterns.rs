@@ -56,9 +56,10 @@ impl<'tcx> HirVisitor<'tcx> {
         }
     }
 
-    /// What a macro's body names in a pattern is recorded there, and is no use where the macro is called.
+    /// What a macro's body names in a pattern is recorded there, and is no use where the macro is called. Of a macro that is not edited it is recorded there too.
     fn note_name_in_pattern(&mut self, named: Ident, res: Res) {
-        if named.span.from_expansion() {
+        let name = res.opt_def_id().and_then(|did| self.tcx.opt_item_name(did));
+        if named.span.from_expansion() && !name.is_some_and(|name| self.is_by_macro(named, name)) {
             self.note_in_macro(named.span, res, true);
         } else {
             self.add_ref_from_res(named, res);

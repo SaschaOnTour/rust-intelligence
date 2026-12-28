@@ -173,11 +173,15 @@ impl Text<'_, '_> {
     }
 }
 
-/// The lifetime or the label at byte `at` of `text`.
+/// The lifetime or the label at byte `at` of `text`, in the string of an attribute too.
 pub(in crate::lsp) fn lifetime_at(text: &str, at: usize) -> Option<Range<usize>> {
     let tree = ridx_syntax::parse(text);
     let token = tree.tokens[token_index(&tree, at)?];
-    (token.kind == T::Lifetime).then(|| token.range())
+    match token.kind {
+        T::Lifetime => Some(token.range()),
+        T::Str | T::RawStr => Text { tree: &tree }.named_in_string(at).filter(|(scope, _)| scope.kind == Kind::Lifetime).map(|(_, place)| place),
+        _ => None,
+    }
 }
 
 /// The places of the parameter, the lifetime or the label that byte `at` of `text` names.
@@ -282,7 +286,7 @@ mod tests {
         for text in [
             "impl<«'a»> View<«'a»> { fn text(&self) -> &«'a» str { self.text } fn other<'b>(&'b self) where «'a»: 'b {} }\nfn f<'a>(a: &'a u8) {}",
             "struct S<«'a», T: «'a»> { a: &«'a» T }",
-            "#[a(b = \"«'a» + 'ab\")]\nstruct S<«'a», 'ab> { #[a(\"T: «'a», 'a'\")] a: &«'a» &'ab u8 }",
+            "#[cfg_attr(all(), doc = \"'a\")]\n#[a(b = \"«'a» + 'ab\")]\nstruct S<«'a», 'ab> { #[a(\"T: «'a», 'a'\")] a: &«'a» &'ab u8 }",
             "fn f<'a>(g: &dyn for<«'b»> Fn(&«'b» u8) -> &«'b» u8, a: &'a u8) where for<'b> u8: Tr<'b> {}",
             "fn f<«'a»>(a: &«'a» u8) { 'a: loop { break 'a; } let c = for<'a> |x: &'a u8| {}; g::<«'a»>(a); m!(&«'a» u8) }",
             "fn f<'a>(a: &'a u8) { «'a»: loop { while x { continue «'a»; } if y { break «'a» 1; } 'a: for a in b { break 'a; } } }",

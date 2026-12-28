@@ -151,6 +151,7 @@ pub(in crate::indexer) fn new_test_units(deps: &Path, root: &Path, files: &[Path
             own: Some([file.clone()].into()),
             synthetic: Some(file.clone()),
             is_library_only: false,
+            kind: "test".into(),
         });
     }
     (out, unresolved)

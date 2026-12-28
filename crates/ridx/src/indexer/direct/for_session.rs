@@ -33,6 +33,9 @@ pub(crate) struct Libraries {
     /// The files of the libraries that change for the session, of all that a unit uses: by the name of its record, and for a library by its
     /// file too.
     pub changed: HashMap<String, HashSet<String>>,
+    /// The files of all libraries of the workspace that a unit is compiled against, directly or not, by the same names. What a macro
+    /// crate uses is not among them.
+    pub uses: HashMap<String, HashSet<String>>,
     /// The files of the libraries that did not compile, each with the name of its package.
     pub broken: HashMap<String, String>,
 }
@@ -63,6 +66,11 @@ pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<
     // Each library after those it uses.
     for unit in roots.flat_map(|root| upstream[root].iter().chain([root])).filter(|unit| seen.insert(unit)) {
         let changed: HashSet<String> = upstream[unit].iter().filter_map(|dep| others.get(dep).cloned()).collect();
+        let mut uses: HashSet<String> = HashSet::new();
+        for dep in dependencies_of.get(unit).into_iter().flatten().filter(|dep| units.contains_key(*dep)) {
+            uses.extend(file(dep));
+            uses.extend(found.uses.get(dep).filter(|_| !is_proc_macro(&units[dep].1)).into_iter().flatten().cloned());
+        }
         let file = file(unit);
         // The units that use a macro crate load the code of the macros, and nothing of what that was compiled against.
         let is_macro = is_proc_macro(&units[unit].1);
@@ -76,9 +84,11 @@ pub(crate) fn libraries(variant_out_dir: &Path, work_dir: &Path, held: &HashSet<
             if !is_macro && (is_compiled || held.contains(unit) || !changed.is_empty()) {
                 others.insert(unit, file.clone());
             }
-            found.changed.insert(file, changed.clone());
+            found.changed.insert(file.clone(), changed.clone());
+            found.uses.insert(file, if is_macro { HashSet::new() } else { uses.clone() });
         }
         found.changed.insert(unit.clone(), changed);
+        found.uses.insert(unit.clone(), uses);
     }
     Some(found)
 }

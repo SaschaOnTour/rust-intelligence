@@ -14,119 +14,14 @@
 
 use ridx::indexer::{find_driver_binary, try_run_indexing, IndexBuilder, IndexOptions};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-struct Server {
-    child: Child,
-    to: ChildStdin,
-    from: BufReader<ChildStdout>,
-    id: u64,
-}
-
-impl Server {
-    fn start(root: &Path, cache: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ridx"))
-            .arg("lsp")
-            .current_dir(root)
-            .env("RIDX_CACHE_DIR", cache)
-            // A save is not kept for the next ones.
-            .env("RIDX_REINDEX_ON_SAVE", "1")
-            // What a terminal of the user can have.
-            .env("CARGO_TERM_COLOR", "always")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let (to, from) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
-        let mut server = Server { child, to, from, id: 0 };
-        let uri = ridx::lsp::protocol::path_to_uri(root.to_str().unwrap());
-        server.ask("initialize", json!({ "capabilities": {}, "workspaceFolders": [{ "uri": uri, "name": "w" }] }));
-        server.send(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-        server
-    }
-
-    fn send(&mut self, msg: Value) {
-        let body = msg.to_string();
-        write!(self.to, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        self.to.flush().unwrap();
-    }
-
-    fn ask(&mut self, method: &str, params: Value) -> Value {
-        self.answer(method, params)["result"].clone()
-    }
-
-    /// The whole answer, with the error in it when there is one.
-    fn answer(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let id = self.id;
-        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        loop {
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                assert!(self.from.read_line(&mut line).unwrap() > 0, "the server ended");
-                if line.trim().is_empty() {
-                    break;
-                }
-                if let Some(n) = line.strip_prefix("Content-Length:") {
-                    length = n.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            self.from.read_exact(&mut body).unwrap();
-            let msg: Value = serde_json::from_slice(&body).unwrap();
-            if msg["id"] == id && msg.get("method").is_none() {
-                return msg;
-            }
-        }
-    }
-
-    fn root_status(&mut self) -> Value {
-        self.ask("ridx/status", json!({}))["roots"][0].clone()
-    }
-
-    /// The status once nothing is pending.
-    fn settled(&mut self) -> Value {
-        self.status_when(|status| status["pendingChanges"] == false && status["building"] == false)
-    }
-
-    fn status_when(&mut self, is_it: impl Fn(&Value) -> bool) -> Value {
-        let started = Instant::now();
-        loop {
-            let status = self.root_status();
-            if is_it(&status) {
-                return status;
-            }
-            assert!(started.elapsed() < Duration::from_secs(120), "{status}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Writes `file` and reports it, as an editor does that watches the files.
-    fn write(&mut self, file: &Path, text: &str) {
-        std::fs::write(file, text).unwrap();
-        let uri = ridx::lsp::protocol::path_to_uri(file.to_str().unwrap());
-        self.send(json!({ "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": uri, "type": 2 }] } }));
-    }
-
-    /// The status once an index of `text` is loaded, the one that `file` gets. A run can begin and end between two looks at the status.
-    fn save(&mut self, file: &Path, text: &str) -> Value {
-        let before = self.root_status()["generation"].clone();
-        self.write(file, text);
-        self.status_when(|status| status["generation"] != before && status["pendingChanges"] == false && status["building"] == false)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+#[path = "start_check/broken_library.rs"]
+mod broken_library;
+#[path = "start_check/server.rs"]
+mod server;
+use server::Server;
 
 #[test]
 fn test_a_file_changed_without_a_server_is_indexed_on_start() {
@@ -210,52 +105,6 @@ fn test_a_diagnostic_request_has_libraries_that_are_gone_built_again() {
     let log = std::fs::read_to_string(root.join("target/ridx/reindex.log")).unwrap_or_default();
     assert_eq!(codes, ["E0308"], "{answer} after {:?}: {log}", asked.elapsed());
     assert!(root.join("target/ridx_cargo").is_dir(), "{log}");
-}
-
-/// A library with an error leaves its tests without an index. A request for the diagnostics of one waited out its time, and with it one for each
-/// open file of the library (prod-code, m=29068).
-#[test]
-fn test_the_diagnostics_of_a_test_do_not_wait_for_a_library_that_does_not_compile() {
-    if find_driver_binary().is_none() {
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
-    let (root, cache) = (dir.join("shop"), dir.join("cache"));
-    ["src", "tests"].iter().for_each(|folder| std::fs::create_dir_all(root.join(folder)).unwrap());
-    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-    let (price, broken, test) =
-        ("pub fn price() -> u32 {\n    1\n}\n", "pub fn old() -> u32 {\n    \"no\"\n}\n", "#[test]\nfn it() {\n    assert_eq!(shop::price::price(), 1);\n}\n");
-    for (file, text) in [("src/lib.rs", "pub mod broken;\npub mod price;\n"), ("src/price.rs", price), ("src/broken.rs", broken), ("tests/it.rs", test)] {
-        std::fs::write(root.join(file), text).unwrap();
-    }
-    try_run_indexing(IndexOptions { path: root.clone(), builder: Some(IndexBuilder::Cargo), cache_dir: Some(cache.clone()), ..Default::default() }).expect("index");
-
-    let mut server = Server::start(&root, &cache);
-    server.settled();
-    let uri = |file: &str| ridx::lsp::protocol::path_to_uri(root.join(file).to_str().unwrap());
-    let open = |server: &mut Server, file: &str, text: &str| {
-        let document = json!({ "uri": uri(file), "languageId": "rust", "version": 1, "text": text });
-        server.send(json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": document } }));
-    };
-    let params = |file: &str| json!({ "textDocument": { "uri": uri(file) }, "minVersion": 1, "minVersionTimeoutMs": 120_000 });
-    let pull = |server: &mut Server, file: &str| server.answer("textDocument/diagnostic", params(file));
-    let codes = |answer: &Value| answer["result"]["items"].as_array().map(|items| items.iter().map(|one| one["code"].to_string()).collect::<String>());
-    open(&mut server, "src/price.rs", &format!("{price}// typed\n"));
-    open(&mut server, "tests/it.rs", &test.replace("1)", "true)"));
-    let asked = Instant::now();
-    let answer = pull(&mut server, "tests/it.rs");
-    let data = &answer["error"]["data"];
-    assert_eq!((&data["reason"], &data["detail"]), (&json!("diagnosticsUnavailable"), &json!("notIndexed")), "{answer}");
-    assert_eq!((&data["targets"][0]["target"], &data["targets"][0]["needs"]), (&json!("it"), &json!(["shop"])), "{answer}");
-    let answer = pull(&mut server, "src/price.rs");
-    assert_eq!(codes(&answer).as_deref(), Some(""), "{answer}");
-    assert!(asked.elapsed() < Duration::from_secs(60), "nobody waited: {:?}", asked.elapsed());
-
-    // The test is compiled against the library as it is typed.
-    open(&mut server, "src/broken.rs", &broken.replace("\"no\"", "2"));
-    let answer = pull(&mut server, "tests/it.rs");
-    assert_eq!(codes(&answer).as_deref(), Some("\"E0308\""), "{answer}");
 }
 
 /// An index stayed for each `Cargo.lock`, set of features and compiler a workspace ever had: 37 of them, and 5 GB, in the

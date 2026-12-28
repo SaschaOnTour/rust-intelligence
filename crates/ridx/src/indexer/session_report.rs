@@ -39,8 +39,11 @@ pub struct CompilerReport {
     /// The buffers a package's tests may include whose test target is not told for sure (`session_new_tests`): not
     /// compiled, said so.
     pub unresolved: HashSet<PathBuf>,
-    /// The buffers that are new tests of a library which does not compile, with what each waits for.
+    /// The buffers that only targets have whose library does not compile, with what each waits for.
     pub waiting: HashMap<PathBuf, NotIndexed>,
+    /// The units (indices into `units`) compiled against such a library as it was before: what they say of a file that another unit has,
+    /// too, may come from that.
+    pub stale: HashSet<usize>,
 }
 
 /// A unit a session compiled: its crate root and crate name, which tell its target (a library and its unit tests are

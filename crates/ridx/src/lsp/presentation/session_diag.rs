@@ -291,8 +291,11 @@ pub fn session_files(root: &Path, report: &CompilerReport, buffers: &[(PathBuf, 
     }
     for (i, m) in report.messages.iter().enumerate() {
         let Some((path, diag)) = parse_compiler_message_at(m, root) else { continue };
-        if buffers.contains_key(&path) {
-            let target = report.message_units.get(i).copied().flatten().and_then(|u| targets.get(u)).and_then(Option::as_ref);
+        let unit = report.message_units.get(i).copied().flatten();
+        // The other unit that has the file says what is true of it.
+        let is_stale = unit.is_some_and(|unit| report.stale.contains(&unit)) && !report.waiting.contains_key(&path);
+        if buffers.contains_key(&path) && !is_stale {
+            let target = unit.and_then(|u| targets.get(u)).and_then(Option::as_ref);
             by_target.add(target, path, diag);
         }
     }

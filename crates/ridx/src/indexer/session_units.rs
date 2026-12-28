@@ -35,6 +35,8 @@ pub(super) struct Unit {
     pub(super) synthetic: Option<PathBuf>,
     /// Whether it holds no buffer, and is compiled for the units that do.
     pub(super) is_library_only: bool,
+    /// The kind of its target, as the record has it.
+    pub(super) kind: String,
 }
 
 /// The `own_sources` a sidecar records (canonical), if it does.
@@ -50,7 +52,7 @@ pub(super) fn sources_recorded(path: &Path) -> Option<HashSet<PathBuf>> {
 impl Unit {
     /// A library that holds no buffer, as the fast path knows it.
     pub(super) fn library((name, args, env, _, sidecar): super::direct::cutoff::UnitEntry) -> Self {
-        Self { name, args, env, object: None, sidecar, aliases: Vec::new(), own: None, synthetic: None, is_library_only: true }
+        Self { name, args, env, object: None, sidecar, aliases: Vec::new(), own: None, synthetic: None, is_library_only: true, kind: "lib".into() }
     }
 
     /// The name of its record.
@@ -62,8 +64,25 @@ impl Unit {
     pub(super) fn not_indexed(&self, needs: Vec<String>) -> Option<(PathBuf, NotIndexed)> {
         let file = self.synthetic.as_ref()?;
         let (_, target) = new_tests::autotest_of(file)?;
-        let package = self.env.get("CARGO_PKG_NAME").cloned().unwrap_or_default();
-        Some((file.clone(), NotIndexed { package, target, kind: "test".to_string(), tests: false, reason: WhyNotIndexed::Dependency, needs }))
+        Some((file.clone(), NotIndexed { target, ..self.waiting_for(needs, None) }))
+    }
+
+    pub(super) fn package(&self) -> String {
+        self.env.get("CARGO_PKG_NAME").cloned().unwrap_or_else(|| self.name.clone())
+    }
+
+    /// What the index would tell of the target when `needs` do not compile. `kind`: that of the target, as Cargo has it.
+    pub(super) fn waiting_for(&self, needs: Vec<String>, kind: Option<&String>) -> NotIndexed {
+        let root = self.args.iter().map(Path::new).find(|arg| arg.extension().is_some_and(|end| end == "rs"));
+        // The record has "test" for the unit tests of a library or a program.
+        let kind = kind.and_then(|kind| ridx_format::TargetKind::parse(kind)).map_or_else(|| self.kind.clone(), |kind| kind.as_str().to_string());
+        let tests = self.args.iter().any(|arg| arg == "--test") && !matches!(&*kind, "test" | "bench");
+        // The record has the name of the crate, and Cargo that of the target: `my-app`.
+        let package = self.package();
+        let of_file = root.into_iter().flat_map(|root| [root.file_stem(), root.parent().and_then(Path::file_name)]).flatten().map(|name| name.to_string_lossy().into_owned());
+        let program = self.env.get("CARGO_BIN_NAME").filter(|_| kind == "bin").cloned();
+        let target = program.into_iter().chain(of_file).chain([package.clone()]).find(|name| name.replace('-', "_") == self.name);
+        NotIndexed { package, target: target.unwrap_or_else(|| self.name.clone()), kind, tests, reason: WhyNotIndexed::Dependency, needs }
     }
 
     /// Whether the unit may own `source` (canonical): it records it among its own sources, or records none.
@@ -86,8 +105,8 @@ impl Unit {
         super::direct::libraries::file_stem(&self.name, &self.args)
     }
 
-    /// Its `--extern` arguments: the name it binds (as `rewrite_extern_arg` reads it), the stem of the file bound, and
-    /// that file's name.
+    /// Its `--extern` arguments: the name it binds (as `rewrite_extern_arg` reads it), the stem of the file bound (as `file_stem` gives
+    /// it), and that file's name.
     pub(super) fn extern_edges(&self) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         let mut args = self.args.iter();
@@ -97,7 +116,9 @@ impl Unit {
                 let binding = prefix.rsplit(':').next().unwrap_or(prefix).to_string();
                 let file = Path::new(path);
                 if let (Some(stem), Some(name)) = (file.file_stem(), file.file_name()) {
-                    out.push((binding, stem.to_string_lossy().into_owned(), name.to_string_lossy().into_owned()));
+                    // On Windows the library of a macro is `made-1f.dll`, and `made-1f` is the record of the crate itself.
+                    let before = if file.extension().is_some_and(|end| end == "dll") { "lib" } else { "" };
+                    out.push((binding, format!("{before}{}", stem.to_string_lossy()), name.to_string_lossy().into_owned()));
                 }
             }
         }
@@ -179,7 +200,21 @@ pub(super) fn units_holding(deps: &Path, sources: &HashSet<PathBuf>, root: &Path
             None => {
                 let env: HashMap<String, String> = j["env"].as_object().into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect();
                 let name = crate_name(&args, &env);
-                by_object.insert(key, Unit { name, args, env, object, sidecar: path.clone(), aliases: Vec::new(), own, synthetic: None, is_library_only: false });
+                by_object.insert(
+                    key,
+                    Unit {
+                        name,
+                        args,
+                        env,
+                        object,
+                        sidecar: path.clone(),
+                        aliases: Vec::new(),
+                        own,
+                        synthetic: None,
+                        is_library_only: false,
+                        kind: j["target_kind"].as_str().unwrap_or("lib").to_string(),
+                    },
+                );
             }
         }
     }

@@ -91,8 +91,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     // What they are compiled against, by the records that the lock keeps as they are.
     let held_by: HashSet<String> = units.iter().map(Unit::record).collect();
     let named = units.iter().filter(|u| u.synthetic.is_some()).flat_map(|u| u.extern_edges()).map(|(_, file, _)| file).collect();
-    let libraries = for_session::libraries(&variant, root, &held_by, &named, &sources).unwrap_or_default();
-    units.extend(libraries.compile.into_iter().map(|(_, library)| Unit::library(library)));
+    let mut libraries = for_session::libraries(&variant, root, &held_by, &named, &sources).unwrap_or_default();
+    units.extend(std::mem::take(&mut libraries.compile).into_iter().map(|(_, library)| Unit::library(library)));
     drop(lock);
     // The packages that `args` of a new test wait for: their libraries do not compile, and no run brings them.
     let waits_for = |u: &Unit, args: &[String]| -> Option<Vec<String>> {
@@ -116,7 +116,7 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     let mut pending: Vec<&Unit> = units.iter().collect();
     let mut report = CompilerReport::default();
     let mut held: HashSet<PathBuf> = HashSet::new();
-    let mut of_libraries = Vec::new();
+    let (mut of_libraries, mut compiled) = (Vec::new(), super::session_stale::Compiled::default());
     while !pending.is_empty() {
         let ready = |u: &&Unit| u.extern_edges().iter().all(|(_, stem, _)| !libs.contains(stem) || *stem == u.artifact_stem() || settled.contains(stem));
         let (mut wave, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(ready);
@@ -170,6 +170,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             if unit.is_lib() {
                 if ctx.deps.join(format!("{stem}.rmeta")).is_file() {
                     fresh.insert(stem.clone());
+                } else {
+                    compiled.failed(unit, &stem);
                 }
                 settled.insert(stem);
             }
@@ -192,6 +194,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             // own any buffer.
             let owned = || out.owned.clone().unwrap_or_else(|| sources.clone());
             held.extend(owned());
+            let has = |file: &&PathBuf| out.owned.as_ref().map_or_else(|| unit.may_own(file), |owned| owned.contains(*file));
+            compiled.add(unit, sources.iter().filter(has).cloned().collect(), told);
             match &out.checked {
                 Some(c) => report.checked.extend(c.iter().filter(|s| s.starts_with(root)).cloned()),
                 None => report.unchecked.extend(owned()),
@@ -204,6 +208,9 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
     if let Some(why) = libraries::not_found(&report.messages).or_else(|| libraries::not_found(&of_libraries)) {
         return Err(libraries_gone(&base, &manifest, why));
     }
+    let (waiting, stale) = compiled.stale(&libraries, &fresh, &variant, root);
+    report.waiting.extend(waiting);
+    report.stale = stale;
     report.unheld = sources.difference(&held).cloned().collect();
     report.unresolved = unresolved.into_iter().collect();
     Ok(SessionOutput { dir: session_dir.to_path_buf(), report })

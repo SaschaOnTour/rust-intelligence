@@ -114,6 +114,7 @@ impl IndexView {
         let is_unindexed = files.get(&asked.file).is_some_and(|moved| moved.is_unindexed);
         let is_new = in_macro.is_none() && (is_unindexed || (is_rename && question.is_none()));
         let named = if is_new { named_now() } else { None };
+        let is_known = matches!(named, Some(Ok(_)));
         let question = match named {
             Some(Ok(def)) => Some(about_def(msg, &def, &files, &world, ws)),
             Some(Err(_)) => None,
@@ -139,7 +140,8 @@ impl IndexView {
         if is_kept && (answer.value.is_err() || self.in_macros.files(ws, name, world.conv).is_empty()) {
             return answer.value;
         }
-        if is_unindexed && is_nothing(&answer.value) {
+        // An item that the index has can have its first uses in new text.
+        if is_unindexed && !is_known && is_nothing(&answer.value) {
             return self.uses_of_new(msg, &asked, (at, &text), answer.files, world, handler);
         }
         now(msg, (&asked, at, &text), &question, ws, answer, &world, &mut self.in_macros)

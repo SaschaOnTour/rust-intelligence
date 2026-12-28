@@ -14,6 +14,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Rename also checks functions, constants and statics that a glob brings into another module. An explicit import can hide a type while leaving a function of the same name visible, or vice versa.
 - Go to Definition from a closed file finds a declaration after edits to its line. If the editor opened a symlink, the result uses the open path and the line in the buffer.
 - Rename also refuses a name that a glob brings from text that is not indexed yet, or that only a `pub use a as Name` gives.
+- Find References and highlights, asked in a new file at an item that nothing used before, were empty.
 
 ## [0.6.1] - 2026-12-28
 

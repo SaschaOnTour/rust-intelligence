@@ -203,3 +203,20 @@ fn test_the_parameters_of_a_function() {
         assert!(linked_word(code, name, 1).is_empty(), "{name}");
     }
 }
+
+/// `#fields` in a pattern of a `quote!` is what a variable around it has, and declares none.
+#[test]
+fn test_a_pattern_in_a_quote_uses_the_variables_around_it() {
+    let code = "fn f(name: Ident) -> TokenStream {
+    let mut fields = quote!(a, b);
+    fields.extend(quote!(c));
+    quote! {
+        match self { Self::#name { #fields } => Some((#fields)), Some(#fields) => None, _ => None }
+        if let Self::#name(#fields, own) = self { own + #fields }
+    }
+}
+";
+    assert_eq!(linked_word(code, "fields", 0), occurrences(code, "fields", &[0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(linked_word(code, "fields", 2), occurrences(code, "fields", &[0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(linked_word(code, "own", 0), occurrences(code, "own", &[0, 1]));
+}

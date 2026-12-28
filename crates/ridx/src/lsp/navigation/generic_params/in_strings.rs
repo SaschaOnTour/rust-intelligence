@@ -13,7 +13,7 @@
 use super::{places, Kind, Places, Scope, Text};
 use crate::overlay::DocumentOverlay;
 use ridx_format::{format_string, raw_names, WorkspaceIndex};
-use ridx_syntax::{NodeId, SyntaxKind as K, Token, TokenKind as T};
+use ridx_syntax::{is_ident_continue_char, NodeId, SyntaxKind as K, Token, TokenKind as T};
 use std::ops::Range;
 
 impl Text<'_, '_> {
@@ -56,7 +56,7 @@ impl Text<'_, '_> {
     pub(super) fn in_strings(&self, (item, kind): (NodeId, Kind), name: &str) -> Vec<Range<usize>> {
         let of = |token: Token| -> Vec<Range<usize>> {
             let (text, start) = (token.text(self.tree.src), token.start as usize);
-            let is_whole = |at: &usize| !text[at + name.len()..].starts_with(|next: char| next.is_alphanumeric() || matches!(next, '_' | '\''));
+            let is_whole = |at: &usize| !text[at + name.len()..].starts_with(|next: char| is_ident_continue_char(next) || next == '\'');
             let found: Vec<Range<usize>> = match kind {
                 Kind::Type => format_string::names(text).into_iter().filter(|place| raw_names::of_token(&text[place.clone()]) == name).collect(),
                 Kind::Lifetime => text.match_indices(name).map(|(at, _)| at).filter(is_whole).map(|at| at..at + name.len()).collect(),

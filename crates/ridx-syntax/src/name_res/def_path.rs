@@ -60,7 +60,7 @@ pub(super) fn resolve_segments(
 ) -> PerNs {
     if segs.is_empty() {
         let target_mod = match anchor {
-            PathAnchor::CrateRoot => ModuleId::ROOT,
+            PathAnchor::CrateRoot => mod_tree.program_root(from_mod),
             PathAnchor::SelfMod => from_mod,
             PathAnchor::Super(n) => step_super(mod_tree, from_mod, n),
             _ => return PerNs::EMPTY,
@@ -70,7 +70,7 @@ pub(super) fn resolve_segments(
 
     let first = norm_ident(segs[0]);
     let (mut cur, start_idx) = match anchor {
-        PathAnchor::CrateRoot => (Container::LocalMod(ModuleId::ROOT), 0usize),
+        PathAnchor::CrateRoot => (Container::LocalMod(mod_tree.program_root(from_mod)), 0usize),
         PathAnchor::SelfMod => (Container::LocalMod(from_mod), 0usize),
         PathAnchor::Super(n) => (Container::LocalMod(step_super(mod_tree, from_mod, n)), 0usize),
         PathAnchor::ExternRoot => {
@@ -84,12 +84,12 @@ pub(super) fn resolve_segments(
                 let cont = if cid == map.krate { Container::LocalMod(ModuleId::ROOT) } else { Container::ExtMod(rdef) };
                 (cont, 1usize)
             } else {
-                (Container::LocalMod(ModuleId::ROOT), 0usize)
+                (Container::LocalMod(mod_tree.program_root(from_mod)), 0usize)
             }
         }
         PathAnchor::Bare => {
             if !map.edition.has_uniform_paths() && in_use_stmt {
-                (Container::LocalMod(ModuleId::ROOT), 0usize)
+                (Container::LocalMod(mod_tree.program_root(from_mod)), 0usize)
             } else {
                 let first_pns = lookup_first_bare_segment(map, mod_tree, from_mod, first);
                 if segs.len() == 1 {

@@ -73,15 +73,16 @@ impl Builder<'_, '_> {
             };
             let Some(inner) = self.attrs_of_file(file, st) else { continue };
             let of_parent = self.tree.modules[parent.0 as usize];
-            let mut flags = of_parent.flags & MOD_FLAG_NO_IMPLICIT_PRELUDE;
+            let program = sources.program_roots().contains(&file);
+            let mut flags = if program { super::mod_tree::MOD_FLAG_PROGRAM } else { of_parent.flags & MOD_FLAG_NO_IMPLICIT_PRELUDE };
             if inner.no_implicit_prelude {
                 flags |= MOD_FLAG_NO_IMPLICIT_PRELUDE;
             }
-            if place.len() == path.len() {
+            if place.len() == path.len() && !program {
                 flags |= MOD_FLAG_NON_MOD_RS;
             }
             self.scratch_dir.clear();
-            self.scratch_dir.push_str(place);
+            self.scratch_dir.push_str(if program { folder } else { place });
             let module = self.alloc_module(parent, file, of_parent.file, u32::MAX, 0, 0, &own_name, VisKind::Private, flags);
             self.tree.strays.push(file);
             self.in_flight_files.push(file);

@@ -81,6 +81,18 @@ impl<'a, 't> Builder<'a, 't> {
             self.tree.diagnostics.push(ModDiag::CyclicModFile { parent: parent_id, name: mod_name.to_string(), file: target_file });
             return;
         }
+        if !outer.macro_use && self.sources.program_roots().contains(&decl_file) && self.tree.strays.contains(&decl_file) {
+            // Reuse the original identity, including the type's impls, for an unambiguous file module.
+            let mut ids = self.tree.file_to_modules.iter().filter(|(f, id)| {
+                let m = &self.tree.modules[id.0 as usize];
+                *f == target_file && m.file == target_file && !m.is_inline() && m.flags & MOD_FLAG_MACRO_USE == 0
+            });
+            if let (Some(&(_, id)), None) = (ids.next(), ids.next()) {
+                let (name_start, name_end) = self.push_str(mod_name);
+                self.raw_edges.push((parent_id, super::mod_tree::ModChild { child: id, name_start, name_end, vis }));
+                return;
+            }
+        }
 
         let child_src = self.sources.file_text(target_file);
         let mut owned_child = None;

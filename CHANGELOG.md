@@ -15,6 +15,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Go to Definition from a closed file finds a declaration after edits to its line. If the editor opened a symlink, the result uses the open path and the line in the buffer.
 - Rename also refuses a name that a glob brings from text that is not indexed yet, or that only a `pub use a as Name` gives.
 - Find References and highlights, asked in a new file at an item that nothing used before, were empty.
+- A new test can use a shared module before the next index build. Go to Definition, Find References, Incoming Calls and Rename now follow its imports, including methods and fields.
 
 ## [0.6.1] - 2026-12-28
 

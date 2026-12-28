@@ -208,11 +208,12 @@ impl<'a, 's> FileResolver<'a, 's> {
         match s0.tok_kind {
             T::Crate => {
                 self.walk_segment_args(s0.seg_node, GlobalDefId::NONE);
-                let rt = local_mod_res_target(self.map, ModuleId::ROOT);
+                let root = self.mod_tree.program_root(self.cur_mod);
+                let rt = local_mod_res_target(self.map, root);
                 if let Some(r) = rt {
                     self.emit_ref(s0.start, s0.end, path_node, r, ctx, is_single);
                 }
-                return if is_single { rt } else { self.resolve_remaining_segments(path_node, StepState::LocalMod(ModuleId::ROOT), &segs[1..], ctx) };
+                return if is_single { rt } else { self.resolve_remaining_segments(path_node, StepState::LocalMod(root), &segs[1..], ctx) };
             }
             T::SelfKw if is_single && ctx == PathCtx::Expr => {
                 self.walk_segment_args(s0.seg_node, GlobalDefId::NONE);

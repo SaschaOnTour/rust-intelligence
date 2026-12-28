@@ -26,6 +26,7 @@ pub const MOD_FLAG_MACRO_USE: u8 = 1 << 3;
 /// Out-of-line `mod foo;` resolved to `<dir>/foo.rs` (Rust 2018 non-`mod.rs` layout):
 /// normal submodules search `<dir>/foo/`, whereas `#[path = "..."]` resolves from `<dir>/`.
 pub const MOD_FLAG_NON_MOD_RS: u8 = 1 << 4;
+pub(super) const MOD_FLAG_PROGRAM: u8 = 1 << 5;
 
 /// Compact 64-byte flat descriptor of one module inside [`ModuleTree::modules`].
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +110,20 @@ pub struct ModuleTree {
 }
 
 impl ModuleTree {
+    /// A new target shares the index of a sibling, but crate:: starts in the target.
+    pub(super) fn program_root(&self, mut id: ModuleId) -> ModuleId {
+        if !self.strays.is_empty() {
+            while id != ModuleId::ROOT && id != ModuleId::NONE {
+                let module = &self.modules[id.0 as usize];
+                if module.flags & MOD_FLAG_PROGRAM != 0 {
+                    return id;
+                }
+                id = module.parent;
+            }
+        }
+        ModuleId::ROOT
+    }
+
     /// Builds the module tree of `krate` starting at `root_file`, parsing each reached `.rs` file once.
     pub fn build(db: &dyn ItemDb, sources: &dyn SourceDb, krate: CrateId, root_file: FileId) -> Self {
         Self::build_cached(db, sources, krate, root_file, |_| None)

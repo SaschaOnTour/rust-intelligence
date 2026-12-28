@@ -166,3 +166,42 @@ fn only_the_nearest_function_body_owns_a_use() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn functions_that_are_written_in_the_calls_of_macros() {
+    let _lock = lock_indexer_test();
+    let src = "macro_rules! made { ($($a:tt)*) => { $($a)* }; }
+pub fn helper() {}
+pub fn outer() {
+    made! {
+        fn inner() { helper(); }
+    }
+    inner();
+}
+made! {
+    pub fn top() { helper(); }
+}
+pub struct S;
+made! {
+    impl S {
+        pub fn method(&self) { helper(); }
+    }
+}
+";
+    let Some(mut s) = Sample::of("ridx_written_callers", &[("Cargo.toml", "[package]\nname='written'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", src)]) else { return };
+    for edited in [false, true] {
+        if edited {
+            s.edit("src/lib.rs", src.replace("{ helper", "{   helper"));
+        }
+        for (name, is_incoming, want) in [
+            ("helper", true, &["inner", "method", "top"][..]),
+            ("inner", false, &["helper"][..]),
+            ("top", false, &["helper"][..]),
+            ("method", false, &["helper"][..]),
+            ("outer", false, &["inner"][..]),
+        ] {
+            let got = edges(&mut s, name, is_incoming).into_iter().map(|edge| edge.0).collect::<Vec<_>>();
+            assert_eq!(got, want, "edited={edited} {name} incoming={is_incoming}");
+        }
+    }
+}

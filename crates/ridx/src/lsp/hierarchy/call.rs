@@ -116,7 +116,7 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
         let file_lines: Vec<&str> = content.lines().collect();
         let tree = ridx_syntax::parse(&content);
         let mut functions = FunctionsOf::new(ws, r_str, &tree);
-        let args = super::value_use::Arguments::new();
+        let args = super::value_use::Arguments::default();
         let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&content));
         for r in refs {
             let span = r.span;
@@ -153,7 +153,7 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
                 "end": { "line": span.end_line().saturating_sub(1), "character": ec }
             });
 
-            let owner = match super::value_use::owner_position(&tree, &starts, span.start_line(), span.start_col()) {
+            let owner = match super::value_use::owner_position(&tree, &starts, (span.start_line(), span.start_col()), &args) {
                 Some(super::value_use::Owner::Function(l, c)) => Some((l, c)),
                 Some(super::value_use::Owner::Indexed) => None,
                 None => continue,
@@ -275,10 +275,10 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
 
     let mut outgoing = Vec::new();
     let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&doc_text));
-    let args = super::value_use::Arguments::new();
+    let args = super::value_use::Arguments::default();
     let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&doc_text));
     let functions = super::value_use::indexed_functions(ws, &file, start_line, end_line);
-    let caller = std::cell::LazyCell::new(|| super::value_use::requested_function(&tree, &starts, item));
+    let caller = std::cell::LazyCell::new(|| super::value_use::requested_function(&tree, &starts, item, &args));
 
     for line_idx in start_line.saturating_sub(1)..end_line.min(lines.len() as u32) {
         let line_num = line_idx + 1;
@@ -307,7 +307,7 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
                 continue;
             }
             let (start_col, end_col) = raw_names::columns(line_str, &token);
-            if caller.is_some_and(|node| super::value_use::body_owner(&tree, starts[line_idx as usize] + token.start) != Some(node)) {
+            if caller.is_some() && args.written.around(&tree, starts[line_idx as usize] + token.start) != *caller {
                 continue;
             }
             if !is_call && (!functions.contains(&(line_num, start_col)) || !is_value(&tree, starts[line_idx as usize] + token.start, &args)) {

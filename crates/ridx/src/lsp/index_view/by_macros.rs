@@ -162,6 +162,7 @@ impl IndexView {
             let Some(indexed) = Indexed::of(ws, &file, &files, world.conv) else { continue };
             let with = changed_with(ws, (&file, &indexed), &indexed.renamed((uri, edits)), (&marks, new_name.trim_start_matches("r#")));
             for (def, name) in with.made {
+                super::taken::generated(ws, &def, &name, world.ov)?;
                 // One of its uses can be gone by now.
                 let there = ws.places_of_made(&def).find_map(|place| {
                     let there = name_of(&place.resolved_path());

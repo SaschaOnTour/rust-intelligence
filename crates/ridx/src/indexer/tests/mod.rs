@@ -186,6 +186,7 @@ mod shared_names_tests;
 mod shared_text_tests;
 pub mod snapshot_tests;
 pub mod std_name_tests;
+mod taken_tests;
 mod through_crates_tests;
 mod twins_tests;
 mod two_traits_tests;

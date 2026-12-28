@@ -44,6 +44,7 @@ impl IndexView {
         self.follow_paths(&mut found, &Lines::default(), &mut world)?;
         self.check_manifests(&found.value, &world)?;
         self.check_new_programs(msg, &found.value, &mut world)?;
+        super::taken::check(self, msg, &found.value, &mut world)?;
         Ok(found.value)
     }
 

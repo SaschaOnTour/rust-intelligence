@@ -80,15 +80,18 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
                 return false;
             }
         }
-        if r.target_def_id() == u32::MAX {
-            return true;
-        }
-        let Some(def) = self.find_definition_by_id_under_path(r.target_def_id(), path) else {
-            return true;
-        };
-        let (span, def_span) = (r.span(), def.span());
-        let def_end_valid = (def_span.end_line(), def_span.end_col()) >= (def_span.start_line(), def_span.start_col());
-        !(def_end_valid && span_strictly_inside(&def_span, &span))
+        !self.is_around_target(r)
+    }
+
+    /// Whether the span of `r` is that of the item or the file that defines its target.
+    pub(crate) fn is_around_target(&self, r: &RefEntry) -> bool {
+        let path = self.get_str(r.target_path_offset());
+        let def = Some(r.target_def_id()).filter(|&id| id != u32::MAX).and_then(|id| self.find_definition_by_id_under_path(id, path));
+        def.is_some_and(|def| {
+            let (span, def_span) = (r.span(), def.span());
+            let def_end_valid = (def_span.end_line(), def_span.end_col()) >= (def_span.start_line(), def_span.start_col());
+            def_end_valid && span_strictly_inside(&def_span, &span)
+        })
     }
 
     /// True when the span of `r` can contain a definition's name span: a span over more than one

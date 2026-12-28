@@ -114,6 +114,8 @@ pub struct DocumentOverlay {
     pub(crate) opaque: Vec<(usize, usize)>,
     /// See [`DocumentOverlay::macro_args`].
     macro_args: std::sync::OnceLock<macro_args::MacroArgs>,
+    /// Where the text has types, by the first byte of each path, once a variable was asked about.
+    types: std::sync::OnceLock<Vec<usize>>,
     /// Incremental dirty-function tracker and local type inference cache (`Checkbox 4.1`).
     pub dirty_tracker: ridx_syntax::ty_infer::DirtyFileTracker,
     /// This opening of the document, never reused: a build of the buffer before a close is not of one opened again.
@@ -156,6 +158,7 @@ impl DocumentOverlay {
             scopes: Vec::new(),
             opaque: Vec::new(),
             macro_args: Default::default(),
+            types: Default::default(),
             dirty_tracker: DirtyFileTracker::new(),
             instance: next_instance(),
         };
@@ -188,6 +191,7 @@ impl DocumentOverlay {
             scopes: Vec::new(),
             opaque: Vec::new(),
             macro_args: Default::default(),
+            types: Default::default(),
             dirty_tracker,
             instance: next_instance(),
         };
@@ -220,6 +224,7 @@ impl DocumentOverlay {
             scopes: Vec::new(),
             opaque: Vec::new(),
             macro_args: Default::default(),
+            types: Default::default(),
             dirty_tracker,
             instance: next_instance(),
         };
@@ -337,6 +342,7 @@ impl DocumentOverlay {
         self.symbols = parser.symbols;
         self.opaque = parser.opaque;
         self.macro_args = Default::default();
+        self.types = Default::default();
 
         // 3. Incrementally reparse CST and infer only modified function bodies (Checkbox 4.1)
         if self.dirty_tracker.has_baseline() {

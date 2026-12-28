@@ -96,7 +96,7 @@ impl Files<'_> {
         let is_in_text = byte.and_then(|byte| Some((byte, token_at(tokens, byte as u32)?))).is_some_and(|(byte, at)| {
             let token = tokens[at];
             let is_argument = || format_string::names(token.text(source)).into_iter().any(|name| token.range().start + name.start == byte);
-            token.range().start < byte && holds_text(token.kind) && (!is_code(source, tokens, at) || is_argument())
+            token.range().start < byte && holds_text(token.kind) && !source[byte..].starts_with("r#") && (!is_code(source, tokens, at) || is_argument())
         });
         let written = if is_in_text { bare.unwrap_or(text) } else { &*code };
         (written != text).then(|| written.to_string())

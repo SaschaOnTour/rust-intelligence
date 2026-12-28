@@ -254,6 +254,11 @@ fn parts_of(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<Part> {
     found
 }
 
+/// The names of the fields and variants of the type `item`, each with the byte that the variant starts at which a field is in.
+pub(crate) fn names_in(tree: &SyntaxTree<'_>, item: NodeId) -> impl Iterator<Item = (DefKind, Option<usize>, Range<usize>)> {
+    parts_of(tree, item).into_iter().map(|part| (part.kind, part.variant, part.name))
+}
+
 /// The names of the variants of `item`, an enum.
 pub(crate) fn variants_of(tree: &SyntaxTree<'_>, item: NodeId) -> impl Iterator<Item = Range<usize>> {
     parts_of(tree, item).into_iter().filter(|part| part.kind == DefKind::Variant).map(|part| part.name)

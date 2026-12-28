@@ -12,6 +12,7 @@
 
 use super::hir_visitor::literal_variant;
 use super::*;
+use rustc_span::Ident;
 
 impl<'tcx> HirVisitor<'tcx> {
     pub(crate) fn note_pattern(&mut self, pat: &'tcx hir::Pat<'tcx>) {
@@ -33,19 +34,19 @@ impl<'tcx> HirVisitor<'tcx> {
             // `Self::SetTrue =>`, `Self::Command(_) =>`: a type-relative path resolved by typeck (a
             // resolved path is a ref through `visit_path`).
             hir::PatKind::Expr(hir::PatExpr { kind: hir::PatExprKind::Path(qpath @ hir::QPath::TypeRelative(_, segment)), hir_id, .. }) => {
-                self.note_name_in_pattern(segment.ident.span, typeck.qpath_res(qpath, *hir_id));
+                self.note_name_in_pattern(segment.ident, typeck.qpath_res(qpath, *hir_id));
             }
             hir::PatKind::TupleStruct(ref qpath @ hir::QPath::TypeRelative(_, segment), ..) => {
-                self.note_name_in_pattern(segment.ident.span, typeck.qpath_res(qpath, pat.hir_id));
+                self.note_name_in_pattern(segment.ident, typeck.qpath_res(qpath, pat.hir_id));
             }
             hir::PatKind::Struct(ref qpath, fields, _) => {
                 if let hir::QPath::TypeRelative(_, segment) = qpath {
-                    self.note_name_in_pattern(segment.ident.span, typeck.qpath_res(qpath, pat.hir_id));
+                    self.note_name_in_pattern(segment.ident, typeck.qpath_res(qpath, pat.hir_id));
                 }
                 if let Some(variant) = typeck.pat_ty(pat).ty_adt_def().and_then(|adt| literal_variant(adt, typeck.qpath_res(qpath, pat.hir_id))) {
                     for f in fields {
                         if let Some(def) = variant.fields.iter().find(|it| it.name == f.ident.name) {
-                            self.note_name_in_pattern(f.ident.span, Res::Def(self.tcx.def_kind(def.did), def.did));
+                            self.note_name_in_pattern(f.ident, Res::Def(self.tcx.def_kind(def.did), def.did));
                             self.note_variable_of_field(f.pat, def.did);
                         }
                     }
@@ -55,12 +56,13 @@ impl<'tcx> HirVisitor<'tcx> {
         }
     }
 
-    /// What a macro's body names in a pattern is recorded there, and is no use where the macro is called.
-    fn note_name_in_pattern(&mut self, span: Span, res: Res) {
-        if span.from_expansion() {
-            self.note_in_macro(span, res, true);
+    /// What a macro's body names in a pattern is recorded there, and is no use where the macro is called. Of a macro that is not edited it is recorded there too.
+    fn note_name_in_pattern(&mut self, named: Ident, res: Res) {
+        let name = res.opt_def_id().and_then(|did| self.tcx.opt_item_name(did));
+        if named.span.from_expansion() && !name.is_some_and(|name| self.is_by_macro(named, name)) {
+            self.note_in_macro(named.span, res, true);
         } else {
-            self.add_ref_from_res(span, res);
+            self.add_ref_from_res(named, res);
         }
     }
 }

@@ -242,3 +242,25 @@ impl Archetype {
     let after = handle_definition(&req, None, &mgr, &mut conv);
     assert_eq!(after, before);
 }
+
+/// `bool` in `&bool` is the type, whatever a parameter is called.
+#[test]
+fn a_variable_that_is_called_like_its_type() {
+    let text = "fn not(bool: &bool, all: Vec<bool>) -> [bool; 2] {\n    let u8: u8 = bool as u8;\n    [!*bool, u8 == all.len() as u8]\n}\n";
+    let document = DocumentOverlay::parse_detached(text.to_string());
+    let places = |line: u32, col: u32| -> Vec<(u32, u32)> { document.find_local_binding_references(line, col).into_iter().map(|(line, col, ..)| (line, col)).collect() };
+    for (line, col) in [(1, 8), (2, 18), (3, 8)] {
+        assert_eq!(places(line, col), [(1, 8), (2, 18), (3, 8)]);
+    }
+    assert_eq!(places(2, 9), [(2, 9), (3, 14)]);
+    for (line, col) in [(1, 15), (1, 30), (2, 13), (2, 26), (3, 34)] {
+        assert_eq!(places(line, col), [], "{line}:{col}");
+        assert!(document.find_definition_at(line, col).is_none(), "{line}:{col}");
+    }
+    // The places are those of the text of now.
+    let mut document = DocumentOverlay::new("file:///test.rs", "/test.rs", 1, text.to_string());
+    assert_eq!(document.find_local_binding_references(1, 8).len(), 3);
+    document.update(2, text.replace("fn not", "fn is_not"));
+    let places: Vec<u32> = document.find_local_binding_references(1, 11).into_iter().map(|(_, col, ..)| col).collect();
+    assert_eq!(places, [11, 18, 8]);
+}

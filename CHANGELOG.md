@@ -8,7 +8,11 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 - `ridx scip` writes what the hover shows of an item as its `signature_documentation` (`pub fn total(side: Side) -> u32`), and for each local variable or parameter the file names a `SymbolInformation` with its type (`let sum: u32`, `side: Side`). A local nothing uses has no occurrence in the file and gets none. A tool that reads the type of a value from the file had nothing to read: rustqual's check for fields nobody reads did not see a value compared with `==` or `contains`, and reported seven fields that `PartialEq` reads in a workspace of 200 crates.
 
-- A name in the string of an attribute is a use of its item: `make` in `#[serde(default = "make")]`, `hex` in `#[serde(with = "helpers::hex")]`, `path` in `#[error("no file {path}")]` of `thiserror`, in `#[snafu(display("no file {path}"))]` and in the doc comments that `displaydoc` reads. Find References, highlights and code lenses count it, Go to Definition and hover answer there, and a rename changes it. A function that only an attribute names had "0 references", and the code did not compile after a rename.
+- A name in the string of an attribute is a use of its item: `make` in `#[serde(default = "make")]`, `hex` in `#[serde(with = "helpers::hex")]`, `path` in `#[error("no file {path}")]` of `thiserror`, in `#[snafu(display("no file {path}"))]` and in the doc comments that `displaydoc` reads. So is a type parameter in `#[serde(bound = "T: Serialize")]`. Find References, highlights and code lenses count it, Go to Definition and hover answer there, and a rename changes it. A function that only an attribute names had "0 references", and the code did not compile after a rename.
+
+- A rename changes the names that a macro makes of the renamed one. With `Channel` renamed to `Pipe` the uses of `ChannelBuilder` become `PipeBuilder`, `is_red()` follows the variant `Red`, `with_size()` the field `size`, and `OpenSnafu` the struct `OpenError`. The index has the items that a derive, an attribute or a macro call declares, and the other names at the place tell what each was made of. Tried with `bon`, `clap`, `derive_builder`, `derive_more`, `enum-as-inner`, `paste`, `snafu`, `strum` and `typed-builder`.
+
+- An item can be declared in a string: `Maker` in `#[builder(name = "Maker")]` of `derive_builder`. Go to Definition leads to the name in the string, and a rename changes it there and where it is used.
 
 ### Changed
 
@@ -16,6 +20,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- A rename is refused when a macro has the name in its own code. A derive that writes `impl draw::Draw for Square` has the name of the trait, of its methods and of all that these call, and goes on writing them. The rename changed the rest, and the code did not compile. The message has the line where the macro is called. The code of a `macro_rules!` and of a derive in the workspace is renamed.
+- A rename of a module changes its name in front of a macro: `tools::made!()`, `#[tools::same]` and `#[derive(tools::Empty)]`. It left these.
+- A parameter with the name of its type, `fn not(bool: &bool) -> bool`. A rename of it changed the types too.
 - A rename of a variable that a pattern declares by the name of a field, asked at a use of it. In `if let Shape::Rect { w, .. } = shape`, `while let`, `for` and `matches!` the pattern became `Shape::Rect { width, .. }`, and the code did not compile. It becomes `Shape::Rect { w: width, .. }`.
 - In a function under `#[tokio::test]` the first word of the last statement stands for what the text has there. Go to Definition, hover and a rename took it for the code that the attribute puts at this place, and led into Tokio.
 - A field in a struct with a derive that reads it into a variable of its name, as that of `clap` does. Asked where the field is declared, references gave none and a rename changed the declaration alone. So it was with a struct that a derive makes a `ConfigBuilder` of.

@@ -25,6 +25,10 @@ pub struct RenameWorkspaceCache {
     pub cargo_targets: CargoWorkspaceTargets,
     /// Short associated item name -> `(reader_idx, ref_idx)` across workspace shards.
     pub assoc_refs_by_name: HashMap<String, Vec<(u32, u32)>>,
+    /// The same for those that the code of macros names, without the items of the standard library.
+    pub assoc_refs_by_macros: HashMap<String, Vec<(u32, u32)>>,
+    /// Name -> `(reader_idx, def_idx)` of the associated items that the code of macros declares in the same way.
+    pub assoc_defs_by_macros: HashMap<String, Vec<(u32, u32)>>,
     /// Uppercase-starting short path segment -> deduplicated `(reader_idx, file_id)` pairs referencing it.
     pub trait_ref_files_by_short: HashMap<String, Vec<(u32, u32)>>,
     /// Short identifier names that participate in at least one dual-bound macro call-site token (`M2`).
@@ -45,6 +49,12 @@ pub struct RenameWorkspaceCache {
     pub unindexed_targets: Vec<ParsedUnindexedTarget>,
     /// Identifier token -> indices into `unindexed_targets`.
     pub unindexed_ident_map: HashMap<String, Vec<usize>>,
+}
+
+/// Whether the associated item with the path `path` is one of the standard library, or implements that.
+fn is_of_std(path: &str) -> bool {
+    let of = super::navigation::qualified_path::extract_impl_trait(path).unwrap_or(path);
+    matches!(super::navigation::qualified_path::extract_root_crate(of), "core" | "alloc" | "std")
 }
 
 type CacheKey = (u64, u64, usize);
@@ -131,6 +141,8 @@ impl RenameWorkspaceCache {
     fn build(ws: &WorkspaceIndex) -> Self {
         let cargo_targets = CargoWorkspaceTargets::discover(ws);
         let mut assoc_refs_by_name: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+        let mut assoc_refs_by_macros: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+        let mut assoc_defs_by_macros: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut trait_ref_files_by_short: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
         let mut dual_bound_short_names: HashSet<String> = HashSet::new();
         let mut ws_trait_short_names: HashSet<String> = HashSet::new();
@@ -142,6 +154,12 @@ impl RenameWorkspaceCache {
                 continue;
             }
             let cname = reader.crate_name();
+            for (number, own) in reader.definitions().iter().enumerate().filter(|(_, own)| own.is_by_macro()) {
+                let is_assoc = matches!(DefKind::from(own.kind), DefKind::AssocFn | DefKind::AssocTy | DefKind::AssocConst);
+                if is_assoc && !is_of_std(reader.get_str(own.path_offset())) {
+                    assoc_defs_by_macros.entry(reader.get_str(own.name_offset()).to_string()).or_default().push((i as u32, number as u32));
+                }
+            }
             let refs = reader.references();
             let mut span_name_refs: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
             for (r_idx, r) in refs.iter().enumerate() {
@@ -157,6 +175,10 @@ impl RenameWorkspaceCache {
                 }
                 if matches!(r_kind, DefKind::AssocFn | DefKind::AssocTy | DefKind::AssocConst) && reader.is_name_reference(r) && !short.is_empty() {
                     assoc_refs_by_name.entry(short.to_string()).or_default().push((i as u32, r_idx as u32));
+                }
+                let is_of_macro = matches!(r_kind, DefKind::AssocFn | DefKind::AssocTy | DefKind::AssocConst) && r.is_by_macro();
+                if is_of_macro && !is_of_std(tp) && !reader.is_around_target(r) {
+                    assoc_refs_by_macros.entry(short.to_string()).or_default().push((i as u32, r_idx as u32));
                 }
                 let sp = r.span();
                 if !short.is_empty()
@@ -314,6 +336,8 @@ impl RenameWorkspaceCache {
         Self {
             cargo_targets,
             assoc_refs_by_name,
+            assoc_refs_by_macros,
+            assoc_defs_by_macros,
             trait_ref_files_by_short,
             dual_bound_short_names,
             ws_trait_short_names,

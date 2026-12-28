@@ -12,6 +12,7 @@
 
 use super::edited_questions_tests::Edited;
 use super::lock_indexer_test;
+use super::macro_sources::READ;
 use super::names_of_others_tests::WITH_MACROS;
 use super::uses_left_out_tests::{assert_renamed_in, places, project_with};
 use crate::lsp::protocol::uri_to_path;
@@ -19,95 +20,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// `#[derive(Read)]` for a struct with fields. The string of `#[code("…")]` is an expression, as those of `serde` are. The names in that of `#[shown("…{name}")]` and
-/// in a comment are variables that have the place of all of it, as with `thiserror` and `displaydoc`, and those of `#[told("…{name}")]` are where the derive is, as
-/// with `snafu`.
-const READ: &str = "use proc_macro::{Delimiter, Group, Ident, Literal, Span, TokenStream, TokenTree};
-fn at(span: Span, code: TokenStream) -> TokenStream {
-    let set = |token: TokenTree| match token {
-        TokenTree::Group(group) => {
-            let mut group = Group::new(group.delimiter(), at(span, group.stream()));
-            group.set_span(span);
-            group.into()
-        }
-        mut token => {
-            token.set_span(span);
-            token
-        }
-    };
-    code.into_iter().map(set).collect()
-}
-// What a macro gives as `$code` is in a group of its own.
-fn string(of: TokenStream) -> Option<Literal> {
-    match of.into_iter().next()? {
-        TokenTree::Literal(text) => Some(text),
-        TokenTree::Group(group) => string(group.stream()),
-        _ => None,
-    }
-}
-fn strings(item: TokenStream, all: &mut Vec<(String, Literal)>) {
-    let tokens: Vec<TokenTree> = item.into_iter().collect();
-    for (number, token) in tokens.iter().enumerate() {
-        let TokenTree::Group(group) = token else { continue };
-        let is_attribute = number > 0 && tokens[number - 1].to_string() == \"#\";
-        let inside: Vec<TokenTree> = group.stream().into_iter().collect();
-        match &inside[..] {
-            [name, TokenTree::Group(of)] if is_attribute => all.extend(string(of.stream()).map(|text| (name.to_string(), text))),
-            [name, _, TokenTree::Literal(text)] if is_attribute => all.push((name.to_string(), text.clone())),
-            _ => strings(group.stream(), all),
-        }
-    }
-}
-fn names(text: &str) -> impl Iterator<Item = &str> {
-    text.split('{').skip(1).filter_map(|rest| rest.split(['}', ':']).next()).filter(|name| !name.is_empty())
-}
-fn ident(name: &str, span: Span) -> TokenStream {
-    let raw = name == \"type\";
-    TokenTree::Ident(if raw { Ident::new_raw(name, span) } else { Ident::new(name, span) }).into()
-}
-#[proc_macro_derive(Read, attributes(code, shown, told))]
-pub fn read(item: TokenStream) -> TokenStream {
-    let all: Vec<TokenTree> = item.clone().into_iter().collect();
-    let name = all.iter().skip_while(|token| token.to_string() != \"struct\").nth(1).unwrap().clone();
-    let Some(TokenTree::Group(body)) = all.last() else { panic!(\"a struct\") };
-    let tokens: Vec<TokenTree> = body.stream().into_iter().collect();
-    let code = |text: &str| text.parse::<TokenStream>().unwrap();
-    let mut fields = TokenStream::new();
-    for two in tokens.windows(2).filter(|two| two[1].to_string() == \":\") {
-        fields.extend([two[0].clone()]);
-        fields.extend(code(\",\"));
-    }
-    let mut inside = code(\"let Self\");
-    inside.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-    inside.extend(code(\"= self;\"));
-    let mut found = Vec::new();
-    strings(item, &mut found);
-    for (kind, literal) in found {
-        let text = literal.to_string().replace(\"\\\\\\\"\", \"\\\"\");
-        let mut read = Vec::new();
-        match &kind[..] {
-            \"code\" => read.push(at(literal.span(), code(&text[1..text.len() - 1]))),
-            \"told\" => read.extend(names(&text).map(|name| ident(name, Span::call_site()))),
-            \"shown\" | \"doc\" => read.extend(names(&text).map(|name| ident(name, literal.span()))),
-            _ => {}
-        }
-        for value in read {
-            inside.extend(code(\"let _ =\"));
-            inside.extend(value);
-            inside.extend(code(\";\"));
-        }
-    }
-    let mut made = code(\"#[automatically_derived] #[allow(unused_variables)] impl\");
-    made.extend([name]);
-    let mut method = code(\"pub fn read(&self)\");
-    method.extend([TokenTree::Group(Group::new(Delimiter::Brace, inside))]);
-    made.extend([TokenTree::Group(Group::new(Delimiter::Brace, method))]);
-    made
-}
-";
-
 /// Renames each of `names` at all of its places, and once more with a new line on top of each file, which is open then.
-fn assert_renamed_twice(e: &mut Edited, files: &[(PathBuf, String)], names: &[&str]) {
+pub(super) fn assert_renamed_twice(e: &mut Edited, files: &[(PathBuf, String)], names: &[&str]) {
     let is_asked = |file: &Path| !file.ends_with(Path::new("macros").join("src").join("lib.rs"));
     assert_renamed_in(e, files, is_asked, names.iter().copied());
     let edited: Vec<(PathBuf, String)> =
@@ -199,20 +113,87 @@ fn one_item_by_two_ways_in_a_string() {
     assert_renamed_twice(&mut e, &files, &["make"]);
 }
 
-/// A format string has the names without `r#`, and code has them with it.
+/// The text does not tell which of them each is.
+#[test]
+fn two_methods_behind_values_in_a_string() {
+    let _lock = lock_indexer_test();
+    let lib = "pub struct One;\nimpl One {\n    pub fn made(&self) -> u32 {\n        1\n    }\n}\npub struct Two;\nimpl Two {\n    pub fn made(&self) -> u32 {\n        2\n    }\n}\n#[derive(macros::Read)]\npub struct Size {\n    #[code(\"One.made() + Two.made()\")]\n    pub wide: u32,\n}\n";
+    let Some((mut e, files)) = project_with("ridx_methods_in_strings", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", READ)]) else { return };
+    let answer = e.ask("textDocument/references", &files[0].0, "pub fn ma|de(&self) -> u32 {\n        1", json!({ "context": { "includeDeclaration": false } }));
+    assert_eq!(answer["result"], json!([]), "{answer}");
+}
+
+/// A format string has the names without `r#`, and code has them with it, as those of a macro that reads the braces itself.
 #[test]
 fn a_raw_name_in_the_string_of_an_attribute() {
     let _lock = lock_indexer_test();
-    let lib = "pub fn made() -> u32 {\n    1\n}\n#[derive(macros::Read)]\n#[shown(\"{type} of {plain}\")]\npub struct Size {\n    #[code(\"made()\")]\n    pub r#type: u32,\n    pub plain: u32,\n}\n";
+    let lib = "pub fn made() -> u32 {\n    1\n}\n#[derive(macros::Read)]\n#[shown(\"{type} of {plain}\")]\npub struct Size {\n    #[code(\"made()\")]\n    pub r#type: u32,\n    pub plain: u32,\n}\n#[derive(macros::Read)]\n#[shown(\"{r#type:?}\")]\npub struct Raw {\n    pub(crate) r#type: u32,\n}\n";
     let Some((mut e, files)) = project_with("ridx_raw_in_strings", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", READ)]) else { return };
     let file = files[0].0.clone();
     for mark in ["pub r#ty|pe", "{ty|pe}"] {
-        assert_eq!(e.renamed(&file, mark, "kind")[&file], lib.replace("r#type", "kind").replace("{type}", "{kind}"), "{mark}");
+        assert_eq!(e.renamed(&file, mark, "kind")[&file], lib.replace("pub r#type", "pub kind").replace("{type}", "{kind}"), "{mark}");
+    }
+    for mark in ["pub(crate) r#ty|pe", "{r#ty|pe"] {
+        for new in ["kind", "r#mod"] {
+            assert_eq!(e.renamed(&file, mark, new)[&file], lib.replace("pub(crate) r#type", &format!("pub(crate) {new}")).replace("{r#type", &format!("{{{new}")), "{mark}");
+        }
     }
     assert_eq!(e.renamed(&file, "pub pl|ain", "r#mod")[&file], lib.replace("pub plain", "pub r#mod").replace("{plain}", "{mod}"));
     assert_eq!(e.renamed(&file, "fn ma|de", "r#mod")[&file], lib.replace("made", "r#mod"));
     let hover = e.ask("textDocument/hover", &file, "{ty|pe}", json!({}));
     assert!(hover["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("r#type: u32")), "{hover}");
+}
+
+/// The string of `#[limits("…")]` is what stands behind `where`, as with `serde`. Of that of `#[title("…")]` the index has nothing.
+#[test]
+fn a_type_parameter_in_the_string_of_an_attribute() {
+    let _lock = lock_indexer_test();
+    let macros = "use proc_macro::{Group, TokenStream, TokenTree};
+fn at(span: proc_macro::Span, code: TokenStream) -> TokenStream {
+    code.into_iter().map(|mut token| { token.set_span(span); token }).collect()
+}
+#[proc_macro_derive(Bound, attributes(limits, title))]
+pub fn bound(item: TokenStream) -> TokenStream {
+    let all: Vec<TokenTree> = item.into_iter().collect();
+    let inside = |of: &Group| of.stream().into_iter().nth(1).and_then(|of| if let TokenTree::Group(of) = of { of.stream().into_iter().next() } else { None });
+    let mut limits = TokenStream::new();
+    for token in &all {
+        let TokenTree::Group(attribute) = token else { continue };
+        let is_it = attribute.stream().into_iter().next().is_some_and(|name| name.to_string() == \"limits\");
+        if let Some(text) = inside(attribute).filter(|_| is_it) {
+            limits = at(text.span(), text.to_string().trim_matches('\"').parse().unwrap());
+        }
+    }
+    let of = all.iter().position(|token| token.to_string() == \"struct\").unwrap();
+    let mut made: TokenStream = \"impl\".parse().unwrap();
+    made.extend(all[of + 2..of + 5].to_vec());
+    made.extend(all[of + 1..of + 5].to_vec());
+    made.extend(\"where\".parse::<TokenStream>().unwrap());
+    made.extend(limits);
+    made.extend(\"{ pub fn made() {} }\".parse::<TokenStream>().unwrap());
+    made
+}
+";
+    let lib = "#[derive(macros::Bound)]
+#[limits(\"«One»: Copy + Into<Vec<«One»>>, u8: Into<«One»>\")]
+#[title(\"the One of {«One»}\")]
+pub struct Plan<«One»> {
+    pub of: Vec<«One»>,
+}
+pub struct One;
+impl<One> Plan<One> {
+    pub fn all(&self) -> &[One] {
+        &self.of
+    }
+}
+";
+    let Some((mut e, files)) = project_with("ridx_parameter_in_strings", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", macros)]) else { return };
+    assert_renamed_twice(&mut e, &files, &["One"]);
+    // The string of `#[limits("…")]` is code, and that of `#[title("…")]` has a format.
+    let file = files[0].0.clone();
+    e.edit(&file, &super::new_item_tests::with_name(lib, "", ""));
+    let renamed = e.renamed(&file, "pub struct Plan<On|e>", "r#type");
+    assert!(renamed[&file].contains("#[limits(\"r#type: Copy") && renamed[&file].contains("of {type}\")"), "{}", renamed[&file]);
 }
 
 #[test]

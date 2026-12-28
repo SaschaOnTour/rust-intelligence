@@ -125,6 +125,7 @@ pub struct IndexWriter {
     generation: Option<String>,
     file_hashes: HashMap<String, u64>,
     reexport_indices: HashSet<u32>,
+    by_macros: HashSet<u32>,
 }
 
 impl IndexWriter {
@@ -161,6 +162,7 @@ impl IndexWriter {
             generation: None,
             file_hashes: HashMap::new(),
             reexport_indices: HashSet::new(),
+            by_macros: HashSet::new(),
         };
         // Offset 0 is reserved for empty string
         writer.string_pool.push(0);
@@ -297,13 +299,16 @@ impl IndexWriter {
     }
 
     pub fn add_reference(&mut self, r: RawReference) {
-        self.add_reference_as(r, Written::Unknown);
+        self.add_reference_as(r, Written::Unknown, false);
     }
 
-    /// Adds a reference whose text is `written`.
-    pub fn add_reference_as(&mut self, r: RawReference, written: Written) {
+    /// Adds a reference whose text is `written`. `is_by_macro`: see [`RefEntry::is_by_macro`].
+    pub fn add_reference_as(&mut self, r: RawReference, written: Written, is_by_macro: bool) {
         let file_id = self.ref_ids.file(&r.file);
-        let entry = self.reference_entry(file_id, &r, written);
+        let mut entry = self.reference_entry(file_id, &r, written);
+        if is_by_macro {
+            entry.set_by_macro();
+        }
         self.references.push(entry);
     }
 

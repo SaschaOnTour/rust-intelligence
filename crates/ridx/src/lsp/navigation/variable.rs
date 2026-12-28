@@ -12,11 +12,13 @@
 //! of items (see [`generic_params`](super::generic_params)).
 
 use super::declared::line_of;
+use super::generic_params::in_strings;
 use super::{conditional_lets, generic_params};
 use crate::overlay::macro_args::Argument;
 use crate::overlay::query::Known;
 use crate::overlay::{DocumentOverlay, OverlaySymbol};
 use ridx_format::{raw_names, ResolvedDefinition, WorkspaceIndex};
+use ridx_syntax::SyntaxKind;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -50,7 +52,9 @@ pub(in crate::lsp) fn places_in_text(ws: Option<&WorkspaceIndex>, document: &Doc
         let (all, also_declared) = with_others(ws, document, all, declared);
         return InText { all, declared, also_declared };
     }
-    let Some(found) = generic_params::places(&document.text, document.line_char_col_to_byte(line, col)) else { return InText::default() };
+    let at = document.line_char_col_to_byte(line, col);
+    let Some(found) = generic_params::places(&document.text, at).or_else(|| in_strings::known_at(ws, document, at)) else { return InText::default() };
+    let found = in_strings::with_known(ws, document, found);
     let start = |place: &Range<usize>| document.byte_to_char_line_col(place.start);
     let span = |place: &Range<usize>| {
         let (line, col) = start(place);
@@ -139,6 +143,14 @@ impl Known for Indexed<'_> {
     }
 }
 
+/// Whether the name at a line and a column of `document` is that of a parameter of a function.
+fn is_parameter(document: &DocumentOverlay, (line, col): (u32, u32)) -> bool {
+    let tree = ridx_syntax::parse(&document.text);
+    let node = tree.covering(document.line_char_col_to_byte(line, col));
+    let mut around = std::iter::once(node).chain(tree.ancestors(node));
+    around.any(|node| tree.kind(node) == SyntaxKind::ParamList)
+}
+
 /// Whether the file of `def` declares it now, as far as `document` and the files on disk tell.
 fn is_still_declared(def: &ResolvedDefinition<'_>, document: &DocumentOverlay) -> bool {
     let file = def.resolved_path();
@@ -157,6 +169,8 @@ pub(in crate::lsp) fn variable_places(ws: Option<&WorkspaceIndex>, document: &Do
         let is_one = |place: &(u32, u32)| ws.is_constant_at(indexed.files(ws), *place, &declared.name);
         match document.map_live_to_compiled(declared.start_line, declared.start_col) {
             Some(place) => is_one(&place),
+            // No parameter can be one.
+            None if is_parameter(document, (declared.start_line, declared.start_col)) => false,
             // The line of the pattern is a new one. A use tells it, as long as the constant is there.
             None => {
                 let place = all.iter().filter_map(|&(line, col, ..)| document.map_live_to_compiled(line, col)).find(is_one);

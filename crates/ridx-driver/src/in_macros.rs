@@ -17,7 +17,7 @@ use super::*;
 use ridx_format::{raw_names, PlaceInMacro, Written};
 use rustc_metadata::creader::{CStore, LoadedMacro};
 use rustc_span::def_id::LOCAL_CRATE;
-use rustc_span::{BytePos, ExpnKind, SyntaxContext};
+use rustc_span::{BytePos, ExpnKind, Ident, Symbol, SyntaxContext};
 use std::collections::{HashMap, HashSet};
 
 /// What is known of the macros whose calls made code of this crate.
@@ -112,9 +112,22 @@ impl<'tcx> HirVisitor<'tcx> {
 
     /// Whether the tokens at `span` are from the body of a macro that the user can edit, and not what a call gave it.
     pub(crate) fn is_in_macro(&mut self, span: Span) -> bool {
-        if !self.is_made(span) {
-            return false;
-        }
+        self.is_made(span) && self.is_of_body(span)
+    }
+
+    /// Whether a macro has the name `named` of something called `name` in its own code: no call gives it, and it is not from the body of a macro that is edited.
+    pub(crate) fn is_by_macro(&mut self, named: Ident, name: Symbol) -> bool {
+        let is_expanded = named.span.from_expansion();
+        // Code at the place of what the macro was given does not tell of it, but that around it does.
+        let of = if is_expanded { named.span } else { self.around }.ctxt().outer_expn_data();
+        let is_made = if is_expanded { matches!(of.kind, ExpnKind::Macro(..)) } else { !self.is_in_text(named) };
+        // Those of the standard library name what they are given: `#[test]` makes a call of the function under it.
+        let is_of_library = || of.macro_def_id.is_some_and(|of| matches!(self.tcx.crate_name(of.krate).as_str(), "alloc" | "core" | "std" | "test"));
+        named.name == name && is_made && !is_of_library() && !self.is_of_body(named.span)
+    }
+
+    /// The same as `is_in_macro`, in the code of a derive too.
+    fn is_of_body(&mut self, span: Span) -> bool {
         // All tokens that an expansion marks as its own are those of the body. When another macro made the macro, they can be from its call.
         let expansion = span.ctxt().outer_expn_data();
         let (ExpnKind::Macro(..), Some(of)) = (expansion.kind, expansion.macro_def_id) else { return false };

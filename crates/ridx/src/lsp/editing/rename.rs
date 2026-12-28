@@ -18,7 +18,7 @@ use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::protocol::{path_to_uri, uri_to_path, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::raw_names::is_token_of;
-use ridx_format::{DefKind, WorkspaceIndex, Written};
+use ridx_format::{format_string, DefKind, WorkspaceIndex, Written};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,6 +38,15 @@ fn bytes_of(text: &str, start: Option<usize>, line: u32, (from, to): (u32, u32))
 }
 
 pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+    rename(msg, workspace, overlay_mgr, conv, false)
+}
+
+/// The edits of the uses of an item that a macro makes, which gets the new name from the macro.
+pub(in crate::lsp) fn rename_uses_of_made(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+    rename(msg, workspace, overlay_mgr, conv, true)
+}
+
+fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, conv: &mut PositionConverter, is_made: bool) -> LspResult<Value> {
     let new_name = msg["params"]["newName"].as_str().unwrap_or("");
     let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
     let file = uri_to_path(uri);
@@ -51,7 +60,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
     let full_text = overlay_opt.map(|o| o.text.as_str()).or(pre);
     let cur_line = full_text.and_then(|t| t.lines().nth(line_0based as usize));
     if let Some((msg, _)) = full_text.and_then(|text| super::alias_again::about_item(msg, text)) {
-        return handle_rename(&msg, workspace, overlay_mgr, conv);
+        return rename(&msg, workspace, overlay_mgr, conv, is_made);
     }
 
     let col_1based = if let Some(overlay) = overlay_opt {
@@ -91,7 +100,7 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
             for (sl, sc, el, ec) in local_refs {
                 let place = overlay.line_char_col_to_byte(sl, sc)..overlay.line_char_col_to_byte(el, ec);
                 // `r#` is no part of a name in a format string.
-                let new_name = if overlay.is_opaque(place.start) { new_name.trim_start_matches("r#") } else { new_name };
+                let new_name = if overlay.is_opaque(place.start) && format_string::can_have(text, &place) { new_name.trim_start_matches("r#") } else { new_name };
                 let of_place = shorthands.edits(place.clone(), &text[place], DefKind::Local, new_name).into_iter();
                 edits.extend(of_place.map(|(range, new_text)| json!({ "range": super::alias_again::range_of(text, &range), "newText": new_text })));
             }
@@ -110,10 +119,10 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
                     let (tf, tl, tc) = self_res?;
                     ws.try_find_rename_references_at(&tf, tl, tc)
                 } else {
-                    ws.try_find_rename_references_at(&file, line_1based, col_1based)
+                    ws.rename_references_at(&file, (line_1based, col_1based), is_made)
                 }
             } else {
-                ws.try_find_rename_references_at(&file, line_1based, col_1based)
+                ws.rename_references_at(&file, (line_1based, col_1based), is_made)
             };
             if loc_res_opt.is_none() {
                 if let Some((tf, tl, tc)) =

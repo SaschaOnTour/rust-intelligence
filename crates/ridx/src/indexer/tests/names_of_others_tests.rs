@@ -79,6 +79,54 @@ mod tests {
     assert_eq!(one["range"]["start"]["line"], 5, "{answer}");
 }
 
+/// The index has none of the modules there.
+#[test]
+fn a_module_in_front_of_the_name_of_a_macro() {
+    let _lock = lock_indexer_test();
+    let macros = "use proc_macro::TokenStream;\n#[proc_macro_derive(Empty)]\npub fn empty(_: TokenStream) -> TokenStream {\n    TokenStream::new()\n}\n#[proc_macro_attribute]\npub fn same(_: TokenStream, item: TokenStream) -> TokenStream {\n    item\n}\n#[proc_macro]\npub fn one(_: TokenStream) -> TokenStream {\n    \"1\".parse().unwrap()\n}\n";
+    let lib = "mod «tools» {
+    macro_rules! made {
+        ($e:expr) => {
+            $e + 1
+        };
+    }
+    pub(crate) use made;
+    pub mod «inner» {
+        pub use macros::{one, same, Empty};
+        pub(in crate::«tools») fn seen() {}
+    }
+    pub fn plain() {
+        «inner»::seen();
+    }
+}
+pub mod user;
+#[derive(«tools»::«inner»::Empty)]
+pub struct One;
+#[«tools»::«inner»::same]
+pub fn uses() -> u32 {
+    «tools»::plain();
+    «tools»::made!(1) + crate::«tools»::made![2] + «tools»::«inner»::one!()
+}
+";
+    let user = "use crate::«tools» as kit;
+pub mod tools {
+    pub mod inner {
+        pub use macros::Empty;
+    }
+}
+#[derive(crate::«tools»::«inner»::Empty, kit::«inner»::Empty)]
+pub struct Two;
+#[derive(tools::inner::Empty)]
+pub struct Three {
+    #[cfg(any())]
+    pub tools: tools::inner::Other,
+}
+";
+    let Some((mut e, files)) = project_with("ridx_in_paths_of_macros", &WITH_MACROS, &[("src/lib.rs", lib), ("src/user.rs", user), ("macros/src/lib.rs", macros)]) else { return };
+    let is_asked = |file: &Path| !file.ends_with("macros/src/lib.rs");
+    assert_renamed_in(&mut e, &files, is_asked, ["tools", "inner"].into_iter());
+}
+
 /// Puts `struct index` beside `fn index`, as the routes of a web framework do.
 const ROUTE: &str = "use proc_macro::{TokenStream, TokenTree};
 #[proc_macro_attribute]

@@ -60,12 +60,12 @@ fn is_name(text: &str) -> bool {
     text.starts_with(|c: char| c.is_alphabetic() || c == '_') && text.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// The names in what stands between the braces of one placeholder.
+/// The names in what stands between the braces of one placeholder. That of an argument can be `r#type` for a macro that reads the string itself.
 fn names_of(placeholder: &str) -> Vec<Range<usize>> {
     let (argument, spec) = placeholder.split_once(':').unwrap_or((placeholder, ""));
     let mut names = Vec::new();
     let start = argument.len() - argument.trim_start().len();
-    if is_name(argument.trim()) {
+    if is_name(argument.trim().trim_start_matches("r#")) {
         names.push(start..start + argument.trim().len());
     }
     // The fill can be any character, when an alignment follows.
@@ -102,7 +102,7 @@ pub fn can_have(text: &str, name: &Range<usize>) -> bool {
     before.trim_end_matches(' ').ends_with('{') || before.ends_with(['b', 'B', '}']) || text[name.end..].starts_with('$')
 }
 
-/// The names in the string `literal`, a token with its quotes, if a macro formats it: the bytes of each. A name is never written `r#name`
+/// The names in the string `literal`, a token with its quotes, if a macro formats it: the bytes of each. The compiler takes no `r#name`
 /// there. What is not closed yet is no placeholder.
 pub fn names(literal: &str) -> Vec<Range<usize>> {
     if !literal.contains(['{', '\\']) {
@@ -195,7 +195,7 @@ mod tests {
             ("r#\"{name}é", ""),
             ("ré", ""),
             (r#""{name:""#, ""),
-            (r#""{a.b} {a b} {1a} {r#type} {a:-<5}""#, "a"),
+            (r#""{a.b} {a b} {1a} {r#type} {a:-<5}""#, "r#type a"),
             (r#"b"{name}""#, ""),
             (r#"c"{name}""#, ""),
             ("'{'", ""),

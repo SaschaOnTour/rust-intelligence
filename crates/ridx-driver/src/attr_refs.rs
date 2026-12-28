@@ -15,7 +15,7 @@
 use super::*;
 use ridx_format::raw_names;
 use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
-use rustc_span::BytePos;
+use rustc_span::{BytePos, Ident, Symbol};
 
 impl HirVisitor<'_> {
     /// Records the macro of every call written in this crate's sources.
@@ -56,7 +56,8 @@ impl HirVisitor<'_> {
             return;
         }
         let lo = site.lo() + BytePos(start as u32);
-        self.add_ref_from_res(site.with_lo(lo).with_hi(lo + BytePos(len as u32)), Res::Def(self.tcx.def_kind(did), did));
+        let named = Ident::new(Symbol::intern(raw_names::of_token(&text[start..start + len])), site.with_lo(lo).with_hi(lo + BytePos(len as u32)));
+        self.add_ref_from_res(named, Res::Def(self.tcx.def_kind(did), did));
     }
 }
 

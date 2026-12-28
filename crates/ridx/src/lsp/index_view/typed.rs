@@ -109,6 +109,17 @@ impl<'a> Texts<'a> {
         found.map_or_else(|| vec![None; names.len()], |found| found.into_iter().map(|target| self.known_target(target?)).collect())
     }
 
+    /// What the last name of `path` would stand for in front of `::`, were it written at the byte `at` of `file`, where an item can stand.
+    pub fn if_written(&self, file: &str, at: usize, path: &str) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        let before = "\nfn r#written() { let _: ";
+        let name = before.len() + raw_names::token_at(path, path.len())?.start;
+        let live = live_db_for(self.ws);
+        let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
+        let target = live.name_targets_if_written(self.ws, file, at as u32, &format!("{before}{path}::Of; }} "), &[name as u32], Some(self.now))?.pop()??;
+        drop(live);
+        self.known_target(target)
+    }
+
     /// What the field or method at the byte `name` of `file` is.
     fn member(&self, file: &str, name: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(self.ws, file, name, Some(self.now));
@@ -352,6 +363,10 @@ impl Uses<'_> {
                 Look::Declared(at) => self.declares(file, moved, (span, at), conv),
             }
         };
-        looks.into_iter().map(|(span, look)| (span, told(span, look))).collect()
+        // The text has nothing that declares what a macro makes.
+        let (is_made, target) = (OnceCell::new(), self.target);
+        let is_made = || *is_made.get_or_init(|| matches!(target, Target::Indexed(def, ..) if self.texts.ws.is_made_alone(def)) && !self.is_declared_anew());
+        let told = looks.into_iter().map(|(span, look)| (span, told(span, look)));
+        told.map(|(span, same)| (span, if same == Same::Unknown && is_made() { Same::Yes } else { same })).collect()
     }
 }

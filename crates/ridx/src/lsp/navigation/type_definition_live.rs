@@ -56,7 +56,7 @@ pub(crate) fn clear_live_db_cache() {
     super::type_definition_lookup::clear_ws_type_index();
     if let Some(dbs) = LIVE_DBS.get() {
         for (_, lock) in dbs.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            lock.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
+            lock.lock().unwrap_or_else(|e| e.into_inner()).clear();
             lock.clear_poison();
         }
     }

@@ -69,6 +69,27 @@ pub(super) fn setup_tiny_workspace() -> (TempDir, std::path::PathBuf, WorkspaceI
 
 fn assert_owned_send<T: Send + 'static>() {}
 
+/// Another server of the process can start or end, or have a new index.
+#[test]
+fn what_is_dropped_in_the_middle_of_a_question_is_there_until_its_end() {
+    let (_dir, lib_rs, ws) = setup_tiny_workspace();
+    let text = fs::read_to_string(&lib_rs).unwrap();
+    let there = format!("// One more line.\n{text}");
+    let place = there.find("mut c =").unwrap() as u32 + 4;
+    let texts = |line: &str| std::sync::Arc::new(std::collections::BTreeMap::from([(lib_rs.to_string_lossy().into_owned(), std::sync::Arc::new(format!("{line}{there}")))]));
+    let mut live = LiveDb::new();
+    let ask = |live: &mut LiveDb, more: usize| live.type_at(&ws, &lib_rs, place + more as u32, None).map(|ty| ty.display);
+    live.enter_setting(&ws, (1, texts(""), None), &[], None);
+    live.enter_setting(&ws, (2, texts("//\n"), None), &[], None);
+    assert_eq!(ask(&mut live, 3).as_deref(), Some("Counter"));
+    live.clear();
+    assert_eq!(ask(&mut live, 3).as_deref(), Some("Counter"));
+    live.leave_setting();
+    assert_eq!(ask(&mut live, 0).as_deref(), Some("Counter"));
+    live.leave_setting();
+    assert_eq!(live.cached_fn_count(), 0);
+}
+
 #[test]
 fn live_db_clean_and_dirty_overlay_queries() {
     assert_owned_send::<LiveDb>();

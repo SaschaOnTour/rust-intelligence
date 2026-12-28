@@ -205,6 +205,9 @@ impl LiveDb {
             engine.settings.shared.keep(left.by_texts.texts_mut());
             engine.settings.keep(left);
         }
+        if self.is_outdated {
+            self.clear();
+        }
     }
 
     /// Forgets what was worked out in settings. Files have changed that nobody told of.
@@ -229,6 +232,10 @@ impl LiveDb {
 }
 
 impl LiveEngine {
+    pub(super) fn is_in_setting(&self) -> bool {
+        !self.settings.entered.is_empty()
+    }
+
     /// What `ask` answers with the flags that were compiled. The texts stay those of the setting.
     pub(super) fn as_compiled<R>(&mut self, ask: impl FnOnce(&mut Self) -> R) -> R {
         let there = self.state.there.take();

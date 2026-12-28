@@ -110,6 +110,8 @@ pub struct LiveDb {
     dot_memo: Option<(DotKey, DotCompletion)>,
     /// The unit that names of a file are looked up in, when that is not to be the first one that compiles it.
     pub(super) of_unit: Option<usize>,
+    /// Whether all is dropped when the engine leaves the setting that it is in.
+    pub(super) is_outdated: bool,
 }
 
 type DotKey = (PathBuf, u32, usize, (u64, u64), u64);
@@ -140,6 +142,14 @@ impl LiveDb {
         self.engine = None;
         self.manual_overlays.clear();
         self.dot_memo = None;
+    }
+
+    /// The same as soon as no question is about another setting: the next part of one would be answered as if it were about none.
+    pub fn clear(&mut self) {
+        self.is_outdated = self.engine.as_ref().is_some_and(LiveEngine::is_in_setting);
+        if !self.is_outdated {
+            self.invalidate();
+        }
     }
 
     pub(super) fn sync_engine(&mut self, ws: &WorkspaceIndex) -> &mut LiveEngine {

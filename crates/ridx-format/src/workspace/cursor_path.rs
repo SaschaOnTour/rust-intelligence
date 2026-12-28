@@ -88,25 +88,6 @@ enum LexState {
     RawString(usize),
 }
 
-/// The code in front of the name at a line and a column of `text`, which can be on a line above: without the comments and the space at its end.
-pub(super) fn code_before(text: &str, line: u32, col: u32) -> &str {
-    let start: usize = text.split_inclusive('\n').take((line as usize).saturating_sub(1)).map(str::len).sum();
-    let at = start + text[start..].chars().take((col as usize).saturating_sub(1)).map(char::len_utf8).sum::<usize>();
-    let mut code = text[..at].trim_end();
-    loop {
-        let last = code.rfind('\n').map_or(0, |end| end + 1);
-        // `//` in a string is no comment.
-        let is_comment = |found: &usize| code[last..last + found].matches('"').count().is_multiple_of(2);
-        let comment = match code.strip_suffix("*/") {
-            Some(comment) => comment.rfind("/*"),
-            None if text[code.len()..at].contains('\n') => code[last..].match_indices("//").map(|(found, _)| found).find(is_comment).map(|found| last + found),
-            None => None,
-        };
-        let Some(comment) = comment else { return code };
-        code = code[..comment].trim_end();
-    }
-}
-
 pub(super) fn is_in_string_or_comment(lines: &[&str], target_line: usize, target_byte: usize) -> bool {
     if target_line >= lines.len() {
         return false;

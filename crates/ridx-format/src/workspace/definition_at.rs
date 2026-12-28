@@ -12,7 +12,7 @@
 //! position-sorted `defs_by_pos` table of `UnitMatchIndex`, and its precedence over a reference
 //! enclosing the cursor.
 
-use super::cursor_path::code_before;
+use super::code_before::code_before;
 use super::WorkspaceIndex;
 use crate::format::{DefEntry, DefKind, RefEntry};
 use crate::raw_names::is_token_of;

@@ -138,6 +138,14 @@ impl WorkspaceIndex {
         self.named_at(files, place, name).iter().any(|(kind, _)| *kind == DefKind::Local)
     }
 
+    /// Whether the index has a constant under the name `name` at this place, or a variant or a struct without fields. A pattern can name it, and looks as if it
+    /// declared a variable.
+    pub fn is_constant_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> bool {
+        let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));
+        let kinds: Vec<DefKind> = uses.filter(|r| !r.is_macro_expansion() && r.has_name(name)).map(|r| DefKind::from(r.kind)).collect();
+        !kinds.contains(&DefKind::Local) && kinds.iter().any(|kind| matches!(kind, DefKind::Const | DefKind::Static | DefKind::StructCtor | DefKind::VariantCtor))
+    }
+
     /// Where the local variable is declared that the index has under the name `name` at this place: the line and the column of its pattern.
     pub fn variable_declared_at(&self, files: &[(usize, u32)], (line, col): (u32, u32), name: &str) -> Option<(u32, u32)> {
         let uses = files.iter().flat_map(|&(idx, fid)| self.readers[idx].references_at_start(fid, line, col));

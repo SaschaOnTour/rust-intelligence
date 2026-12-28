@@ -73,6 +73,46 @@ fn a_variable_that_a_pattern_declares_by_the_name_of_a_field() {
     assert_renamed_twice(&mut e, &files, &["a.wide", "b.wide", "c.wide", "d.wide", "d.high", "e.wide", "e.high", "f.wide", "g.wide"]);
 }
 
+/// A pattern that names a constant looks like one that declares a variable.
+#[test]
+fn a_constant_that_a_pattern_names() {
+    let _lock = lock_indexer_test();
+    let lib = "#![allow(non_upper_case_globals)]\npub const «zero»: u8 = 0;\npub struct Size {\n    pub wide: u8,\n}\npub fn uses(of: Size) -> u8 {\n    if let Size { wide: «zero» } = of { return «zero» + 1; }\n    match of { Size { wide: «zero» } => «zero», Size { wide: «other» } => «other» }\n}\n";
+    let Some((mut e, files)) = project_with("ridx_constant_in_pattern", &[MANIFEST], &[("src/lib.rs", lib), ("src/more.rs", "")]) else { return };
+    assert_renamed_twice(&mut e, &files, &["zero", "other"]);
+}
+
+/// The file that declares the items uses them by the path of another module, and is not open.
+#[test]
+fn a_name_that_its_own_file_has_from_another_module() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod other;\npub mod a {\n    pub struct «Life»(pub u8);\n    pub enum «Kind» {\n        Life,\n        Other,\n    }\n    pub trait «Walk» {\n        fn walk(&self) {}\n    }\n}\npub mod b {\n    pub use crate::a::{«Kind», «Life», «Walk»};\n}\npub fn uses(of: b::«Life») -> b::«Kind» {\n    <b::«Life» as b::«Walk»>::walk(&of);\n    if of.0!=b::«Life»(1).0 { b::«Kind»::Life } else { b::«Kind»::Other }\n}\nimpl b::«Walk» for b::«Life» {}\n";
+    let other = "pub fn uses(of: crate::b::«Life») -> crate::b::«Kind» {\n    <crate::b::«Life» as crate::b::«Walk»>::walk(&of);\n    crate::uses(of)\n}\n";
+    let Some((mut e, files)) = project_with("ridx_from_other_module", &[MANIFEST], &[("src/lib.rs", lib), ("src/other.rs", other)]) else { return };
+    assert_renamed_twice(&mut e, &files, &["Life", "Kind", "Walk"]);
+}
+
+/// The compiler takes it for no call of a macro.
+#[test]
+fn a_name_right_before_an_operator() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod other;\npub const «LIMIT»: u8 = 1;\npub struct Size {\n    pub «wide»: u8,\n}\npub fn uses(of: Size) -> bool {\n    of.«wide»!=1 || «LIMIT»!=of.«wide»\n}\n";
+    let other = "pub fn uses(of: crate::Size) -> bool {\n    of.«wide»==crate::«LIMIT»\n}\n";
+    let Some((mut e, files)) = project_with("ridx_before_operator", &[MANIFEST], &[("src/lib.rs", lib), ("src/other.rs", other)]) else { return };
+    assert_renamed_twice(&mut e, &files, &["LIMIT", "wide"]);
+}
+
+/// Each of two tests has a type and a function that a line of the module they share brings together, and uses the function through that.
+#[test]
+fn a_function_that_a_shared_file_brings_with_a_type() {
+    let _lock = lock_indexer_test();
+    let test = "mod common;\npub mod of {\n    pub struct «Life» {\n        pub at: u8,\n    }\n    #[allow(non_snake_case)]\n    pub fn «Life»() -> u8 {\n        1\n    }\n}\n#[test]\nfn it() {\n    assert_eq!(common::at(of::«Life» { at: 1 }), common::«Life»());\n}\n";
+    let common = "pub use crate::of::«Life»;\npub fn at(of: «Life») -> u8 {\n    of.at\n}\n";
+    let files = [("src/lib.rs", ""), ("tests/common/mod.rs", common), ("tests/a.rs", test), ("tests/b.rs", test)];
+    let Some((mut e, files)) = project_with("ridx_brought_in_shared", &[MANIFEST], &files) else { return };
+    assert_renamed_twice(&mut e, &files, &["Life"]);
+}
+
 /// The line behind the call has a function too, and the name.
 #[test]
 fn a_function_that_a_macro_declares_above_a_line_with_its_name() {
@@ -222,7 +262,7 @@ fn a_module_that_a_use_brings_with_a_function_stays() {
 #[test]
 fn a_function_that_a_use_brings_with_what_is_not_ours_stays() {
     let _lock = lock_indexer_test();
-    let lib = "mod both {\n    pub use dep::info;\n    pub fn info() -> u32 {\n        1\n    }\n}\npub fn uses() -> u32 {\n    both::info()\n}\npub mod again {\n    use crate::both::info;\n    pub fn uses() -> u32 {\n        info() + info!()\n    }\n}\n";
+    let lib = "mod both {\n    pub use dep::info;\n    pub fn info() -> u32 {\n        1\n    }\n}\npub fn uses() -> u32 {\n    both::info()\n}\npub mod again {\n    use crate::both::info;\n    pub fn uses() -> u32 {\n        info() + info!()\n    }\n    pub fn more() -> u32 {\n        dep::\n            info!()\n    }\n}\n";
     let dep = "#[macro_export]\nmacro_rules! info {\n    () => {\n        1\n    };\n}\n";
     let manifests = [
         (

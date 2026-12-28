@@ -16,6 +16,11 @@ use super::uses_left_out_tests::{assert_renamed_in, project_with};
 use serde_json::json;
 use std::path::Path;
 
+const WITH_MACROS: [(&str, &str); 2] = [
+    ("Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"macros\"]\n\n[dependencies]\nmacros = { path = \"macros\" }\n"),
+    ("macros/Cargo.toml", "[package]\nname = \"macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n"),
+];
+
 /// As `#[tokio::test]` does it: the code around the body has the place of the last statement, so that an error of its type is shown there.
 const RUN: &str = "use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, TokenStream, TokenTree};
 #[proc_macro_attribute]
@@ -47,13 +52,6 @@ pub fn run(_: TokenStream, item: TokenStream) -> TokenStream {
 #[test]
 fn a_name_that_an_attribute_puts_its_own_code_at() {
     let _lock = lock_indexer_test();
-    let manifests = [
-        (
-            "Cargo.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"macros\"]\n\n[dependencies]\nmacros = { path = \"macros\" }\n",
-        ),
-        ("macros/Cargo.toml", "[package]\nname = \"macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n"),
-    ];
     let lib = "pub mod runtime {
     pub fn block(of: impl FnOnce()) {
         of()
@@ -73,12 +71,35 @@ mod tests {
     }
 }
 ";
-    let Some((mut e, files)) = project_with("ridx_at_last_statement", &manifests, &[("src/lib.rs", lib), ("macros/src/lib.rs", RUN)]) else { return };
+    let Some((mut e, files)) = project_with("ridx_at_last_statement", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", RUN)]) else { return };
     assert_renamed_in(&mut e, &files, |file| !file.ends_with("macros/src/lib.rs"), ["helper"].into_iter());
     let lib = files[0].0.clone();
     let answer = e.ask("textDocument/definition", &lib, "        hel|per(one)", json!({}));
     let one = answer["result"].as_array().map_or(&answer["result"], |all| &all[0]);
     assert_eq!(one["range"]["start"]["line"], 5, "{answer}");
+}
+
+/// Puts `struct index` beside `fn index`, as the routes of a web framework do.
+const ROUTE: &str = "use proc_macro::{TokenStream, TokenTree};
+#[proc_macro_attribute]
+pub fn route(_: TokenStream, item: TokenStream) -> TokenStream {
+    let name = item.clone().into_iter().skip_while(|token| token.to_string() != \"fn\").nth(1).unwrap();
+    let mut all: TokenStream = \"#[allow(non_camel_case_types)] pub struct\".parse().unwrap();
+    all.extend([name, TokenTree::Punct(proc_macro::Punct::new(';', proc_macro::Spacing::Alone))]);
+    all.extend(item);
+    all
+}
+";
+
+#[test]
+fn a_function_that_an_attribute_makes_a_type_for() {
+    let _lock = lock_indexer_test();
+    let lib = "#[macros::route]\npub fn index(of: u32) -> u32 {\n    of\n}\npub fn uses() -> u32 {\n    index(1)\n}\n";
+    let Some((mut e, files)) = project_with("ridx_type_of_function", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", ROUTE)]) else { return };
+    let hover = e.ask("textDocument/hover", &files[0].0, "pub fn ind|ex", json!({}));
+    assert!(hover["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("fn index(of: u32) -> u32")), "{hover}");
+    let callers = e.ask("textDocument/prepareCallHierarchy", &files[0].0, "pub fn ind|ex", json!({}));
+    assert_eq!(callers["result"][0]["kind"], 12, "{callers}");
 }
 
 /// `#[derive(Parse)]` reads each field into a variable of its name, as that of `clap` does, and makes `OptParser` of `Opt`.
@@ -110,15 +131,8 @@ pub fn parse(item: TokenStream) -> TokenStream {
 #[test]
 fn a_field_that_a_derive_reads_into_a_variable() {
     let _lock = lock_indexer_test();
-    let manifests = [
-        (
-            "Cargo.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"macros\"]\n\n[dependencies]\nmacros = { path = \"macros\" }\n",
-        ),
-        ("macros/Cargo.toml", "[package]\nname = \"macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n"),
-    ];
     let lib = "#[derive(macros::Parse)]\npub struct «Opt» {\n    pub «wide»: bool,\n    pub «high»: u32,\n}\npub fn uses(of: &«Opt») -> u32 {\n    parse();\n    if of.«wide» { of.«high» } else { 0 }\n}\n";
-    let Some((mut e, files)) = project_with("ridx_read_by_derive", &manifests, &[("src/lib.rs", lib), ("macros/src/lib.rs", PARSE)]) else { return };
+    let Some((mut e, files)) = project_with("ridx_read_by_derive", &WITH_MACROS, &[("src/lib.rs", lib), ("macros/src/lib.rs", PARSE)]) else { return };
     assert_renamed_in(&mut e, &files, |file| !file.ends_with("macros/src/lib.rs"), ["Opt", "wide", "high"].into_iter());
     let lib = files[0].0.clone();
     let answer = e.ask("textDocument/references", &lib, "pub wi|de", json!({ "context": { "includeDeclaration": false } }));

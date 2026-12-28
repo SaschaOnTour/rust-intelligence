@@ -290,7 +290,8 @@ pub fn handle_rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mg
 
                     let end_col = mapped_col + occ_str.chars().count() as u32;
                     let cached_line = cached_entry.as_deref().and_then(|e| get_cached_line(e, mapped_line));
-                    if let Some(line_str) = cached_line {
+                    // Where the index does not have the name itself, the text around it tells whether it is this one.
+                    if let Some(line_str) = cached_line.filter(|_| r.written == Written::Unknown) {
                         if ![loc_refs.target_kind, r.kind].contains(&DefKind::Macro) && line_str.chars().nth(end_col.saturating_sub(1) as usize) == Some('!') {
                             continue;
                         }

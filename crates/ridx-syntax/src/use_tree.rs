@@ -33,10 +33,11 @@ pub fn use_leaves(tree: &SyntaxTree<'_>, item: NodeId) -> Vec<UseLeaf> {
 
 /// `extern crate a as b;` as the path of a `use`. None of one without `as`.
 pub fn leaf_of_extern_crate(tree: &SyntaxTree<'_>, node: NodeId) -> Option<UseLeaf> {
-    let tokens: Vec<&Token> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia()).collect();
-    let start = tokens.windows(2).position(|two| two[0].kind == TokenKind::Extern && two[1].kind == TokenKind::Crate)?;
-    let [name, word, alias] = tokens.get(start + 2..start + 5)? else { return None };
-    (word.kind == TokenKind::As).then(|| UseLeaf { path: vec![name.range()], alias: Some(alias.range()), is_glob: false })
+    // Those of an attribute in front are not its own.
+    let own = tree.own_tokens(node).find(|(_, token)| token.kind == TokenKind::Extern)?.1.start;
+    let tokens: Vec<&Token> = tree.tokens_of(node).iter().filter(|token| !token.is_trivia() && token.start >= own).collect();
+    let [_, krate, name, word, alias] = tokens.get(..5)? else { return None };
+    (krate.kind == TokenKind::Crate && word.kind == TokenKind::As).then(|| UseLeaf { path: vec![name.range()], alias: Some(alias.range()), is_glob: false })
 }
 
 /// The paths of each `use …;` in the tokens of `node`, a call such as `cfg_if! { … }`: nothing of it is parsed.
@@ -143,6 +144,10 @@ mod tests {
     #[test]
     fn an_attribute_in_front_can_have_the_word() {
         assert_eq!(leaves("#[cfg_attr(any(), doc(use))]\npub use store::Record as Item;"), ["store::Record as Item"]);
+        let text = "#[cfg_attr(any(), doc(extern crate core as wrong))]\npub extern crate std as r#gen;";
+        let tree = crate::parse(text);
+        let item = tree.children(tree.root()).find(|&item| tree.kind(item) == SyntaxKind::ExternCrate).unwrap();
+        assert_eq!(shown(text, leaf_of_extern_crate(&tree, item).into_iter().collect()), ["std as r#gen"]);
     }
 
     #[test]

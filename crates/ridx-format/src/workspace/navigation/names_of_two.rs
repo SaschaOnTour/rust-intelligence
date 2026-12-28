@@ -14,6 +14,7 @@
 use super::renamed_together::Other;
 use super::*;
 use crate::format::{RefEntry, Written};
+use crate::workspace::cursor_path::code_before;
 use crate::workspace::root_items::{is_item_of_module, Namespace};
 use crate::workspace::RenameRefusal;
 
@@ -48,12 +49,7 @@ impl WorkspaceIndex {
         let is_it = |r: &&RefEntry| is_target(r) && r.span().start_line() != brought.span().start_line() && r.written() != Written::Unknown;
         let mut uses = reader.references_in_file(fid).iter().filter(is_it).peekable();
         let Some(text) = uses.peek().and_then(|_| self.read_source_file(&self.path_of_file(idx, reader.get_file(fid)).to_string_lossy())) else { return false };
-        let lines: Vec<&str> = text.lines().collect();
-        uses.any(|r| {
-            let line = lines.get(r.span().start_line() as usize - 1).copied().unwrap_or_default();
-            let before: String = line.chars().take(r.span().start_col() as usize - 1).collect();
-            !before.trim_end().ends_with("::")
-        })
+        uses.any(|r| !code_before(&text, r.span().start_line(), r.span().start_col()).ends_with("::"))
     }
 
     /// What else the names at `refs`, the uses of `def`, stand for. A module takes its files along, so with one of another kind it cannot be renamed.

@@ -131,34 +131,33 @@ impl WorkspaceIndex {
         let is_declared_in_macro = self.add_renamed_alone(def, &all.in_macros, refs, &mut others)?;
         all.push(def.clone());
         self.add_others(others, refs, &mut all)?;
-        // Those that are brought with it can be brought with more elsewhere.
-        let mut at = 0;
-        while let Some((next, _)) = all.renamed.get(at) {
-            at += 1;
-            if self.has_namesake_apart(next) {
-                let others = self.brought_with(next, refs)?;
-                self.add_others(others, refs, &mut all)?;
+        let can_be_apart = self.can_be_apart(def.name);
+        let (mut files, mut places, mut next, mut at) = (HashMap::new(), Places::new(self), 0, 0);
+        loop {
+            // Those that are brought with it can be brought with more elsewhere.
+            while let Some((brought, _)) = all.renamed.get(next) {
+                next += 1;
+                if self.has_namesake_apart(brought) {
+                    let others = self.brought_with(brought, refs)?;
+                    self.add_others(others, refs, &mut all)?;
+                }
             }
-        }
-        if self.can_be_apart(def.name) {
-            let (mut files, mut places, mut at) = (HashMap::new(), Places::new(self), 0);
-            while let Some(r) = refs.get(at) {
-                at += 1;
-                let place = (r.span.start_line(), r.span.start_col());
-                // A name that a `use … as` gives stays.
-                if r.is_macro_expansion || r.written == Written::OtherName || !places.is_new((r.source_root, r.file), place) {
-                    continue;
-                }
-                let sharing = *files.entry((r.source_root, r.file)).or_insert_with(|| self.sharing(&r.resolved_path()));
-                let mut found: Vec<ResolvedDefinition<'a>> = sharing.iter().flat_map(|&there| self.others_at(there, place, &mut all)).collect();
-                let file = r.resolved_path();
-                if !self.outdated(&file).is_empty() {
-                    let named = sharing.first().map_or(Vec::new(), |&there| self.items_named_at(there, place, def.name));
-                    found.extend(named.iter().flat_map(|item| self.in_older_texts(&file, item)).filter(|other| !all.has(self, other)));
-                }
-                if !found.is_empty() {
-                    self.add_others(found.into_iter().map(|other| (other, file.clone(), place.0)).collect(), refs, &mut all)?;
-                }
+            let Some(r) = refs.get(at).filter(|_| can_be_apart) else { break };
+            at += 1;
+            let place = (r.span.start_line(), r.span.start_col());
+            // A name that a `use … as` gives stays.
+            if r.is_macro_expansion || r.written == Written::OtherName || !places.is_new((r.source_root, r.file), place) {
+                continue;
+            }
+            let sharing = *files.entry((r.source_root, r.file)).or_insert_with(|| self.sharing(&r.resolved_path()));
+            let mut found: Vec<ResolvedDefinition<'a>> = sharing.iter().flat_map(|&there| self.others_at(there, place, &mut all)).collect();
+            let file = r.resolved_path();
+            if !self.outdated(&file).is_empty() {
+                let named = sharing.first().map_or(Vec::new(), |&there| self.items_named_at(there, place, def.name));
+                found.extend(named.iter().flat_map(|item| self.in_older_texts(&file, item)).filter(|other| !all.has(self, other)));
+            }
+            if !found.is_empty() {
+                self.add_others(found.into_iter().map(|other| (other, file.clone(), place.0)).collect(), refs, &mut all)?;
             }
         }
         if is_declared_in_macro {

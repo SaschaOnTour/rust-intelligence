@@ -103,6 +103,8 @@ The index is built by the compiler from the files on disk. For text that is open
 | The compiler's diagnostics of the unsaved text: every error and lint rustc reports on it, in the buffer's coordinates | available since 0.3.11 |
 | Files not on disk yet: a module an edited buffer includes, a new integration test (`tests/<name>.rs`) compiled as its target, in a package that leaves its tests to Cargo's discovery | available since 0.3.12 |
 
+**Call hierarchy (next release).** Incoming and outgoing calls include direct calls and uses of a function or method as a value, such as `map(name)`, `let f = name;` and `T::go`. The range points to the function name, including inside a closure. An import alone does not count.
+
 For files that were saved, these requests go by the files on disk: the server compares them with the index by
 their time and length and reads the ones that changed. So the client need not open them, and need not wait until
 `pendingChanges` is false. It looks again after each report of a change (`workspace/didChangeWatchedFiles`,

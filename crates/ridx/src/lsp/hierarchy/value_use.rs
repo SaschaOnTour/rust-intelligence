@@ -8,85 +8,79 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! A function named where it is passed on rather than called: `.map(f)`, `(a, f)`, `f.after(x)`.
-//! rust-analyzer lists the function that does this among the callers of `f`; so does RIDX.
+//! Function values in the call hierarchy of indexed and edited code.
 
-/// Whether the reference over `[start_col, end_col)` (1-based, end exclusive) of a function is a
-/// use of the function `name` as a value in the body of a caller (the reference spells the name: a
-/// reference over `u32` that a derive made for `serialize` is no use): an argument or element (`f` followed by
-/// `,`, `)`, `]` or `}`), a receiver of a combinator method (`f.after(x)`), the end of a line inside
-/// a multi-line call, or a closed turbofish (`f::<T>`). Not a use: an import (`use a::f;`), a
-/// declaration (`fn f`), a line of an attribute (`#[derive(..)]`, whose generated code the index
-/// attributes to the attribute), a bare assignment (`let p = f;`), an unclosed turbofish.
-pub(crate) fn is_function_value_use_in_lines(lines: &[&str], name: &str, start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> bool {
-    let (Some(first), Some(last)) = (lines.get(start_line.saturating_sub(1) as usize), lines.get(end_line.saturating_sub(1) as usize)) else {
+use ridx_format::{DefKind, WorkspaceIndex};
+use std::collections::HashSet;
+
+/// Skip local variables and paths that the index has only as macro expansions.
+pub(super) fn indexed_functions(ws: &WorkspaceIndex, file: &str, first: u32, last: u32) -> HashSet<(u32, u32)> {
+    let mut names = HashSet::new();
+    for (unit, fid) in ws.resolved_reader_file_ids(file) {
+        let refs = ws.readers()[unit].references_in_file(fid);
+        let start = refs.partition_point(|r| r.span().start_line() < first);
+        for r in refs[start..].iter().take_while(|r| r.span().start_line() <= last) {
+            if !r.is_macro_expansion() && matches!(DefKind::from(r.kind), DefKind::Fn | DefKind::AssocFn) {
+                names.insert((r.span().start_line(), r.span().start_col()));
+            }
+        }
+    }
+    names
+}
+
+/// A reference used as a value is the last segment of a path expression.
+/// The surrounding expression may be inside a closure of the enclosing function.
+pub(crate) fn is_value(tree: &ridx_syntax::SyntaxTree<'_>, at: usize) -> bool {
+    use ridx_syntax::SyntaxKind as K;
+    let segment = tree.covering(at);
+    if tree.kind(segment) != K::PathSegment {
+        return false;
+    }
+    let Some(path) = tree.parent(segment).filter(|&n| tree.kind(n) == K::Path) else {
         return false;
     };
-    if start_line != end_line || name.is_empty() {
+    if tree.children(path).filter(|&n| tree.kind(n) == K::PathSegment).last() != Some(segment) {
         return false;
     }
-    let spelled: String = first.chars().skip(start_col.saturating_sub(1) as usize).take(end_col.saturating_sub(start_col) as usize).collect();
-    // `r#gen` for the `gen` of the index.
-    if !spelled.ends_with(name) && !ridx_format::raw_names::is_token_of(&spelled, name) {
+    if !tree.parent(path).is_some_and(|p| tree.kind(p) == K::PathExpr) {
         return false;
     }
-    let before: String = first.chars().take(start_col.saturating_sub(1) as usize).collect();
-    let head = first.trim_start();
-    if head.starts_with("use ") || (head.starts_with("pub") && head.contains(" use ")) || head.starts_with("#[") || head.starts_with("#![") {
+    tree.ancestors(path).find(|&n| tree.kind(n).is_item()).is_some_and(|n| tree.kind(n) == K::Fn)
+}
+
+/// A derive can put a function's reference over an unrelated token in the source.
+pub(super) fn spelled(line: &str, name: &str, start: u32, end: u32) -> bool {
+    if start >= end || name.is_empty() {
         return false;
     }
-    let last_word = before.trim_end().rsplit(|c: char| !c.is_alphanumeric() && c != '_').next();
-    if last_word == Some("fn") {
-        return false;
-    }
-    let rest: String = last.chars().skip(end_col.saturating_sub(1) as usize).collect();
-    let rest = rest.trim_start();
-    match rest.chars().next() {
-        None => true,
-        Some(',' | ')' | ']' | '}' | '.') => true,
-        _ if rest.starts_with("::<") => rest.contains('>'),
-        _ => false,
-    }
+    let token: String = line.chars().skip(start.saturating_sub(1) as usize).take((end - start) as usize).collect();
+    ridx_format::raw_names::is_token_of(&token, name)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_function_value_use_in_lines;
-
-    fn at(line: &str, name: &str) -> bool {
-        let col = line.find(name).unwrap() as u32 + 1;
-        is_function_value_use_in_lines(&[line], name, 1, col, 1, col + name.len() as u32)
-    }
-
+    use super::*;
     #[test]
     fn a_reference_over_another_token_is_no_value_use_of_the_function() {
-        let line = "    Var(u32),";
-        let col = line.find("u32").unwrap() as u32 + 1;
-        assert!(!is_function_value_use_in_lines(&[line], "serialize", 1, col, 1, col + 3));
-        assert!(!is_function_value_use_in_lines(&[line], "", 1, col, 1, col + 3));
+        assert!(!spelled("Var(u32),", "serialize", 5, 8));
+        assert!(!spelled("Var(u32),", "", 5, 8));
+        assert!(spelled("let f=r#gen;", "gen", 7, 12));
     }
-
     #[test]
     fn a_function_passed_on_is_a_value_use() {
-        assert!(at("    xs.iter().map(requires_default).count();", "requires_default"));
-        assert!(at("    app.add_systems(Update, (rotate, move_it));", "move_it"));
-        assert!(at("    app.add_systems(Update, (rotate, move_it));", "rotate"));
-        assert!(at("    system.in_set(Set::A);", "system"));
-        assert!(at("    .and_then(Error::regex)", "regex"));
-        assert!(at("        handler,", "handler"));
-        assert!(at("    run(spawn::<u8>);", "spawn"));
+        for body in
+            ["xs.iter().map(name).count();", "(name, other);", "name.after(s);", "let f = name;", "run(name::<u8>);", "let f = T::name;", "return name;", "let _=|| name(1);"]
+        {
+            let text = format!("fn outer() {{ {body} }}");
+            assert!(is_value(&ridx_syntax::parse(&text), text.find("name").unwrap()), "{text}");
+        }
     }
-
     #[test]
-    fn an_import_a_declaration_an_assignment_and_an_unclosed_turbofish_are_no_value_use() {
-        assert!(!at("use crate::tasks::spawn;", "spawn"));
-        assert!(!at("#[derive(Deserialize)]", "Deserialize"));
-        assert!(!at("    #[serde(with = \"spawn\")]", "spawn"));
-        assert!(!at("pub use crate::tasks::spawn;", "spawn"));
-        assert!(!at("    pub(crate) fn spawn() {}", "spawn"));
-        assert!(!at("fn spawn() {}", "spawn"));
-        assert!(!at("    let p = spawn;", "spawn"));
-        assert!(!at("    run(spawn::<u8", "spawn"));
-        assert!(!at("    spawn = other;", "spawn"));
+    fn declarations_imports_and_attributes_are_not_values() {
+        for text in
+            ["fn outer(){use crate::name;}", "fn outer(){use a::{name,other};}", "#[derive(name)] struct S;", "fn name(){}", "const F:fn()=name;", "fn outer(){name::run();}"]
+        {
+            assert!(!is_value(&ridx_syntax::parse(text), text.find("name").unwrap()), "{text}");
+        }
     }
 }

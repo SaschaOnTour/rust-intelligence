@@ -19,6 +19,7 @@ use super::{byte_at, byte_of_place, edited, of_index, Asked, Files, Handler, Ind
 use crate::live::LiveLocation;
 use crate::lsp::closed_files::is_of_library;
 use crate::lsp::error::LspResult;
+use crate::lsp::hierarchy::value_use::is_value;
 use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::lsp::protocol::{lsp_symbol_kind, path_to_uri, uri_to_path};
@@ -56,14 +57,7 @@ pub(super) fn called_in(text: &str, at: usize) -> Vec<String> {
 /// Where the function `node` has these names, in the calls of macros too.
 fn names_called(tree: &SyntaxTree<'_>, node: NodeId) -> Vec<Range<usize>> {
     let names = tree.tokens_of(node).iter().filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| token.range());
-    names.filter(|name| is_called(tree, name.start)).collect()
-}
-
-/// Whether the name at byte `at` is that of a function taken as a value: `map(name)`.
-fn is_value(tree: &SyntaxTree<'_>, at: usize) -> bool {
-    let node = tree.covering(at);
-    let above = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| !matches!(tree.kind(n), K::Name | K::PathSegment | K::Path));
-    above.is_some_and(|n| tree.kind(n) == K::PathExpr)
+    names.filter(|name| is_called(tree, name.start) || is_value(tree, name.start)).collect()
 }
 
 /// The function that byte `at` of `text` is in, as an item of a hierarchy.
@@ -173,11 +167,15 @@ fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &F
     let is_new = |name: &Range<usize>| is_all || moved.line_before(place_at(&moved.now, name.start).0).is_none();
     for name in names_called(&tree, caller).into_iter().filter(is_new) {
         // Of a path the last name is what is called.
-        if moved.now[name.end..].trim_start().starts_with("::") {
+        if moved.now[name.end..].trim_start().starts_with("::") && !is_value(&tree, name.start) {
             continue;
         }
         let item = match texts.target_at(&asked.file, &moved.now, name.start).or_else(|| texts.named_through(&asked.file, &moved.now, name.start)) {
-            Some(Ok(def)) if matches!(def.kind, DefKind::Fn | DefKind::AssocFn | DefKind::Variant | DefKind::VariantCtor) => item_of(&def, &texts, (&mut conv, world.conv)),
+            Some(Ok(def))
+                if matches!(def.kind, DefKind::Fn | DefKind::AssocFn) || (matches!(def.kind, DefKind::Variant | DefKind::VariantCtor) && is_called(&tree, name.start)) =>
+            {
+                item_of(&def, &texts, (&mut conv, world.conv))
+            }
             Some(Err(place)) => new_item(&place, &texts),
             _ => None,
         };

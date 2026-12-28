@@ -140,12 +140,18 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
         }
         let at = t.range(node).start;
         for leaf in use_leaves(t, node) {
-            let prefix = leaf.path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
+            // `use a::b::{self}` brings the module `b`, and no function of that name.
+            let is_module = leaf.path.len() > 1 && leaf.path.last().is_some_and(|last| &t.src[last.clone()] == "self");
+            let path = &leaf.path[..leaf.path.len() - usize::from(is_module)];
+            let prefix = path.iter().map(|r| &t.src[r.clone()]).collect::<Vec<_>>().join("::");
             if !leaf.is_glob {
-                if leaf.alias.or_else(|| leaf.path.last().cloned()).is_some_and(|r| raw_names::is_token_of(&t.src[r], name)) {
+                if leaf.alias.or_else(|| path.last().cloned()).is_some_and(|r| raw_names::is_token_of(&t.src[r], name)) {
                     let ty = texts.if_written(file, at, &prefix).and_then(Result::ok);
                     if ty.as_ref().is_some_and(|d| type_item(d.kind)) {
                         types.push((owner, at));
+                    }
+                    if is_module {
+                        continue;
                     }
                     if ty.as_ref().is_some_and(|d| constructor(texts, d)) || as_value(texts, file, at, &prefix).is_some_and(|d| value_item(d.kind)) {
                         values.push((owner, at));
@@ -214,7 +220,9 @@ fn from_glob(t: &SyntaxTree<'_>, scope: NodeId, name: &str, file: &str, texts: &
         let Some(d) = texts.target_at(file, t.src, pos).and_then(Result::ok) else {
             return false;
         };
-        let value = matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat)) && !super::items::qualified(t, path);
+        // `Array<COUNT>` is read as one with a type.
+        let is_argument = value_target && parent == Some(K::PathType) && t.ancestors(path).nth(1).is_some_and(|n| t.kind(n) == K::TypeArg);
+        let value = (is_argument || matches!(parent, Some(K::PathExpr | K::TupleStructPat | K::PathPat))) && !super::items::qualified(t, path);
         if value {
             if !(value_target || *has_constructor) || !(value_item(d.kind) || constructor(texts, &d)) {
                 return false;

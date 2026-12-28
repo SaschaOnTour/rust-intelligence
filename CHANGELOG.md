@@ -14,6 +14,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- A union has the kind of a struct in `workspace/symbol` and in completion. It had that of a variable.
 - A second worktree of a repository takes the indexes of all its dependencies from the shared cache. The ones above a proc macro or a crate that includes what its build script wrote were stored again for each worktree, because the key had the contents of their libraries, and those have the path of the build in them. With Mitts all of them were. A second clone of a workspace with 412 dependencies added 141 MB, and 385 MB with Mitts. It adds 4 MB now (#197).
 - A dependency has an index of its own when its build script sets another value with `cargo:rustc-env`. Two workspaces shared the one that was made first.
 - An index named the files that the build script of a dependency wrote by their paths in the worktree that was indexed first. Go to Definition led nowhere once that was deleted. The files are copied beside the index in the shared cache (#197).

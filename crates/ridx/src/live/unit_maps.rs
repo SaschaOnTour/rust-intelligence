@@ -65,20 +65,7 @@ impl LiveEngine {
         }
         self.find_new_files(ws, r_idx);
         self.add_named_in_std(r_idx, &mut changed, &strays);
-        let mut krate = self.map_with(ws, r_idx, &changed, &strays)?;
-        for _ in 0..MAX_DEPTH {
-            let Some(tree) = krate.new_mod_tree.as_ref() else {
-                break;
-            };
-            let loaded = self.load_module_sources(ws, r_idx, tree);
-            let found = self.find_reached(ws, tree, &changed, open);
-            if found.is_empty() && !loaded {
-                break;
-            }
-            changed.extend(found);
-            changed.sort_by_key(|text| text.file);
-            krate = self.map_with(ws, r_idx, &changed, &strays)?;
-        }
+        let krate = self.map_with(ws, r_idx, &mut changed, &strays, open)?;
         self.dirty_crates.insert(r_idx, krate);
         Some(())
     }
@@ -108,30 +95,47 @@ impl LiveEngine {
         before != self.src.files.len()
     }
 
-    fn map_with(&mut self, ws: &WorkspaceIndex, r_idx: usize, changed: &[Arc<CachedParsed>], strays: &Strays) -> Option<CachedDirtyCrate> {
-        self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
-        self.state.asked.anew.clear();
-        let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
-        for text in changed {
-            texts.set_file_override(text.file, text.src.to_string());
-            self.state.changed_texts.insert((CrateId(r_idx as u32), text.file), ChangedText::new(Arc::clone(text)));
-        }
-        let files: Vec<FileId> = changed.iter().map(|text| text.file).collect();
-        texts.set_strays(strays.all.clone(), strays.asked.clone());
+    /// Discover the files before solving imports. A newly reached file may itself declare modules.
+    fn map_with(&mut self, ws: &WorkspaceIndex, r_idx: usize, changed: &mut Vec<Arc<CachedParsed>>, strays: &Strays, open: Open<'_>) -> Option<CachedDirtyCrate> {
         let programs = self.program_roots(r_idx, &strays.all);
         let names_itself = !programs.is_empty();
-        texts.set_program_roots(programs);
         self.state.names_itself = names_itself.then_some(r_idx);
-        let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
-        // What all maps rest on has the flags that were compiled.
-        let snap = self.snapshots.get_mut(&r_idx)?;
-        let there = self.state.there.take();
-        snap.ensure_dirty_base(&RidxV5ItemDb::view(ws, &self.src, &self.state), &self.src);
-        self.state.there = there;
-        let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
-        // The names of other crates are the same for all maps.
+        let mut depth = 0;
+        let (tree, files) = loop {
+            self.state.changed_texts.retain(|(krate, _), _| krate.0 as usize != r_idx);
+            self.state.asked.anew.clear();
+            for text in changed.iter() {
+                self.state.changed_texts.insert((CrateId(r_idx as u32), text.file), ChangedText::new(Arc::clone(text)));
+            }
+            // The base of the snapshot always uses the flags that were compiled.
+            let snap = self.snapshots.get_mut(&r_idx)?;
+            let there = self.state.there.take();
+            snap.ensure_dirty_base(&RidxV5ItemDb::view(ws, &self.src, &self.state), &self.src);
+            self.state.there = there;
+            let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
+            let files: Vec<FileId> = changed.iter().map(|text| text.file).collect();
+            let texts = self.map_sources(changed, strays, &programs);
+            let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
+            let tree = self.snapshots.get(&r_idx)?.dirty_module_tree(&db, &texts, &files, tree_of);
+            let Some(tree) = tree else { break (None, files) };
+            if depth == MAX_DEPTH {
+                break (Some(tree), files);
+            }
+            let loaded = self.load_module_sources(ws, r_idx, &tree);
+            let found = self.find_reached(ws, &tree, changed, open);
+            if found.is_empty() && !loaded {
+                break (Some(tree), files);
+            }
+            changed.extend(found);
+            changed.sort_by_key(|text| text.file);
+            depth += 1;
+        };
+        let snap = self.snapshots.get(&r_idx)?;
         snap.put_ext_cache(std::mem::take(&mut self.shared_ext_cache));
-        let (new_mod_tree, def_map) = snap.with_dirty_files(&db, &texts, &files, tree_of);
+        let texts = self.map_sources(changed, strays, &programs);
+        let db = RidxV5ItemDb::view(ws, &self.src, &self.state);
+        let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
+        let (new_mod_tree, def_map) = snap.with_dirty_tree(&db, &texts, &files, tree_of, tree);
         self.shared_ext_cache = snap.take_ext_cache();
         self.maps += 1;
         let tree = new_mod_tree.as_deref().unwrap_or(&snap.mod_tree);
@@ -139,6 +143,16 @@ impl LiveEngine {
         let reached = files.into_iter().filter(is_reached).collect();
         let left_out = self.asked_left_out();
         Some(CachedDirtyCrate { number: self.maps, new_mod_tree, def_map, reached, left_out, names_itself, made_for: Vec::new(), by_asking: Vec::new() })
+    }
+
+    fn map_sources(&self, changed: &[Arc<CachedParsed>], strays: &Strays, programs: &[FileId]) -> OverlaySourceDb<'_> {
+        let mut texts = OverlaySourceDb::new(&self.src, self.src.files.len() as u32);
+        for text in changed {
+            texts.set_file_override(text.file, text.src.to_string());
+        }
+        texts.set_strays(strays.all.clone(), strays.asked.clone());
+        texts.set_program_roots(programs.to_vec());
+        texts
     }
 
     /// Gives the modules of the file `fid` their scopes when the snapshot of unit `r_idx` is made from the index alone.

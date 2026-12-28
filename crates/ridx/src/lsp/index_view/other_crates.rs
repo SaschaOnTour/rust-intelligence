@@ -19,7 +19,7 @@ use super::target::Item;
 use super::typed::{file_of, is_item, name_of, Same, Texts, Told, Uses};
 use super::uses::is_external;
 use super::{byte_at, edited, IndexView, World};
-use crate::lsp::navigation::live_db_for;
+use crate::lsp::navigation::{live_db_for, SharedLiveDb};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, RenameRefusal, WorkspaceIndex};
@@ -28,18 +28,19 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// What the live engine is asked is about the code of one unit until this is dropped.
-struct InUnit<'a>(&'a WorkspaceIndex);
+struct InUnit(SharedLiveDb);
 
-impl<'a> InUnit<'a> {
-    fn of(ws: &'a WorkspaceIndex, unit: usize) -> Self {
-        live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).ask_in(Some(unit));
-        Self(ws)
+impl InUnit {
+    fn of(ws: &WorkspaceIndex, unit: usize) -> Self {
+        let live = live_db_for(ws);
+        live.lock().unwrap_or_else(|e| e.into_inner()).ask_in(Some(unit));
+        Self(live)
     }
 }
 
-impl Drop for InUnit<'_> {
+impl Drop for InUnit {
     fn drop(&mut self) {
-        live_db_for(self.0).lock().unwrap_or_else(|e| e.into_inner()).ask_in(None);
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).ask_in(None);
     }
 }
 

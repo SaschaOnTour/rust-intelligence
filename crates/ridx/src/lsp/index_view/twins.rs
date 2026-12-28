@@ -49,7 +49,7 @@ impl Uses<'_> {
     /// it. The configuration has the flags of `setting` in place of those that `is_set` tells.
     pub fn others_there(
         &self,
-        (there, setting): (&Configuration<'_>, &Setting),
+        (there, setting): (&Configuration, &Setting),
         (left_out, is_set): (&NamesLeftOut, &dyn Fn(&Flag) -> bool),
         places: &HashSet<In>,
         conv: &mut PositionConverter,

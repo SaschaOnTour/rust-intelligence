@@ -332,7 +332,7 @@ impl<'q, 'a> Asking<'q, 'a> {
     }
 
     /// The configuration `setting`. `asked`: the files that it is asked about.
-    fn enter<'f>(&self, setting: &Setting, asked: impl Iterator<Item = &'f str>) -> Configuration<'a> {
+    fn enter<'f>(&self, setting: &Setting, asked: impl Iterator<Item = &'f str>) -> Configuration {
         let texts = &self.uses.texts;
         let changed = self.left_out.changed(texts.ws, (self.package.0, self.package.1, setting), self.is_set, texts.now);
         // That of a module which only the call of a macro declares is known to be one where it is asked about.

@@ -27,6 +27,7 @@ mod older_texts;
 mod owner_types;
 mod path_text;
 pub(crate) mod qualified_path;
+mod quoted_types;
 mod reference_record;
 mod references;
 pub(crate) mod rename_check;

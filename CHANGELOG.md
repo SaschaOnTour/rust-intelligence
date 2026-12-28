@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Renaming a trait's associated type now follows inherited uses in a derive split across files. In Bevy, renaming `WorldQuery::State` used to leave eight `Self::State` references in the code generated for `QueryData` and `QueryFilter`. If ridx cannot tell which trait supplies a quoted type, it refuses the rename.
+
 ## [0.7.1] - 2026-12-28
 
 ### Added

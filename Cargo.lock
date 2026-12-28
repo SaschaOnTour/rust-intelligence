@@ -278,6 +278,7 @@ name = "ridx-format"
 version = "0.7.1"
 dependencies = [
  "memmap2",
+ "ridx-syntax",
  "serde",
  "serde_json",
  "tempfile",

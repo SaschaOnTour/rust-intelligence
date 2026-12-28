@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for crate in ridx-format ridx-syntax ridx-driver ridx; do
+          for crate in ridx-syntax ridx-format ridx-driver ridx; do
             index=$(curl --fail --silent --show-error --retry 3 "https://index.crates.io/ri/dx/$crate")
             if jq -se --arg v "${TAG#v}" 'any(.vers == $v)' <<<"$index" >/dev/null; then
               echo "$crate ${TAG#v} is already on crates.io"

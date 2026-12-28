@@ -116,6 +116,7 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
         let file_lines: Vec<&str> = content.lines().collect();
         let mut functions = FunctionsOf::new(ws, r_str, &content);
         let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&content));
+        let args = super::value_use::Arguments::new();
         let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&content));
         for r in refs {
             let span = r.span;
@@ -130,12 +131,17 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
                     continue;
                 }
                 let Some(line) = file_lines.get(span.start_line().saturating_sub(1) as usize) else { continue };
-                if !spelled(line, item_name.rsplit("::").next().unwrap_or(item_name), span.start_col(), span.end_col()) {
+                let expected = item_name.rsplit("::").next().unwrap_or(item_name);
+                if !spelled(line, expected, span.start_col(), span.end_col())
+                    && !ws
+                        .find_definition_at(r_str, span.start_line(), span.start_col())
+                        .is_some_and(|d| matches!(d.kind, DefKind::Fn | DefKind::AssocFn) && d.name.rsplit("::").next() == Some(expected))
+                {
                     continue;
                 }
                 let Some((byte, _)) = line.char_indices().nth(span.start_col().saturating_sub(1) as usize) else { continue };
                 let at = starts[span.start_line().saturating_sub(1) as usize] + byte;
-                if !is_value(&tree, at) {
+                if !is_value(&tree, at, &args) {
                     continue;
                 }
             }
@@ -264,6 +270,7 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
 
     let mut outgoing = Vec::new();
     let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&doc_text));
+    let args = super::value_use::Arguments::new();
     let starts = std::cell::LazyCell::new(|| crate::lsp::editing::action_parse::line_starts_of(&doc_text));
     let functions = super::value_use::indexed_functions(ws, &file, start_line, end_line);
 
@@ -294,14 +301,11 @@ pub fn handle_call_hierarchy_outgoing_calls(msg: &Value, workspace: Option<&Work
                 continue;
             }
             let (start_col, end_col) = raw_names::columns(line_str, &token);
-            if !is_call && (!functions.contains(&(line_num, start_col)) || !is_value(&tree, starts[line_idx as usize] + token.start)) {
+            if !is_call && (!functions.contains(&(line_num, start_col)) || !is_value(&tree, starts[line_idx as usize] + token.start, &args)) {
                 continue;
             }
             let Some(def) = ws.find_definition_at(&file, line_num, start_col) else { continue };
             if !(matches!(def.kind, DefKind::Fn | DefKind::AssocFn) || (is_call && matches!(def.kind, DefKind::Variant | DefKind::VariantCtor))) {
-                continue;
-            }
-            if !is_call && !spelled(line_str, def.name.rsplit("::").next().unwrap_or(def.name), start_col, end_col) {
                 continue;
             }
             let same_file = || def.file == file || canonicalize_cached(&def.resolved_path()) == canonicalize_cached(Path::new(&file));

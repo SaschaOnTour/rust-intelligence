@@ -96,3 +96,43 @@ fn function_values_in_both_directions() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn macro_arguments_and_aliases_in_both_directions() {
+    let _lock = lock_indexer_test();
+    let src = r#"pub mod m {pub fn name(x:u8)->u8{x}}
+use m::name;
+use m::name as alias;
+macro_rules! pass { ($f:expr)=>{$f(1)}; }
+fn in_vec() { let _:Vec<fn(u8)->u8>=vec![name]; }
+fn in_vec_two() { let _:Vec<fn(u8)->u8>=vec![m::name, name]; }
+fn in_assert() { assert_eq!(Some(1).map(name),Some(1)); }
+fn in_own_macro() { pass!(name); }
+fn called_in_assert() { assert_eq!(name(1),1); }
+fn by_alias() { let _=Some(1).map(alias); }
+fn called_by_alias() { alias(1); }
+fn let_in_macro() { println!("{}", {let f=name; f(1)}); }
+fn text_only() { println!("name {}", stringify!(name)); }
+"#;
+    let Some(mut s) = Sample::of("ridx_macro_values", &[("Cargo.toml", "[package]\nname='macros'\nversion='0.1.0'\nedition='2021'\n"), ("src/lib.rs", src)]) else { return };
+    let mut failures = Vec::new();
+    for edited in [false, true] {
+        if edited {
+            s.edit("src/lib.rs", src.replace("() {", "() {  "));
+        }
+        let incoming = edges(&mut s, "name", true);
+        for caller in ["in_vec", "in_vec_two", "in_assert", "in_own_macro", "called_in_assert", "by_alias", "called_by_alias", "let_in_macro", "text_only"] {
+            let expected = match caller {
+                "in_vec_two" => 2,
+                "text_only" => 0,
+                _ => 1,
+            };
+            let from = incoming.iter().filter(|(n, _, _)| n == caller).map(|(_, l, c)| (*l, *c)).collect::<Vec<_>>();
+            let to = edges(&mut s, caller, false).into_iter().filter(|(n, _, _)| n == "name").map(|(_, l, c)| (l, c)).collect::<Vec<_>>();
+            if from.len() != expected || from != to {
+                failures.push(format!("{edited} {caller} {from:?} {to:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

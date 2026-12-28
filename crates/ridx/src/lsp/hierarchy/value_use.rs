@@ -10,8 +10,11 @@
 
 //! Function values in the call hierarchy of indexed and edited code.
 
+use crate::overlay::macro_args::MacroArgs;
 use ridx_format::{DefKind, WorkspaceIndex};
 use std::collections::HashSet;
+
+pub(crate) type Arguments = std::cell::OnceCell<MacroArgs>;
 
 /// Skip local variables and paths that the index has only as macro expansions.
 pub(super) fn indexed_functions(ws: &WorkspaceIndex, file: &str, first: u32, last: u32) -> HashSet<(u32, u32)> {
@@ -30,9 +33,23 @@ pub(super) fn indexed_functions(ws: &WorkspaceIndex, file: &str, first: u32, las
 
 /// A reference used as a value is the last segment of a path expression.
 /// The surrounding expression may be inside a closure of the enclosing function.
-pub(crate) fn is_value(tree: &ridx_syntax::SyntaxTree<'_>, at: usize) -> bool {
+pub(crate) fn is_value(tree: &ridx_syntax::SyntaxTree<'_>, at: usize, args: &Arguments) -> bool {
     use ridx_syntax::SyntaxKind as K;
     let segment = tree.covering(at);
+    if tree.kind(segment) == K::TokenTree {
+        // A macro's arguments have no PathExpr. Check the token itself, including nested stringify! calls.
+        let Some(word) = ridx_format::raw_names::token_at(tree.src, at) else { return false };
+        if word.start != at || tree.src[word.end..].trim_start().starts_with("::") && !tree.src[word.end..].trim_start().starts_with("::<") {
+            return false;
+        }
+        let Some(arg) = args.get_or_init(|| MacroArgs::of(tree.src)).at(&word) else {
+            return false;
+        };
+        return arg.call.is_some()
+            && arg.literal.is_none()
+            && arg.can_be_use(tree.src)
+            && tree.ancestors(segment).find(|&p| tree.kind(p).is_item() && tree.kind(p) != K::MacroCall).is_some_and(|p| tree.kind(p) == K::Fn);
+    }
     if tree.kind(segment) != K::PathSegment {
         return false;
     }
@@ -72,7 +89,7 @@ mod tests {
             ["xs.iter().map(name).count();", "(name, other);", "name.after(s);", "let f = name;", "run(name::<u8>);", "let f = T::name;", "return name;", "let _=|| name(1);"]
         {
             let text = format!("fn outer() {{ {body} }}");
-            assert!(is_value(&ridx_syntax::parse(&text), text.find("name").unwrap()), "{text}");
+            assert!(is_value(&ridx_syntax::parse(&text), text.find("name").unwrap(), &Arguments::new()), "{text}");
         }
     }
     #[test]
@@ -80,7 +97,7 @@ mod tests {
         for text in
             ["fn outer(){use crate::name;}", "fn outer(){use a::{name,other};}", "#[derive(name)] struct S;", "fn name(){}", "const F:fn()=name;", "fn outer(){name::run();}"]
         {
-            assert!(!is_value(&ridx_syntax::parse(text), text.find("name").unwrap()), "{text}");
+            assert!(!is_value(&ridx_syntax::parse(text), text.find("name").unwrap(), &Arguments::new()), "{text}");
         }
     }
 }

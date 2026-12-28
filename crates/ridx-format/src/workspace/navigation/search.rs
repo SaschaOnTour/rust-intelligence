@@ -205,6 +205,7 @@ impl WorkspaceIndex {
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
             is_declared_in_macro: false,
+            renamed_with: Vec::new(),
             references: refs,
         })
     }
@@ -234,6 +235,7 @@ impl WorkspaceIndex {
         self.expand_trait_impl_references(&def, &mut refs);
         self.expand_trait_item_impl_uses(&def, &mut refs);
         self.add_names_in_macros(&def, &mut refs);
+        self.keep_uses_once(&def, &mut refs);
         if def.kind == DefKind::Mod {
             // A module path a macro wrote (a derive's `bevy_ecs::resource::Resource`) names no module in the source.
             refs.retain(|r| !r.is_macro_expansion);
@@ -268,29 +270,7 @@ impl WorkspaceIndex {
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
             is_declared_in_macro: false,
-            references: refs,
-        })
-    }
-
-    /// Finds all references and sibling trait/impl declarations required to rename the symbol at cursor.
-    pub fn find_rename_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<LocationReferences<'a>> {
-        let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
-        self.expand_trait_impl_for_rename(&def, &mut refs);
-        self.expand_rename_type_and_sibling_refs(&def, &mut refs);
-        let is_declared_in_macro = self.add_renamed_in_macros(&def, &mut refs).ok()?;
-        Some(LocationReferences {
-            target_symbol: def.name,
-            target_kind: def.kind,
-            target_path: def.path,
-            target_file: def.file,
-            target_line: def.start_line,
-            target_col: def.start_col,
-            target_end_line: def.end_line,
-            target_end_col: def.end_col,
-            target_source_root: def.source_root,
-            target_unit_key: def.unit_key,
-            target_reader_idx: def.reader_idx,
-            is_declared_in_macro,
+            renamed_with: Vec::new(),
             references: refs,
         })
     }
@@ -306,7 +286,7 @@ impl WorkspaceIndex {
             }
         };
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
-        let mut refs = if self.is_crate_root(&def) { self.uses_of_crate(&def) } else { self.find_references_for_unit_with_target(def.path, def.unit_key, explicit) };
+        let mut refs = self.uses_of(&def);
         if refs.is_empty() && def.kind == DefKind::Local && def.name != def.path {
             refs = self.find_references_for_unit_with_target(def.name, def.unit_key, explicit);
         }

@@ -58,6 +58,13 @@ fn hash_with_kind(base_hash: u64, kind: DefKind) -> u64 {
 /// Normalizes a shard file string to a canonical workspace-relative path so that the same file
 /// indexed across multiple compilation targets (`lib`, `lib-test`, integration tests) shares one key.
 pub(crate) fn normalize_workspace_file_key(ws: &WorkspaceIndex, reader_idx: usize, r_file: &str) -> String {
+    if r_file.contains("..") {
+        // `second/src/../../first/src/shared.rs`
+        let read = crate::paths::normalize_path(Path::new(r_file));
+        if let Some(read) = read.to_str().filter(|read| !read.contains("..")) {
+            return normalize_workspace_file_key(ws, reader_idx, read);
+        }
+    }
     let ws_root = ws.workspace_root.as_deref().or(ws.root_dir.as_deref());
     let sroot = ws.source_roots.get(reader_idx).and_then(|r| r.as_deref());
     let p = Path::new(r_file);
@@ -215,6 +222,11 @@ impl WorkspaceIndex {
         }
         if def.path.is_empty() || def.kind == DefKind::Local {
             return DirectBlastRadius::default();
+        }
+        // The table has the uses in each crate that compiles the file by themselves, and those of crates of one name together.
+        if self.declarations_of(def).len() > 1 || self.has_namesake(def) {
+            let reader_of: HashMap<Option<&str>, usize> = (0..).zip(&self.unit_keys).map(|(i, unit)| (unit.as_deref(), i)).collect();
+            return self.count_uses(self.uses_of(def).iter().filter_map(|r| Some((*reader_of.get(&r.unit_key)?, r.file, r.span))));
         }
         let global_path = self.complete_path(def.reader_idx, def.path);
         if self.path_index.is_current(self) {

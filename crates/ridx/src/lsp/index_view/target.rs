@@ -17,16 +17,14 @@ use super::typed::{file_of, name_of, Texts};
 use super::{byte_at, byte_of_place};
 use crate::live::LiveLocation;
 use crate::lsp::editing::shorthand::Shorthands;
-use crate::lsp::navigation::declared::{field_of, is_module_of_file, item_of_trait, kind_at, part_at, trait_of, OfTrait};
+use crate::lsp::navigation::declared::{field_of, item_of_trait, kind_at, part_at, trait_of, OfTrait};
 use crate::lsp::navigation::live_db_for;
 use crate::lsp::position_converter::Moved;
 use ridx_format::workspace::navigation::Items;
-use ridx_format::{raw_names, DefKind, ResolvedDefinition};
+use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashSet;
-
-/// Why a module is not renamed that new text declares.
-pub(super) const NO_FILE: &str = "the file of the module is not indexed yet";
 
 /// What a name stands for: a definition of the index, or the place where new text declares it.
 pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
@@ -52,9 +50,30 @@ pub(super) struct New<'a> {
     pub is_of_trait: bool,
     /// Why it cannot be renamed, if it cannot.
     pub refusal: Option<&'static str>,
+    /// The units of the crates that can have it, once these were asked for.
+    pub crates: OnceCell<Vec<usize>>,
 }
 
 impl New<'_> {
+    /// The units of the crates that can have it.
+    pub fn crates_in(&self, ws: &WorkspaceIndex) -> &[usize] {
+        self.crates.get_or_init(|| {
+            if self.kind == DefKind::Mod {
+                // Those that have a line for it.
+                let lines = std::iter::once(&self.place).chain(&self.also).filter(|place| !place.is_file());
+                return lines.flat_map(|line| ws.resolved_reader_file_ids(&line.file.to_string_lossy())).map(|(unit, _)| unit).collect();
+            }
+            let of = self.place.file.to_string_lossy();
+            let mut crates = ws.readers_of_file(&of);
+            if let Some(folder) = self.place.file.parent().filter(|_| ws.compiled_hash(&of).is_none()) {
+                // The file of a new module is one of all the crates that compile the file which can have its line.
+                let parents = [folder.join("mod.rs"), folder.with_extension("rs")];
+                crates.extend(parents.iter().flat_map(|parent| ws.readers_of_file(&parent.to_string_lossy())));
+            }
+            crates
+        })
+    }
+
     /// Whether it is declared at `start` of `moved`, the file `file`.
     pub fn is_at(&self, file: &str, moved: &Moved, start: Place) -> bool {
         let col = |line: &str| line[..byte_of(line, start.1)].chars().count() as u32 + 1;
@@ -156,17 +175,16 @@ impl<'a> Texts<'a> {
         let (tree, at) = (ridx_syntax::parse(code), at - start);
         if let Some((kind, of)) = part_at(&tree, at) {
             let of = if kind == DefKind::Field { self.declaration(&file, start + of) } else { None };
-            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None };
+            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None, crates: OnceCell::new() };
         }
         // No name is at the start of a file: that is the module.
         let is_file = (place.line, place.col) == (1, 1);
         let (kind, of_trait) = (kind_at(&tree, at).unwrap_or(if is_file { DefKind::Mod } else { DefKind::Local }), trait_of(&tree, at));
         let refusal = match of_trait {
             Some(OfTrait::Implements(_)) => Some("the trait that it implements an item of is not known"),
-            _ if is_file || is_module_of_file(&tree, at) => Some(NO_FILE),
             _ => None,
         };
-        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal }
+        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal, crates: OnceCell::new() }
     }
 
     /// The text that `file` has now.

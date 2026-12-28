@@ -184,6 +184,10 @@ impl<'w> ItemDb for RidxV5ItemDb<'w> {
         self.is_of_file(module, file)
     }
 
+    fn is_inline_in(&self, module: GlobalDefId, file: FileId) -> bool {
+        self.file_of_module(module).is_none_or(|before| before == file || !self.ws.are_several_at(&self.src.path_of(before).to_string_lossy()))
+    }
+
     fn type_alias_target(&self, alias_def: GlobalDefId) -> Option<ImplTargetKey> {
         let r_idx = alias_def.krate.0 as usize;
         let reader = self.ws.readers().get(r_idx)?;

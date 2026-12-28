@@ -16,6 +16,7 @@ use crate::overlay::OverlayManager;
 use ridx_format::raw_names::of_token;
 use ridx_format::rename_cache::RenameWorkspaceCache;
 use ridx_format::rename_parse::ParsedUnindexedTarget;
+use ridx_format::{LocationReferences, WorkspaceIndex};
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, Token, TokenKind as T};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -55,44 +56,84 @@ pub fn detect_module_file_rename(decl_file: &str, decl_lines: &[&str], decl_line
     let decl_p = Path::new(decl_file);
     let Some(parent) = decl_p.parent() else { return Ok(Vec::new()) };
     let stem = decl_p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    // Where the module's file lies: beside a crate root (by any name, `src/bin/server.rs`: as Cargo has the targets) or
-    // a `mod.rs`, else in the declaring file's own directory; then below each inline module around the declaration
-    // (`mod outer { mod foo; }` is `outer/foo.rs`): ocr review of ca7f5901.
-    let crate_root = match super::cargo_meta::target_roots(decl_p) {
-        Some(roots) => roots.iter().any(|r| ridx_format::canonicalize_best_effort(r) == ridx_format::canonicalize_best_effort(decl_p)),
-        // Without Cargo's answer (offline), the targets it finds by itself (ocr review of 32e0e526).
-        None => auto_target_root(decl_p).unwrap_or(matches!(stem, "lib" | "main")),
-    };
-    let mut dir = if crate_root || stem == "mod" { parent.to_path_buf() } else { parent.join(stem) };
-    let Some(inline) = enclosing_inline_modules(decl_lines, idx, declared.start) else {
-        // A text-only rename would leave the file where the new name is not looked for (ocr review of 32e0e526).
-        return Err(format!("Cannot rename module `{target_name}`: an inline module around it has a `#[path]`, so where its file lies is not known"));
-    };
+    // Where the module's file lies: beside the file or in its own directory; then below each inline module around the
+    // declaration (`mod outer { mod foo; }` is `outer/foo.rs`): ocr review of ca7f5901.
+    let mut dir = if has_modules_beside(decl_p) { parent.to_path_buf() } else { parent.join(stem) };
+    // Where one around it has a `#[path]`, the lines that lead to the file tell where that is.
+    let Some(inline) = enclosing_inline_modules(decl_lines, idx, declared.start) else { return Ok(Vec::new()) };
     for m in inline {
         dir.push(m);
     }
-    let (file, folder) = (dir.join(format!("{target_name}.rs")), dir.join(target_name));
-    let (new_file, new_folder) = (dir.join(format!("{new_name}.rs")), dir.join(new_name));
-    let uri = |p: &Path| path_to_uri(&p.to_string_lossy());
+    // Without a module that has a file the folder of that name is of another target.
+    if is_inline && !has_files(decl_lines, idx, declared.start) {
+        return Ok(Vec::new());
+    }
+    moves_of(&dir.join(target_name), new_name, is_inline)
+}
+
+/// Whether the modules of `file` lie beside it: it is a crate root (by any name, `src/bin/server.rs`: as Cargo has the targets) or a `mod.rs`.
+fn has_modules_beside(file: &Path) -> bool {
+    let is_root = match super::cargo_meta::target_roots(file) {
+        Some(roots) => roots.iter().any(|root| ridx_format::canonicalize_best_effort(root) == ridx_format::canonicalize_best_effort(file)),
+        // Without Cargo's answer (offline), the targets it finds by itself (ocr review of 32e0e526).
+        None => auto_target_root(file).unwrap_or(file.ends_with("lib.rs") || file.ends_with("main.rs")),
+    };
+    is_root || file.ends_with("mod.rs")
+}
+
+/// The files of a module that move when it is called `new_name`, as (old, new) URIs in the order to apply them. They are at `files`, with `.rs` or as a folder.
+/// `is_inline`: it is one with braces, whose folder has the files of the modules in it.
+pub(in crate::lsp) fn moves_of(files: &Path, new_name: &str, is_inline: bool) -> Result<Vec<(String, String)>, String> {
+    let with_rs = |files: &Path| files.with_file_name(format!("{}.rs", files.file_name().unwrap_or_default().to_string_lossy()));
+    let (folder, new_folder) = (files.to_path_buf(), files.with_file_name(new_name));
+    let (file, new_file) = (with_rs(&folder), with_rs(&new_folder));
     let mut moves = Vec::new();
-    if is_inline {
-        // Without a module that has a file the folder of that name is of another target.
-        moves.extend((folder.is_dir() && has_files(decl_lines, idx, declared.start)).then_some((&folder, &new_folder)));
-    } else if file.is_file() {
+    if !is_inline && file.is_file() {
         moves.push((&file, &new_file));
-        if folder.is_dir() {
-            moves.push((&folder, &new_folder));
-        }
-    } else if folder.join("mod.rs").is_file() {
+    }
+    if folder.is_dir() && (is_inline || !moves.is_empty() || folder.join("mod.rs").is_file()) {
         moves.push((&folder, &new_folder));
     }
     // The new name taken in either layout (`bar.rs`, or `bar/mod.rs` beside a file-only `foo.rs`) leaves two files for
     // one module.
     let taken = [&new_file, &new_folder].into_iter().find(|p| p.exists() && (!moves.is_empty()));
     if let Some(taken) = taken {
-        return Err(format!("Cannot rename module `{target_name}` to `{new_name}`: {} already exists", taken.display()));
+        let name = files.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!("Cannot rename module `{name}` to `{new_name}`: {} already exists", taken.display()));
     }
+    let uri = |p: &Path| path_to_uri(&p.to_string_lossy());
     Ok(moves.into_iter().map(|(old, new)| (uri(old), uri(new))).collect())
+}
+
+/// The same of a module that the call of a macro declares, `mods!(name);`, by the files of the crate that has it. None of one with a line of its own. The name is
+/// at `at`, a line and a column of `lines`, the text of the file that `refs` are the references of.
+pub(super) fn moves_of_made(ws: &WorkspaceIndex, refs: &LocationReferences<'_>, (lines, at): (&[&str], (u32, u32)), new_name: &str) -> Result<Vec<(String, String)>, String> {
+    let before: String = lines.get(at.0 as usize - 1).map(|line| line.chars().take(at.1 as usize - 1).collect()).unwrap_or_default();
+    let (file, name) = (refs.target_resolved_path(), of_token(refs.target_symbol));
+    let (Some(folder), Some(own)) = (file.parent().filter(|_| !before.trim_end().ends_with("mod")), file.file_stem()) else { return Ok(Vec::new()) };
+    let is_of_crate = |file: &Path| ws.resolved_reader_file_ids(&file.to_string_lossy()).iter().any(|&(idx, _)| Some(idx) == refs.target_reader_idx);
+    let mut dir = if has_modules_beside(&file) { folder.to_path_buf() } else { folder.join(own) };
+    let Some(inline) = enclosing_inline_modules(lines, at.0 as usize - 1, before.len()) else {
+        return Err(format!("Cannot rename module `{name}`: an inline module around it has a `#[path]`, so where its file lies is not known"));
+    };
+    inline.into_iter().for_each(|module| dir.push(module));
+    let new_name = new_name.strip_prefix("r#").unwrap_or(new_name);
+    let files = Some(dir.join(name)).filter(|files| is_of_crate(&files.with_extension("rs")) || is_of_crate(&files.join("mod.rs")));
+    match files.filter(|_| name != new_name && called_macro_makes_file(lines, (at.0 as usize - 1, before.len())) != Some(false)) {
+        Some(files) => moves_of(&files, new_name, false),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Whether the macro whose call is around the byte `at` of a line makes a `mod foo;`: one with `mod $name {}` does not.
+fn called_macro_makes_file(lines: &[&str], (line, at): (usize, usize)) -> Option<bool> {
+    let text = lines.join("\n");
+    let at = lines[..line].iter().map(|line| line.len() + 1).sum::<usize>() + at;
+    let tree = ridx_syntax::parse(&text);
+    let call = tree.ancestors(tree.covering(at)).filter(|&node| tree.kind(node) == K::MacroCall).last()?;
+    let path = tree.text(tree.child(call, K::Path)?);
+    let (around, name) = path.rsplit_once("::").unwrap_or(("", path));
+    makes_file(&tree, name.trim(), around.is_empty().then_some(tree.range(call).start), &mut Vec::new())
 }
 
 /// Whether the module that byte `in_line` of line `idx` of `lines` declares with braces has some with files in it: `mod outer { mod foo; }`.
@@ -108,7 +149,7 @@ fn has_files(lines: &[&str], idx: usize, in_line: usize) -> bool {
         K::MacroCall => {
             let path = tree.child(n, K::Path).map_or("", |path| tree.text(path));
             let (around, name) = path.rsplit_once("::").unwrap_or(("", path));
-            names_file(&tree, n) || makes_file(&tree, name.trim(), around.is_empty().then_some(tree.range(n).start), &mut Vec::new())
+            names_file(&tree, n) || makes_file(&tree, name.trim(), around.is_empty().then_some(tree.range(n).start), &mut Vec::new()) == Some(true)
         }
         _ => false,
     })
@@ -125,19 +166,24 @@ fn names_file(tree: &SyntaxTree<'_>, node: NodeId) -> bool {
 }
 
 /// Whether the macro that `name` stands for at the byte `at` makes a `mod foo;`, or calls one that does. `None`: it is named by a path, as an exported
-/// one can be everywhere. `seen`: the names that were looked at.
-fn makes_file<'t>(tree: &SyntaxTree<'t>, name: &'t str, at: Option<usize>, seen: &mut Vec<&'t str>) -> bool {
+/// one can be everywhere. `seen`: the names that were looked at. The answer is `None` when no text here tells what the macro makes.
+fn makes_file<'t>(tree: &SyntaxTree<'t>, name: &'t str, at: Option<usize>, seen: &mut Vec<&'t str>) -> Option<bool> {
     if seen.contains(&name) {
-        return false;
+        return Some(false);
     }
     seen.push(name);
     // The last one in front, in a module or a block around the call.
     let is_seen = |rules| at.is_none_or(|at| tree.range(rules).start < at && tree.parent(rules).is_none_or(|scope| tree.range(scope).contains(&at)));
     let is_it = |rules| tree.child(rules, K::Name).is_some_and(|own| tree.text(own) == name) && is_seen(rules);
-    let Some(rules) = tree.descendants(tree.root()).filter(|&rules| tree.kind(rules) == K::MacroRules && is_it(rules)).last() else { return false };
+    let rules = tree.descendants(tree.root()).filter(|&rules| tree.kind(rules) == K::MacroRules && is_it(rules)).last()?;
     let tokens = tokens_of(tree, rules);
-    let mut calls = tokens.windows(2).filter(|two| two[0].kind == T::Ident && two[1].kind == T::Bang).map(|two| two[0].text(tree.src));
-    names_file(tree, rules) || calls.any(|name| makes_file(tree, name, at, seen))
+    let calls = tokens.windows(2).filter(|two| two[0].kind == T::Ident && two[1].kind == T::Bang).map(|two| two[0].text(tree.src));
+    let made = calls.filter(|name| *name != "macro_rules").try_fold(false, |makes, name| Some(makes || makes_file(tree, name, at, seen)?));
+    if names_file(tree, rules) {
+        Some(true)
+    } else {
+        made
+    }
 }
 
 /// The inline modules (`mod outer { … }`) around the declaration at byte `in_line` of line `idx` of `lines`, outermost

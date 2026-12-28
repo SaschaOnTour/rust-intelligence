@@ -133,7 +133,7 @@ fn starts_in_string(line: &str, open: &mut Option<&'static str>) -> bool {
 }
 
 /// The manifests above `file`, the nearest first.
-fn manifests_above(file: &Path) -> Vec<PathBuf> {
+pub(crate) fn manifests_above(file: &Path) -> Vec<PathBuf> {
     file.ancestors().skip(1).map(|folder| folder.join("Cargo.toml")).filter(|manifest| manifest.is_file()).collect()
 }
 
@@ -241,6 +241,18 @@ fn of_package<T>(answer: &Value, file: &Path, of: impl Fn(&Value) -> Option<T>) 
 pub(crate) fn target_roots(file: &Path) -> Option<Vec<PathBuf>> {
     let roots = |package: &Value| Some(package["targets"].as_array()?.iter().filter_map(|t| t["src_path"].as_str().map(PathBuf::from)).collect());
     of_package(&*metadata(file, Check::Package)?, file, roots)
+}
+
+/// The targets of all packages in the workspace of the manifest `manifest`: the manifest of the package, the name and the root file of each. `None` when Cargo
+/// does not tell them, as while a manifest is edited.
+pub(crate) fn all_targets(manifest: &Path) -> Option<Vec<(PathBuf, String, PathBuf)>> {
+    let answer = metadata(manifest, Check::All)?;
+    let of_package = |package: &Value| {
+        let manifest = package["manifest_path"].as_str().map(PathBuf::from);
+        let target = |target: &Value| Some((manifest.clone()?, target["name"].as_str()?.to_string(), PathBuf::from(target["src_path"].as_str()?)));
+        package["targets"].as_array().into_iter().flatten().filter_map(target).collect::<Vec<_>>()
+    };
+    Some(answer["packages"].as_array().into_iter().flatten().flat_map(of_package).collect())
 }
 
 /// Cargo's kind (`lib`, `bin`, `example`, `test`, `bench`, `custom-build`, ..) and name of the target whose root file

@@ -75,12 +75,17 @@ pub(super) fn behind_attributes(text: &str, from: usize) -> usize {
     let mut pos = from;
     loop {
         skip_trivia(text, &mut pos);
-        let end = text[pos..].starts_with("#[").then(|| find_code(text, pos + 2, |p, depth| depth == 0 && text.as_bytes()[p] == b']')).flatten();
-        match end {
-            Some(end) => pos = end + 1,
+        match end_of_attribute(text, pos) {
+            Some(end) => pos = end,
             None => return pos,
         }
     }
+}
+
+/// The byte behind the attribute that starts at `from`, if one does.
+pub(in crate::overlay) fn end_of_attribute(text: &str, from: usize) -> Option<usize> {
+    let open = text[from..].starts_with("#[").then_some(from + 2)?;
+    find_code(text, open, |p, depth| depth == 0 && text.as_bytes()[p] == b']').map(|end| end + 1)
 }
 
 /// The byte after the `}` closing the block opened at `open`.

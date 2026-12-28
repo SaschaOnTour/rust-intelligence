@@ -138,7 +138,8 @@ impl WorkspaceIndex {
         }
 
         // Every crate has its root at the empty path: a library and a binary of one name are told apart by the file.
-        let disambiguate_line = target_path.is_empty() || explicit_def.is_some() && home.is_some_and(|r| r.has_multiple_definitions_at_path(&local_path));
+        let has_another = || explicit_def.is_some_and(|(file, line, kind, _)| target_idx.is_some_and(|t| self.has_another_at(t, &local_path, kind, (file, line))));
+        let disambiguate_line = target_path.is_empty() || explicit_def.is_some() && home.is_some_and(|r| r.has_multiple_definitions_at_path(&local_path)) || has_another();
         let ref_target = ReferenceTarget {
             kind: explicit_def.map(|d| d.2),
             name: explicit_def.map(|d| d.3),
@@ -152,7 +153,8 @@ impl WorkspaceIndex {
         let target_builds: Vec<usize> = target_idx
             .map(|t| {
                 let (name, version) = (self.readers[t].crate_name(), self.readers[t].crate_version());
-                (0..self.readers.len()).filter(|&s| s == t || (self.readers[s].crate_name() == name && self.readers[s].crate_version() == version)).collect()
+                let is_of_crate = |s: usize| self.is_reader_external(t) || self.are_of_one_crate(s, t);
+                (0..self.readers.len()).filter(|&s| s == t || (self.readers[s].crate_name() == name && self.readers[s].crate_version() == version && is_of_crate(s))).collect()
             })
             .unwrap_or_default();
 
@@ -172,7 +174,8 @@ impl WorkspaceIndex {
             let is_exact_target_unit =
                 if let (Some(target_unit), Some(ru)) = (effective_unit_key, reader_unit) { ru == target_unit } else { target_idx == Some(i) || reader_crate == target_crate };
 
-            let is_sibling_unit = target_idx.map(|t| self.are_sibling_workspace_units(t, i)).unwrap_or(false);
+            // A program can have the name of the library beside it.
+            let is_sibling_unit = target_idx.is_some_and(|t| self.are_of_one_crate(t, i));
 
             let is_same_package = is_exact_target_unit || is_sibling_unit;
 
@@ -181,7 +184,7 @@ impl WorkspaceIndex {
                     .map(|tu| {
                         let in_deps = self.reader_dependencies.get(i).map(|d| d.iter().any(|dep| dep == tu)).unwrap_or(false);
                         let in_extern = self.reader_extern_units.get(i).map(|m| m.values().any(|uk| uk == tu)).unwrap_or(false);
-                        in_deps || in_extern
+                        in_deps || in_extern || reader_crate == target_crate && target_builds.iter().any(|&t| self.is_reader_in_dep_graph(&[i], t))
                     })
                     .unwrap_or(false);
 
@@ -219,18 +222,20 @@ impl WorkspaceIndex {
 
             // The target as this shard writes it, then as others do.
             let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
+            let outdated = self.outdated_in(i);
             let own_path = if is_same_package { reader.recorded(&global_path) } else { Cow::Borrowed(&*global_path) };
             let mut query_paths = vec![&*own_path];
             // A relative path is the target in the crate that wrote it only.
             let as_given = (is_same_package || target_path != local_path).then_some(target_path);
+            // To a program with the name of a library that it uses the complete path is one of that.
+            let is_of_namesake = own_path != global_path && is_sibling_unit && self.links_namesake(i);
             for path in std::iter::once(&*global_path).chain(as_given).chain(spellings.iter().map(String::as_str)) {
-                if !query_paths.contains(&path) {
+                if !query_paths.contains(&path) && !(is_of_namesake && path == global_path) {
                     query_paths.push(path);
                 }
             }
             for q_path in query_paths {
-                let refs = reader.find_references(q_path);
-                for r in refs {
+                for r in reader.find_references(q_path).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
                     let r_target_unit = reader.target_unit(r);
                     if let Some(target_unit) = effective_unit_key {
                         if !r_target_unit.is_empty() {
@@ -289,7 +294,11 @@ impl WorkspaceIndex {
                             });
                             for cand in cands.iter() {
                                 for r in reader.find_references(cand) {
-                                    if r.target_line() != 0 && points_at_definition(reader, r, coords) && matches_reference_target(reader, r, &ref_target) {
+                                    if !outdated.contains(&r.span().file_id())
+                                        && r.target_line() != 0
+                                        && points_at_definition(reader, r, coords)
+                                        && matches_reference_target(reader, r, &ref_target)
+                                    {
                                         push_reference(reader, r, (reader_crate, reader_unit, source_root), &mut seen_refs, &mut all_refs);
                                     }
                                 }
@@ -318,7 +327,7 @@ impl WorkspaceIndex {
                         let of_crate = (*global_path == *target_crate).then(|| ReferenceTarget { name: Some(alias), ..ref_target.clone() });
                         let aliased =
                             alias_spellings.entry(alias.as_str()).or_insert_with(|| if of_crate.is_some() { target_crate.to_string() } else { format!("{alias}::{from_root}") });
-                        for r in reader.find_references(aliased) {
+                        for r in reader.find_references(aliased).into_iter().filter(|r| !outdated.contains(&r.span().file_id())) {
                             let r_target_unit = reader.target_unit(r);
                             if let Some(target_unit) = target_unit_key {
                                 if !r_target_unit.is_empty() {

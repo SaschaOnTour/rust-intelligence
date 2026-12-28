@@ -13,6 +13,7 @@
 
 use super::failed_build_tests::{index_opts, write};
 use super::lsp_server::{place, Server};
+use super::uses_left_out_tests::below;
 use super::*;
 use crate::indexer::driver::find_driver_binary;
 use crate::indexer::orchestrate::try_run_indexing;
@@ -92,7 +93,7 @@ pub(super) struct Edited {
     pub(super) lib: PathBuf,
     pub(super) shapes: PathBuf,
     pub(super) texts: BTreeMap<PathBuf, String>,
-    _dir: TestDir,
+    pub(super) dir: TestDir,
 }
 
 impl Edited {
@@ -113,9 +114,9 @@ impl Edited {
         let root = PathBuf::from(uri_to_path(&path_to_uri(dir.0.canonicalize().unwrap().to_str().unwrap()))).join("ws");
         files.iter().for_each(|(file, text)| write(&root, file, text));
         try_run_indexing(index_opts(&root, &dir.0.join("cas"), &driver)).expect("index");
-        let sources: Vec<(PathBuf, String)> = files.iter().filter(|(file, _)| file.ends_with(".rs")).map(|(file, text)| (root.join(file), text.to_string())).collect();
+        let sources: Vec<(PathBuf, String)> = files.iter().filter(|(file, _)| file.ends_with(".rs")).map(|(file, text)| (below(&root, file), text.to_string())).collect();
         let (lib, shapes) = (sources[0].0.clone(), sources[1].0.clone());
-        Some(Self { server: Server::start(&root), lib, shapes, texts: sources.into_iter().collect(), _dir: dir })
+        Some(Self { server: Server::start(&root), lib, shapes, texts: sources.into_iter().collect(), dir })
     }
 
     pub(super) fn edit(&mut self, file: &Path, text: &str) {

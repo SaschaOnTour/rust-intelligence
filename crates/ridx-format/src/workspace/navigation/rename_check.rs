@@ -13,6 +13,7 @@
 use super::qualified_path::{extract_impl_trait, extract_root_crate};
 use super::trait_impl_refs::strip_generics;
 use super::*;
+use crate::format::RefEntry;
 use crate::workspace::rename_parse::has_self_receiver;
 use crate::workspace::RenameRefusal;
 use std::path::Path;
@@ -119,22 +120,17 @@ impl WorkspaceIndex {
 
         if !matches!(def.kind, DefKind::AssocFn | DefKind::AssocConst | DefKind::AssocTy | DefKind::Field | DefKind::Variant | DefKind::VariantCtor | DefKind::Local) {
             let aliases = self.collect_reexport_aliases(def.path);
-            let needs_unmerged_check = aliases.iter().any(|alias| {
-                self.readers.iter().enumerate().any(|(i, r)| {
-                    !self.is_reader_external(i)
-                        && r.find_references(alias).iter().any(|aref| {
-                            DefKind::from(aref.kind) == def.kind
-                                && (def.start_line == 0 || aref.target_line() == 0 || aref.target_line() == def.start_line)
-                                && (precomputed_refs.is_some() || aref.target_line() == 0 || def.reader_idx.is_some_and(|ti| !self.is_reader_in_dep_graph(&[ti], i)))
-                        })
-                })
+            let needs_unmerged_check = aliases.iter().flat_map(|alias| self.uses_by_alias(alias)).any(|(i, aref)| {
+                DefKind::from(aref.kind) == def.kind
+                    && (def.start_line == 0 || aref.target_line() == 0 || aref.target_line() == def.start_line)
+                    && (precomputed_refs.is_some() || aref.target_line() == 0 || def.reader_idx.is_some_and(|ti| !self.is_reader_in_dep_graph(&[ti], i)))
             });
             if needs_unmerged_check {
                 let owned_refs;
                 let refs_slice = match precomputed_refs {
                     Some(s) => s,
                     None => {
-                        owned_refs = self.find_references_for_unit_with_target(def.path, def.unit_key, Some((def.file, def.start_line, def.kind, def.name)));
+                        owned_refs = self.uses_of(def);
                         &owned_refs
                     }
                 };
@@ -237,7 +233,11 @@ impl WorkspaceIndex {
                             continue;
                         }
                         let tp2 = reader.get_str(r2.target_path_offset());
-                        if tp2.rsplit("::").next() == Some(target_name) && canonicalize_symbol_path(reader, tp2) != def_canon && !same_trait_assoc_family(def.path, tp2) {
+                        // A file can be two modules: `one::Item` and `two::Item` are declared at one place.
+                        let place = |r: &RefEntry| (r.target_file_offset(), r.target_line(), r.target_col());
+                        let is_one = r.target_line() > 0 && place(r) == place(r2);
+                        if tp2.rsplit("::").next() == Some(target_name) && !is_one && canonicalize_symbol_path(reader, tp2) != def_canon && !same_trait_assoc_family(def.path, tp2)
+                        {
                             return (true, true);
                         }
                     }
@@ -250,8 +250,7 @@ impl WorkspaceIndex {
     /// Lightweight validation for `textDocument/prepareRename` without expanding full workspace edits.
     pub fn check_prepare_rename_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<Result<ResolvedDefinition<'a>, RenameRefusal>> {
         let def = self.find_definition_at(file, line, col)?;
-        let checked = self.check_rename_refusal_for_def(&def, None).and_then(|()| self.add_renamed_in_macros(&def, &mut Vec::new()));
-        Some(checked.map(|_| def))
+        Some(self.check_renamed(&def).map(|()| def))
     }
 
     /// Returns `(def_crate, owner_short, is_trait_owner, has_self, is_externally_visible)` for semantic resolution in unindexed Cargo targets.
@@ -310,13 +309,8 @@ impl WorkspaceIndex {
     /// `RenameRefusal` if renaming the target symbol is semantically unsafe or disallowed.
     pub fn try_find_rename_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<Result<LocationReferences<'a>, RenameRefusal>> {
         let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
-        if let Err(refusal) = self.check_rename_refusal_for_def(&def, Some(&refs)) {
-            return Some(Err(refusal));
-        }
-        self.expand_trait_impl_for_rename(&def, &mut refs);
-        self.expand_rename_type_and_sibling_refs(&def, &mut refs);
-        let is_declared_in_macro = match self.add_renamed_in_macros(&def, &mut refs) {
-            Ok(is_declared) => is_declared,
+        let (renamed, is_declared_in_macro) = match self.add_renamed(&def, &mut refs) {
+            Ok(renamed) => renamed,
             Err(refusal) => return Some(Err(refusal)),
         };
         Some(Ok(LocationReferences {
@@ -332,6 +326,7 @@ impl WorkspaceIndex {
             target_unit_key: def.unit_key,
             target_reader_idx: def.reader_idx,
             is_declared_in_macro,
+            renamed_with: renamed.into_iter().skip(1).collect(),
             references: refs,
         }))
     }

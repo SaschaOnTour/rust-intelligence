@@ -29,6 +29,7 @@ use super::target::{Item, New};
 use super::typed::{file_of, name_of, Texts};
 use super::without_index::own_name;
 use crate::live::{LiveLocation, SettingTexts};
+use crate::lsp::editing::declared_files::Named;
 use crate::lsp::position_converter::PositionConverter;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
@@ -123,11 +124,34 @@ pub(super) struct NamesLeftOut {
     of_one_module: BTreeMap<String, BTreeSet<String>>,
     /// The lines that declare each file, one for each configuration: the text that has it, and the byte of the name there.
     declared: BTreeMap<String, Vec<(String, usize)>>,
+    /// The crates that have each file, by numbers: for the crates that have one which others have too.
+    crates_of: HashMap<String, Vec<usize>>,
     /// Where files would be that a `mod` line names and that are not there yet.
     missing: Vec<PathBuf>,
     /// The code of each package, by its folder.
     code: RefCell<HashMap<PathBuf, Rc<Code>>>,
     pub texts: ConditionalTexts,
+}
+
+/// The other places of `module`, one that the index does not have: the line that leads to its file, and the files that the line leads to. `declared`: the lines
+/// that lead to each file.
+pub(super) fn places_of_module(declared: &BTreeMap<String, Vec<(String, usize)>>, texts: &Texts<'_>, module: &New<'_>) -> Vec<LiveLocation> {
+    let (file, text) = (name_of(&module.place.file), |file: &str| texts.text_now(file));
+    let (is_file, at) = ((module.place.line, module.place.col) == (1, 1), text(&file).map_or(0, |text| byte_of_place(&text, &module.place)));
+    let own = if is_file { declared.get(&file).cloned().unwrap_or_default() } else { vec![(file.clone(), at)] };
+    if module.kind != DefKind::Mod {
+        return Vec::new();
+    }
+    let start = |file: &String| LiveLocation { file: file.into(), line: 1, col: 1, end_line: 1, end_col: 1, live: true };
+    let files: Vec<_> = declared.iter().filter(|(_, lines)| own.iter().any(|line| lines.contains(line))).collect();
+    let name_at = |(by, at): &(String, usize)| {
+        let (text, at) = (text(by)?, *at);
+        let name = raw_names::token_at(&text, at).filter(|name| name.start == at)?;
+        let (start, col) = (place_in(&text, at), |at: usize| text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].chars().count() as u32 + 1);
+        Some(LiveLocation { file: by.into(), line: start.0 + 1, col: col(at), end_line: start.0 + 1, end_col: col(name.end), live: true })
+    };
+    let lines: BTreeSet<&(String, usize)> = files.iter().flat_map(|(_, lines)| *lines).chain(&own).collect();
+    files.iter().map(|(file, _)| start(file)).chain(lines.into_iter().filter_map(name_at)).filter(|place| *place != module.place).collect()
 }
 
 impl NamesLeftOut {
@@ -179,6 +203,16 @@ impl NamesLeftOut {
 
     pub fn macros(&self) -> &Macros {
         &self.macros
+    }
+
+    /// What the text of `file` on disk names of other files, when that is known.
+    pub fn named(&self, file: &str) -> Option<Arc<Named>> {
+        self.facts.get(file).map(|facts| Arc::clone(&facts.named))
+    }
+
+    /// Whether a crate has both files, also when a condition leaves it out as a whole. The index has nothing of what `tests/linux.rs` takes in elsewhere.
+    pub fn are_of_one_crate(&self, file: &str, other: &str) -> bool {
+        self.crates_of.get(file).zip(self.crates_of.get(other)).is_some_and(|(crates, others)| crates.iter().any(|number| others.contains(number)))
     }
 
     /// The files that are the module of `file` in other configurations.
@@ -235,24 +269,9 @@ impl NamesLeftOut {
         })
     }
 
-    /// The other places of `module`, one that the index does not have: the line that leads to its file, and the files that the line leads to.
+    /// The other places of `module`, one that the index does not have: see [`places_of_module`].
     pub fn places_of_module(&self, texts: &Texts<'_>, module: &New<'_>) -> Vec<LiveLocation> {
-        let (file, text) = (name_of(&module.place.file), |file: &str| texts.text_now(file));
-        let (is_file, at) = ((module.place.line, module.place.col) == (1, 1), text(&file).map_or(0, |text| byte_of_place(&text, &module.place)));
-        let own = if is_file { self.declared.get(&file).cloned().unwrap_or_default() } else { vec![(file.clone(), at)] };
-        if module.kind != DefKind::Mod {
-            return Vec::new();
-        }
-        let start = |file: &String| LiveLocation { file: file.into(), line: 1, col: 1, end_line: 1, end_col: 1, live: true };
-        let files: Vec<_> = self.declared.iter().filter(|(_, lines)| own.iter().any(|line| lines.contains(line))).collect();
-        let name_at = |(by, at): &(String, usize)| {
-            let (text, at) = (text(by)?, *at);
-            let name = raw_names::token_at(&text, at).filter(|name| name.start == at)?;
-            let (start, col) = (place_in(&text, at), |at: usize| text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at].chars().count() as u32 + 1);
-            Some(LiveLocation { file: by.into(), line: start.0 + 1, col: col(at), end_line: start.0 + 1, end_col: col(name.end), live: true })
-        };
-        let lines: BTreeSet<&(String, usize)> = files.iter().flat_map(|(_, lines)| *lines).chain(&own).collect();
-        files.iter().map(|(file, _)| start(file)).chain(lines.into_iter().filter_map(name_at)).filter(|place| *place != module.place).collect()
+        places_of_module(&self.declared, texts, module)
     }
 
     /// The conditions of the lines that lead to `file`. Where they do not hold it is no part of the crate.
@@ -270,7 +289,7 @@ impl NamesLeftOut {
     pub fn units(&self, ws: &WorkspaceIndex, file: &str) -> Option<&Units> {
         let of = self.files.get(file)?;
         Some(of.units.get_or_init(|| {
-            let (owners, compiled_in) = (ws.reader_indices_for_file(file), ws.resolved_reader_file_ids(file));
+            let (owners, compiled_in) = (ws.readers_of_file(file), ws.resolved_reader_file_ids(file));
             let package = owners.first().and_then(|unit| ws.source_root_at(*unit)).map(Path::to_path_buf);
             let with_flags = self.units_with_flags(ws, file);
             let flags = number_of_flags(ws, &with_flags);

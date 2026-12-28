@@ -138,16 +138,21 @@ pub(super) fn project(name: &str, files: &[(&str, &'static str)]) -> Option<(Edi
     project_with(name, &[("Cargo.toml", MANIFEST)], files)
 }
 
+/// `file` in the folder `root`, as this system writes a path.
+pub(super) fn below(root: &Path, file: &str) -> PathBuf {
+    file.split('/').fold(root.to_path_buf(), |folder, part| folder.join(part))
+}
+
 pub(super) fn project_with(name: &str, manifests: &[(&str, &str)], files: &[(&str, &'static str)]) -> Option<(Edited, Vec<(PathBuf, String)>)> {
     let plain: Vec<(&str, String)> = files.iter().map(|(file, code)| (*file, with_name(code, "", ""))).collect();
     let written: Vec<(&str, &str)> = manifests.iter().copied().chain(plain.iter().map(|(file, text)| (*file, text.as_str()))).collect();
     let e = Edited::of_files(name, &written)?;
     let root = e.lib.ancestors().nth(2).unwrap().to_path_buf();
-    Some((e, files.iter().map(|(file, code)| (root.join(file), code.to_string())).collect()))
+    Some((e, files.iter().map(|(file, code)| (below(&root, file), code.to_string())).collect()))
 }
 
 /// The bytes of the places that `code` has the name `name` at.
-fn places(code: &str, name: &str) -> Vec<usize> {
+pub(super) fn places(code: &str, name: &str) -> Vec<usize> {
     code.match_indices(&format!("«{name}»")).map(|(at, _)| with_name(&code[..at], "", "").len()).collect()
 }
 

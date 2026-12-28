@@ -17,6 +17,7 @@
 //! - When the target is a concrete `impl` item (`parent` is not `DefKind::Trait`), only direct
 //!   references to that `impl` item plus the corresponding trait item declaration are included.
 
+use super::named_as::NamedAs;
 use super::*;
 use std::collections::HashSet;
 
@@ -66,6 +67,27 @@ pub(super) fn is_one_of(reader: &IndexReader<memmap2::Mmap>, path: &str, complet
 }
 
 impl WorkspaceIndex {
+    /// The trait that the crate of reader `idx` has at `local`, in each crate which compiles its file.
+    fn trait_declarations(&self, idx: Option<usize>, local: &str) -> Vec<ResolvedDefinition<'_>> {
+        let declared = idx.and_then(|idx| {
+            let (_, entry) = self.readers[idx].definitions_at_path(local).find(|(_, entry)| DefKind::from(entry.kind) == DefKind::Trait && !entry.is_reexport())?;
+            Some(self.make_resolved_definition(idx, entry))
+        });
+        declared.iter().flat_map(|declared| self.declarations_of(declared)).collect()
+    }
+
+    /// What the crates call that trait, which has the complete path `global` in its own one.
+    pub(super) fn trait_named_as(&self, (idx, local): (Option<usize>, &str), global: &str) -> NamedAs {
+        let mut paths = super::std_map::std_path_candidates(global);
+        let declared = self.trait_declarations(idx, local);
+        for path in declared.iter().map(|twin| self.full_path(twin).into_owned()) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        self.named_as(paths, &declared)
+    }
+
     /// Expands `out_refs` with container-scoped `trait ↔ impl` links for associated items.
     pub(super) fn expand_trait_impl_references<'a>(&'a self, def: &ResolvedDefinition<'a>, out_refs: &mut Vec<WorkspaceReference<'a>>) {
         self.expand_trait_impl_inner(def, out_refs, false);
@@ -105,7 +127,7 @@ impl WorkspaceIndex {
                                 if DefKind::from(t_def.kind) == def.kind && r.get_str(t_def.name_offset()) == item_name && !t_def.is_macro_expansion() {
                                     let sp = t_def.span();
                                     let f = r.get_file(sp.file_id());
-                                    if seen_locs.insert((f.to_string(), sp.start_line(), sp.start_col())) {
+                                    if !self.is_outdated((t_idx, sp.file_id())) && seen_locs.insert((f.to_string(), sp.start_line(), sp.start_col())) {
                                         out_refs.push(WorkspaceReference {
                                             crate_name: r.crate_name(),
                                             file: f,
@@ -122,11 +144,15 @@ impl WorkspaceIndex {
                             }
                         }
                     }
-                    let trait_assoc_path = format!("{global_trait}::{item_name}");
-                    let t_uk = trait_reader_idx.and_then(|idx| self.unit_keys.get(idx).and_then(|u| u.as_deref()));
-                    for r in self.find_references_for_unit_with_target(&trait_assoc_path, t_uk, None) {
-                        if seen_locs.insert((r.file.to_string(), r.span.start_line(), r.span.start_col())) {
-                            out_refs.push(r);
+                    let unit = |idx: Option<usize>| idx.and_then(|idx| self.unit_keys.get(idx)?.as_deref());
+                    let mut declared = vec![(global_trait.clone(), unit(trait_reader_idx))];
+                    let twins = self.trait_declarations(trait_reader_idx, &local_trait).into_iter().skip(1);
+                    declared.extend(twins.map(|twin| (self.full_path(&twin).into_owned(), unit(twin.reader_idx))));
+                    for (path, unit) in declared {
+                        for r in self.find_references_for_unit_with_target(&format!("{path}::{item_name}"), unit, None) {
+                            if !self.is_outdated_place(&r) && seen_locs.insert((r.file.to_string(), r.span.start_line(), r.span.start_col())) {
+                                out_refs.push(r);
+                            }
                         }
                     }
                     self.expand_from_trait_to_impls(def, item_name, base_tr, &local_trait, &global_trait, trait_reader_idx, &mut seen_locs, out_refs, for_rename);
@@ -210,7 +236,7 @@ impl WorkspaceIndex {
         out_refs: &mut Vec<WorkspaceReference<'a>>,
         for_rename: bool,
     ) {
-        let std_cands = super::std_map::std_path_candidates(global_trait);
+        let of_trait = self.trait_named_as((trait_reader_idx, local_trait), global_trait);
         let max_impl_queries = if def.kind == DefKind::AssocTy
             || matches!(item_name, "poll" | "clone" | "into_iter" | "from" | "into" | "default" | "fmt" | "eq" | "partial_cmp" | "cmp" | "hash" | "deref")
         {
@@ -249,7 +275,7 @@ impl WorkspaceIndex {
 
             for de in reader.deref_entries() {
                 let tgt = reader.get_str(de.target_type_offset);
-                if !is_one_of(reader, strip_generics(tgt), &std_cands) {
+                if !self.is_named(i, strip_generics(tgt), &of_trait) {
                     continue;
                 }
                 let impl_owner = reader.get_str(de.source_type_offset);
@@ -260,7 +286,7 @@ impl WorkspaceIndex {
                     let impl_path = reader.get_str(impl_def.path_offset());
                     let of_impl = super::qualified_path::extract_impl_trait(impl_path).or_else(|| super::decl_lookup::find_enclosing_impl_trait_for_entry(reader, impl_def));
                     if let Some(impl_trait) = of_impl {
-                        if !is_one_of(reader, strip_generics(impl_trait), &std_cands) {
+                        if !self.is_named(i, strip_generics(impl_trait), &of_trait) {
                             continue;
                         }
                     } else if has_qualified_impl_defs {
@@ -279,7 +305,8 @@ impl WorkspaceIndex {
                         assoc_files.push((i, span.file_id()));
                     }
                     // Where the call of a macro makes it stands no name of it.
-                    if !impl_def.is_macro_expansion() && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
+                    let is_named = !impl_def.is_macro_expansion() && !self.is_outdated((i, span.file_id()));
+                    if is_named && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
                         out_refs.push(WorkspaceReference {
                             crate_name: reader.crate_name(),
                             file,
@@ -296,7 +323,7 @@ impl WorkspaceIndex {
                         expanded_impl_refs += 1;
                         let explicit = (!impl_def.is_macro_expansion()).then_some((file, span.start_line(), def.kind, item_name));
                         for r in self.find_references_for_unit_with_target(impl_path, unit_key, explicit) {
-                            if seen_locs.insert((r.file.to_string(), r.span.start_line(), r.span.start_col())) {
+                            if !self.is_outdated_place(&r) && seen_locs.insert((r.file.to_string(), r.span.start_line(), r.span.start_col())) {
                                 out_refs.push(r);
                             }
                         }
@@ -316,7 +343,7 @@ impl WorkspaceIndex {
                 else {
                     continue;
                 };
-                if !is_one_of(reader, strip_generics(impl_trait), &std_cands) {
+                if !self.is_named(i, strip_generics(impl_trait), &of_trait) {
                     continue;
                 }
                 let span = impl_def.span();
@@ -324,7 +351,8 @@ impl WorkspaceIndex {
                 if for_rename && def.kind == DefKind::AssocTy {
                     assoc_files.push((i, span.file_id()));
                 }
-                if !impl_def.is_macro_expansion() && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
+                let is_named = !impl_def.is_macro_expansion() && !self.is_outdated((i, span.file_id()));
+                if is_named && seen_locs.insert((file.to_string(), span.start_line(), span.start_col())) {
                     out_refs.push(WorkspaceReference {
                         crate_name: reader.crate_name(),
                         file,
@@ -341,9 +369,9 @@ impl WorkspaceIndex {
         }
 
         if for_rename {
-            self.expand_trait_qualified_refs(def, item_name, &std_cands, seen_locs, out_refs);
+            self.expand_trait_qualified_refs(def, item_name, &of_trait, seen_locs, out_refs);
             if def.kind == DefKind::AssocTy {
-                self.expand_assoc_ty_projections(def, item_name, raw_parent, local_trait, global_trait, &std_cands, &mut assoc_files, seen_locs, out_refs);
+                self.expand_assoc_ty_projections(def, item_name, raw_parent, local_trait, global_trait, &of_trait, &mut assoc_files, seen_locs, out_refs);
             }
             self.expand_trait_proc_macro_refs(def, item_name, local_trait, seen_locs, out_refs);
         }

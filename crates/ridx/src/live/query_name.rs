@@ -186,7 +186,7 @@ impl LiveDb {
     fn units_of_names(&mut self, ws: &WorkspaceIndex, file: &Path, names: &[u32], overlays: Option<&OverlayManager>) -> Option<Vec<usize>> {
         let engine = self.engine.as_mut()?;
         let (file_unit, _, canon) = engine.locate_and_parse_file(ws, file, &self.manual_overlays, overlays)?;
-        Some(names.iter().map(|&name| engine.unit_for_cursor(ws, file_unit, &canon, name)).collect())
+        Some(names.iter().map(|&name| self.of_unit.unwrap_or_else(|| engine.unit_for_cursor(ws, file_unit, &canon, name))).collect())
     }
 
     /// What the names at the bytes `names` of `new` would stand for, were `new` written at `byte_offset` of the file.

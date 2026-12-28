@@ -44,6 +44,12 @@ impl Texts<'_> {
         Some(LiveLocation { file, line: at.0, col: at.1, end_line: def.end_line, end_col: def.end_col, live: false })
     }
 
+    /// Where the text of now has the line that declares `def`, when that is one of the indexed text.
+    pub fn on_kept_line(&self, def: &ResolvedDefinition<'_>) -> Option<LiveLocation> {
+        let line = self.files.get(&file_of(def))?.line_now(def.start_line.checked_sub(1)?)? + 1;
+        Some(LiveLocation { file: def.resolved_path(), line, col: def.start_col, end_line: line, end_col: def.end_col, live: true })
+    }
+
     /// Where the text of now has the name that the indexed text of `file` has at a line and a column from 1, that of the definition `def`.
     fn name_now(&self, file: &Path, at: (u32, u32), def: Option<(usize, u32)>) -> Option<Span> {
         let place = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).place_now(self.ws, file, at, def, Some(self.now))?;

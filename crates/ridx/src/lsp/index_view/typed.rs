@@ -28,6 +28,7 @@ use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::path::Path;
 
 /// What a name in new text is to the one asked about.
@@ -47,7 +48,12 @@ pub(super) type Told = Vec<((Place, Place), Same)>;
 
 /// The name of a file as the documents of messages have it.
 pub(super) fn name_of(path: &Path) -> String {
-    uri_to_path(&path_to_uri(&path.to_string_lossy()))
+    let name = path.to_string_lossy();
+    // Windows can write one path in several ways: `\\?\C:\src/lib.rs`.
+    if path.is_absolute() && !cfg!(windows) {
+        return name.into_owned();
+    }
+    uri_to_path(&path_to_uri(&name))
 }
 
 pub(super) fn file_of(def: &ResolvedDefinition<'_>) -> String {
@@ -157,7 +163,9 @@ impl<'a> Texts<'a> {
     fn known(&self, place: LiveLocation) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let file = name_of(&place.file);
         if !place.live {
-            return self.ws.find_definition_at(&file, place.line, place.col).map(Ok);
+            // A module that new text has for a file which other crates compile.
+            let module = || place.is_file().then(|| LiveLocation { file: file.as_str().into(), live: true, ..place.clone() });
+            return self.ws.find_definition_at(&file, place.line, place.col).map(Ok).or_else(|| module().map(Err));
         }
         let before = match self.files.get(&file) {
             Some(moved) if !moved.is_unindexed => (|| {
@@ -199,21 +207,22 @@ pub(super) struct Uses<'a> {
 }
 
 impl Uses<'_> {
-    /// Whether the code of `file` can name the target: it is in the crate of that, or in one that uses the crate.
+    /// Whether the code of `file` can name the target: it is in the crate of that, or in one that uses the crate, or has a module since that can be any file.
     pub fn can_be_in(&self, file: &str) -> bool {
-        self.can_be_in_one(file, &self.texts.ws.reader_indices_for_file(file))
+        let has_new_module = || self.texts.files.get(file).and_then(|moved| moved.changed_imports()).is_some_and(|changed| changed.has_new_module);
+        // Of a module each crate has its own.
+        self.can_be_in_one(file, &self.texts.ws.readers_of_file(file)) || !self.is_kind(&[DefKind::Mod]) && has_new_module()
     }
 
     /// The same of a file that `here` are the units of.
     pub fn can_be_in_one(&self, file: &str, here: &[usize]) -> bool {
         let ws = self.texts.ws;
         let (of, crates) = match self.target {
-            Target::Indexed(def, ..) => (file_of(def), is_item(def.kind).then(|| def.reader_idx.into_iter().collect())),
-            Target::New(new) => {
-                let of = new.place.file.to_string_lossy().into_owned();
-                let crates: Vec<usize> = ws.reader_indices_for_file(&of);
-                (of, is_item(new.kind).then_some(crates))
+            Target::Indexed(def, _, items) => {
+                let crates = || items.as_ref().map_or_else(|| def.reader_idx.into_iter().collect(), |items| items.crates().to_vec());
+                (file_of(def), is_item(def.kind).then(crates))
             }
+            Target::New(new) => (new.place.file.to_string_lossy().into_owned(), is_item(new.kind).then(|| new.crates_in(ws).to_vec())),
         };
         let (Some(crates), false) = (crates, of == file) else { return of == file };
         let name = |reader: &usize| ws.readers()[*reader].crate_name();
@@ -233,7 +242,17 @@ impl Uses<'_> {
     /// The places of `moved`, the file `file`, on lines that are new or changed and have the name: with what it is there. Of a file that the index
     /// does not have those are all lines.
     pub fn in_new_text(&self, file: &str, moved: &Moved, conv: &mut PositionConverter) -> Told {
-        let mut told = self.told(file, moved, |line, _| moved.is_new(line), conv);
+        let (crates, mut same_in_all) = (self.texts.ws.crates_sharing(file), HashSet::new());
+        let mut seen = |span: (Place, Place), item: &Item<'_>| {
+            if !self.can_differ(&crates, moved, item) {
+                same_in_all.insert(span);
+            }
+        };
+        let mut told = self.told_seeing(file, moved, |line, _| moved.is_new(line), conv, &mut seen);
+        if !crates.is_empty() {
+            let can_differ = told.iter().map(|(span, _)| *span).filter(|span| !same_in_all.contains(span)).collect();
+            self.tell_in_other_crates((file, moved), &mut told, &can_differ, conv);
+        }
         self.tell_left_out((file, moved), &mut told, conv);
         // Code that no crate compiles can name what is not known here, and stays then.
         let is_unknown = |told: &Told| told.iter().any(|(_, same)| *same == Same::Unknown);
@@ -246,7 +265,12 @@ impl Uses<'_> {
     /// The places of `moved`, the file `file`, that have the name and `is_asked` holds for, given the line from 0 and the column in
     /// characters from 1: with what the name is there.
     pub fn told(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter) -> Told {
-        let mut told = self.told_or_never(file, moved, is_asked, conv, &mut |_, _| {});
+        self.told_seeing(file, moved, is_asked, conv, &mut |_, _| {})
+    }
+
+    /// The same. `seen`: gets the items that the names were found to stand for.
+    fn told_seeing(&self, file: &str, moved: &Moved, is_asked: impl Fn(u32, u32) -> bool, conv: &mut PositionConverter, seen: &mut dyn FnMut((Place, Place), &Item<'_>)) -> Told {
+        let mut told = self.told_or_never(file, moved, is_asked, conv, seen);
         told.iter_mut().filter(|(_, same)| *same == Same::Never).for_each(|(_, same)| *same = Same::No);
         told
     }

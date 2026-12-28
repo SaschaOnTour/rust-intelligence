@@ -304,7 +304,11 @@ impl WorkspaceIndex {
         None
     }
 
-    pub(crate) fn finalize_reader_resolution<'a>(&'a self, i: usize, mut res: ResolvedDefinition<'a>) -> ResolvedDefinition<'a> {
+    pub(crate) fn finalize_reader_resolution<'a>(&'a self, i: usize, res: ResolvedDefinition<'a>) -> ResolvedDefinition<'a> {
+        self.up_to_date(self.finalize_as_recorded(i, res))
+    }
+
+    fn finalize_as_recorded<'a>(&'a self, i: usize, mut res: ResolvedDefinition<'a>) -> ResolvedDefinition<'a> {
         let reader = &self.readers[i];
         if res.kind == DefKind::Use {
             res.reader_idx = Some(i);

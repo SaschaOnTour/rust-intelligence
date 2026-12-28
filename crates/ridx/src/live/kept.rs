@@ -184,9 +184,15 @@ impl RidxV5ItemDb<'_> {
     /// another configuration. A file that was compiled can include that one.
     pub(super) fn is_of_file(&self, module: GlobalDefId, file: FileId) -> bool {
         self.asks(module);
-        let Some(shard) = self.shards.get(module.krate.0 as usize).filter(|shard| !shard.file_map.contains(&file)) else { return true };
-        let mut files = shard.items_of_module(module.index).iter().map(|&item| self.def_file(GlobalDefId::new(module.krate, item))).filter(|file| file.is_some());
-        files.next().is_none_or(|other| !self.src.path_of(other).is_file())
+        let is_known = self.shards.get(module.krate.0 as usize).is_none_or(|shard| shard.file_map.contains(&file));
+        is_known || self.file_of_module(module).is_none_or(|other| !self.src.path_of(other).is_file())
+    }
+
+    /// The file that the items of the indexed module `module` are in.
+    pub(super) fn file_of_module(&self, module: GlobalDefId) -> Option<FileId> {
+        self.asks(module);
+        let items = self.shards.get(module.krate.0 as usize)?.items_of_module(module.index).iter();
+        items.map(|&item| self.def_file(GlobalDefId::new(module.krate, item))).find(|file| file.is_some())
     }
 
     /// The index that has `def`, when it is to be asked about it.

@@ -150,7 +150,9 @@ impl LiveEngine {
             let path = self.src.path_of(file);
             let canon = canonicalize_cached(&path);
             let units = self.state.units_by_file.get(&path).or_else(|| self.state.units_by_file.get(&canon));
-            if !canon.starts_with(root) || open.contains(&canon) || units.is_some_and(|units| units.iter().all(|&(unit, _)| unit != r_idx)) {
+            let is_of_unit = |units: &Vec<(usize, u32)>| units.iter().any(|&(unit, _)| unit == r_idx);
+            // One outside of the package is there by a `#[path]`.
+            if open.contains(&canon) || !units.map_or_else(|| canon.starts_with(root), is_of_unit) {
                 continue;
             }
             let parsed = self.changed_text(file, &text);

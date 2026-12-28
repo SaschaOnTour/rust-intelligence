@@ -204,17 +204,18 @@ impl WorkspaceIndex {
             };
             for i in reader_indices {
                 let reader = &self.readers[i];
-                let same_crate = reader.crate_name() == target_crate;
-                if !same_crate && !source_readers.is_empty() && !self.is_reader_in_dep_graph(&source_readers, i) {
+                // Another target or package can have a crate of the name, with an item of its own at the path.
+                let is_own = def.reader_idx.map_or_else(|| reader.crate_name() == target_crate, |of| self.are_of_one_crate(of, i));
+                if !is_own && !source_readers.is_empty() && !self.is_reader_in_dep_graph(&source_readers, i) {
                     continue;
                 }
                 let source_root = self.source_roots.get(i).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
                 let unit_key = self.unit_keys.get(i).and_then(|u| u.as_deref());
                 let own_path = reader.recorded(&global_path);
-                let own_path = (own_path != global_path).then_some(&own_path);
+                let own_path = (is_own && own_path != global_path).then_some(&own_path);
                 for path in child_tails.iter().flat_map(|tail| own_path.into_iter().chain([&global_path]).map(move |path| format!("{path}::{tail}"))) {
                     for r in reader.find_references(&path) {
-                        if r.is_macro_expansion() {
+                        if r.is_macro_expansion() || self.is_outdated((i, r.span().file_id())) {
                             continue;
                         }
                         let (sp, file) = (r.span(), reader.get_file(r.span().file_id()));

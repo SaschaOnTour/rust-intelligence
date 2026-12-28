@@ -273,6 +273,12 @@ impl WorkspaceIndex {
         true
     }
 
+    /// The hash of the text of `file` that all the answers about it go by: none when units differ, but where these are several crates. Then those that have an older
+    /// text of it than another one do not count for the file.
+    pub fn answering_hash(&self, file: &str) -> Option<u64> {
+        self.hash_of_shared(file).or_else(|| self.units_agree_on_source(file).then(|| self.source_hash_for_file(file)).flatten()).filter(|_| !self.is_only_read(file))
+    }
+
     /// Every file of reader `idx`'s loaded source snapshot (the sidecar's, a non-Rust `include!` input too) with the
     /// hash the compiler read it with, as the snapshot spells its path.
     pub fn reader_source_snapshot(&self, idx: usize) -> impl Iterator<Item = (&str, u64)> {
@@ -308,7 +314,7 @@ impl WorkspaceIndex {
     /// Returns the compiled source hash (from rustc compilation provenance) for a file if available.
     pub fn source_hash_for_file(&self, file_path: &str) -> Option<u64> {
         // Which unit comes first matters only when they differ.
-        if let Some(hash) = self.path_index.agreed_hash(self, file_path) {
+        if let Some(hash) = self.hash_of_shared(file_path).or_else(|| self.path_index.agreed_hash(self, file_path)) {
             return Some(hash);
         }
         // Fast path: query candidate readers prioritized for this file using in-memory indices

@@ -14,6 +14,18 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- An item in a file that several crates compile is one item. Three tests with `mod common;` compile `tests/common/mod.rs` three times, and each has the items as its own. Find References, Find Implementations, callers, highlights and the counts in hover and code lenses had the uses in one of the tests. A rename changed the shared file and that test, and the other two did not compile any more. The same goes for a module that another package takes in with `#[path]` or has by a link.
+- `crate::setup()` in such a file calls the `setup` of each test. A rename changes all of them, and it is refused when one of them cannot have the new name.
+- A rename of a module changes all lines that lead to its files, by the texts as they are now: the `mod` lines and `#[path]`s of all crates, `include!` and `include_str!`, lines behind a `#[cfg]` that is off, and those of targets that have no index. It moved the file and changed one line. It is refused when a `Cargo.toml` names the file, or when a line reaches it through a link.
+- Unsaved text of such a file is looked up in each crate that compiles it. `crate::reset()` typed into `tests/common/mod.rs` was the `reset` of the first test, and a rename left those of the other tests as they were.
+- While one test does not build, its index is of the text before. Once lines were added to the file that it shares with others, answers led to the wrong lines, and a rename changed a part of the uses. Its uses are now found by the paths of the items.
+- A test that a `#![cfg(...)]` leaves out as a whole takes part in references and renames of the items of a file that it shares with others.
+- `mod common;` that gets a `#[path]` to another file, or braces with items of its own, leads there at once. Until the next index run the names behind it were those of the file before.
+- A rename can follow another one at once. After that of a struct, a rename of its field left the struct literals. After that of a module, a rename of an item in it left the declaration in the moved file.
+- `prepareRename` works at a field or a variant that is new in unsaved text.
+- A rename was refused as that of a re-exported item when a test has the name of a module that it takes in, as `tests/tokens.rs` with `#[path = "../src/tokens.rs"] mod tokens;`.
+- Two crates can have one name: a program and its library, or the test `api` of two packages. What both declare under one path was taken for one item. References of a struct in the program listed uses of the one in the library, and a rename of a trait's method in one `tests/api.rs` changed the other one.
+- `#[cfg(test)] fn now` and `#[cfg(not(test))] fn now` in one module have their own uses each.
 - A union has the kind of a struct in `workspace/symbol` and in completion. It had that of a variable.
 - A second worktree of a repository takes the indexes of all its dependencies from the shared cache. The ones above a proc macro or a crate that includes what its build script wrote were stored again for each worktree, because the key had the contents of their libraries, and those have the path of the build in them. With Mitts all of them were. A second clone of a workspace with 412 dependencies added 141 MB, and 385 MB with Mitts. It adds 4 MB now (#197).
 - A dependency has an index of its own when its build script sets another value with `cargo:rustc-env`. Two workspaces shared the one that was made first.

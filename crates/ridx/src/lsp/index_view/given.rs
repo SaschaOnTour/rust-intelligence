@@ -17,7 +17,9 @@ use super::target::Item;
 use super::typed::{Same, Texts, Told, Uses};
 use super::uses::{is_keyword, is_nothing, uri_of};
 use super::{about, byte_at, kept, of_index, Asked, Files, Handler, Place, World};
+use crate::live::LiveLocation;
 use crate::lsp::editing::alias_names::{not_given, Parsed};
+use crate::lsp::editing::declared_files::{named_in, Module};
 use crate::lsp::error::{LspError, LspResult};
 use ridx_format::{raw_names, DefKind};
 use serde_json::{json, Value};
@@ -71,7 +73,11 @@ pub(super) fn given(msg: &Value, asked: &Asked, files: &Files, world: &World<'_>
 
     let texts = Texts { ws, now: world.ov, files };
     let Some(item) = texts.target_at(&asked.file, &text.text, word.start) else { return Ok(None) };
-    if is_keyword(name) || texts.name_of(&item).is_some_and(|own| raw_names::is_token_of(name, &own)) {
+    // `#[path = "other.rs"] mod name;`
+    let leads_there = |module: &Module, to: &LiveLocation| module.name == name && module.paths.iter().any(|(path, _)| Path::new(path).file_name() == to.file.file_name());
+    let has_line = |to: &LiveLocation| files.values().any(|moved| named_in(&moved.now).modules.iter().any(|all| all.last().is_some_and(|module| leads_there(module, to))));
+    let is_declared = || item.as_ref().is_err_and(|place| place.is_file() && has_line(place));
+    if is_keyword(name) || texts.name_of(&item).is_some_and(|own| raw_names::is_token_of(name, &own)) || is_declared() {
         return Ok(None);
     }
     let mut conv = of_index(files);

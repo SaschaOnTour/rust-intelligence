@@ -226,6 +226,11 @@ impl IndexView {
             let is_new = |file: &String| self.left_out.is_new(file) && is_new_file(ws, file, world.ov);
             found.extend(others.into_iter().filter(|file| is_closed(&file) && is_new(file)));
         }
+        // A line that nobody saved can lead to a file that the index does not have.
+        let led_to = self.led_to_now(ws, &edited(world.mr, world.ov), &world);
+        let is_new = |file: &String| world.ov.get(file).is_none() && ws.compiled_hash(file).is_none();
+        let has_name = |file: &String| world.conv.text_of(file).is_some_and(|text| names.iter().any(|name| has_name(&text, name)));
+        found.extend(led_to.into_keys().filter(is_new).filter(has_name));
         found.into_iter().collect()
     }
 }

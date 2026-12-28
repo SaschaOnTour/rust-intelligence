@@ -296,9 +296,9 @@ fn test_a_module_rename_moves_its_directory_of_submodules() {
     assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &unrelated, 3, "outer", "checks").unwrap(), Vec::new());
     assert!(detect_module_file_rename(lib.to_str().unwrap(), &inline, 1, "outer", "other").unwrap_err().contains("already exists"));
     let gated = ["#[path = \"elsewhere\"]", "pub mod outer {", "    pub mod deep;", "}"];
-    // ocr review of 32e0e526: below a `#[path]` inline module the file is not known: refused, not renamed in text only;
-    // a declaration on the line its inline module opens is inside it.
-    assert!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap_err().contains("#[path]"));
+    // Below a `#[path]` inline module the lines that lead to files tell where the file is; a declaration on the line its
+    // inline module opens is inside it (ocr review of 32e0e526).
+    assert_eq!(detect_module_file_rename(lib.to_str().unwrap(), &gated, 3, "deep", "shallow").unwrap(), Vec::new());
     let one_line = ["pub mod outer { pub mod deep;", "}"];
     let moves = detect_module_file_rename(lib.to_str().unwrap(), &one_line, 1, "deep", "shallow").unwrap();
     assert!(moves.len() == 1 && moves[0].0.ends_with("/src/outer/deep.rs"), "{moves:?}");
@@ -457,11 +457,11 @@ fn test_rename_separates_same_path_field_vs_assoc_fn_and_ty_param_vs_assoc_ty() 
 
     let mut ws = WorkspaceIndex::open(temp_dir.join("idx")).unwrap();
     ws.set_workspace_root(Some(temp_dir.clone()));
-    let fn_refs = ws.find_rename_references_at(src_str, 5, 12).expect("resolves AssocFn time");
+    let fn_refs = ws.try_find_rename_references_at(src_str, 5, 12).expect("resolves AssocFn time").expect("not refused");
     assert_eq!(fn_refs.target_kind, DefKind::AssocFn);
     assert!(fn_refs.references.iter().all(|r| r.span.start_line() == 9));
 
-    let assoc_ty_refs = ws.find_rename_references_at(src_str, 13, 10).expect("resolves AssocTy Error");
+    let assoc_ty_refs = ws.find_references_at(src_str, 13, 10).expect("resolves AssocTy Error");
     assert_eq!(assoc_ty_refs.target_kind, DefKind::AssocTy);
     assert!(assoc_ty_refs.references.iter().all(|r| r.kind != DefKind::TyParam));
 

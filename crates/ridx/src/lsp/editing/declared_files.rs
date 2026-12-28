@@ -16,19 +16,34 @@ use ridx_format::canonicalize_best_effort;
 use ridx_syntax::sema_fn::norm_ident;
 use ridx_syntax::TokenKind as T;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// A path in a text, and where its string is.
+pub(in crate::lsp) type Written = (String, Range<usize>);
+
+/// A module that a text names, and what it says there of the place of its files.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(in crate::lsp) struct Module {
+    pub name: String,
+    /// The byte that the name starts at.
+    pub at: usize,
+    /// The paths that attributes give. Each platform can have a path of its own.
+    pub paths: Vec<Written>,
+    /// Whether one of them is there under no condition, so that the name says nothing.
+    pub is_elsewhere: bool,
+}
 
 /// What a text names of other files.
 #[derive(Debug, Default, PartialEq)]
 pub(in crate::lsp) struct Named {
-    /// The modules: the folders that those are which are written around the line in the text, its name, and the paths that attributes
-    /// give. Each platform can have a path of its own.
-    modules: Vec<(Vec<Vec<String>>, String, Vec<String>)>,
-    /// The byte that the name of each starts at.
-    places: Vec<usize>,
+    /// The modules with a file of their own, each behind those that are written around its line.
+    pub modules: Vec<Vec<Module>>,
     /// What it includes.
-    includes: Vec<String>,
+    pub includes: Vec<Written>,
+    /// The files that it has as text: `include_str!("more.txt")`.
+    pub texts: Vec<Written>,
 }
 
 /// Reads the tokens, so also what is in a call of a macro, as of `cfg_if!`.
@@ -38,31 +53,60 @@ pub(in crate::lsp) fn named_in(text: &str) -> Named {
     }
     let tokens: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect();
     let at = |i: usize| tokens.get(i).map_or("", |token| token.text(text));
-    let name_at = |i: usize| tokens.get(i).filter(|token| matches!(token.kind, T::Ident | T::RawIdent)).map(|token| norm_ident(token.text(text)).to_string());
-    let string_at = |i: usize| tokens.get(i).filter(|token| token.kind.is_literal()).and_then(|token| string_value(token.text(text)));
-    let (mut named, mut around, mut paths) = (Named::default(), Vec::new(), Vec::new());
+    let string_at = |i: usize| {
+        let token = tokens.get(i).filter(|token| token.kind.is_literal())?;
+        Some((string_value(token.text(text))?, token.start as usize..token.end as usize))
+    };
+    // The attributes behind the last item: their paths, and whether one is there under no condition.
+    let (mut paths, mut is_elsewhere) = (Vec::<Written>::new(), false);
+    let module_at = |i: usize, paths: &mut Vec<Written>, is_elsewhere: bool| {
+        let name = tokens.get(i).filter(|token| matches!(token.kind, T::Ident | T::RawIdent))?;
+        Some(Module { name: norm_ident(name.text(text)).to_string(), at: name.start as usize, paths: std::mem::take(paths), is_elsewhere })
+    };
+    let (mut named, mut around) = (Named::default(), Vec::<Option<Module>>::new());
     for i in 0..tokens.len() {
         match (at(i), at(i + 1), at(i + 2)) {
-            ("path", "=", _) => paths.extend(string_at(i + 2)),
+            ("path", "=", _) => {
+                let is_alone = i > 0 && at(i - 1) == "[";
+                // `mod outer { #![path = "other"] … }`
+                match around.last_mut().filter(|_| is_alone && i > 1 && at(i - 2) == "!") {
+                    Some(outer) => outer.iter_mut().for_each(|outer| (outer.paths, outer.is_elsewhere) = (string_at(i + 2).into_iter().collect(), true)),
+                    None => {
+                        paths.extend(string_at(i + 2));
+                        is_elsewhere |= is_alone;
+                    }
+                }
+            }
             ("include", "!", _) => named.includes.extend(string_at(i + 3)),
+            ("include_str" | "include_bytes", "!", _) => named.texts.extend(string_at(i + 3)),
             ("mod", _, ";") => {
-                named.places.extend(name_at(i + 1).map(|_| tokens[i + 1].start as usize));
-                named.modules.extend(name_at(i + 1).map(|name| (around.iter().flatten().cloned().collect(), name, std::mem::take(&mut paths))));
+                let own = module_at(i + 1, &mut paths, is_elsewhere);
+                named.modules.extend(own.map(|own| around.iter().flatten().cloned().chain([own]).collect()));
             }
             ("{", ..) => {
-                let name = i.checked_sub(2).filter(|&before| at(before) == "mod").and_then(|before| name_at(before + 1));
-                around.push(name.map(|name| std::mem::take(&mut paths).into_iter().chain([name]).collect()));
-                paths.clear();
+                let name = i.checked_sub(1).filter(|&name| name > 0 && at(name - 1) == "mod");
+                around.push(name.and_then(|name| module_at(name, &mut paths, is_elsewhere)));
+                (paths, is_elsewhere) = (Vec::new(), false);
             }
             ("}", ..) => {
                 around.pop();
-                paths.clear();
+                (paths, is_elsewhere) = (Vec::new(), false);
             }
-            (";", ..) => paths.clear(),
+            (";", ..) => (paths, is_elsewhere) = (Vec::new(), false),
             _ => {}
         }
     }
     named
+}
+
+/// The folders that the modules inside of `around` are in. A path starts in the folder `beside`, in which the file is, and a name in `own`, that of its modules.
+fn folders_inside(beside: &Path, own: PathBuf, around: &[Module]) -> Vec<PathBuf> {
+    let inside = |module: &Module, beside: &Path, own: &Path| {
+        let by_name = (!module.is_elsewhere).then(|| own.join(&module.name));
+        module.paths.iter().map(|(path, _)| beside.join(path)).chain(by_name).collect::<Vec<_>>()
+    };
+    let Some((first, rest)) = around.split_first() else { return vec![own] };
+    rest.iter().fold(inside(first, beside, &own), |folders, module| folders.iter().flat_map(|folder| inside(module, folder, folder)).collect())
 }
 
 /// Whether `text` has `word` with no letter beside it, in a comment or a string too.
@@ -114,14 +158,13 @@ pub(in crate::lsp) fn declared_with(
             continue;
         }
         let own = if are_beside { beside.to_path_buf() } else { file.with_extension("") };
-        left.extend(named.includes.iter().map(|path| (beside.join(path), true, None, None)));
-        for ((around, name, paths), &at) in named.modules.iter().zip(&named.places) {
-            let inside = |folders: Vec<PathBuf>, names: &Vec<String>| folders.iter().flat_map(|folder| names.iter().map(|name| folder.join(name))).collect();
-            let line = || Some((known.clone(), at));
-            for folder in around.iter().fold(vec![own.clone()], inside) {
+        left.extend(named.includes.iter().map(|(path, _)| (beside.join(path), true, None, None)));
+        for (module, around) in named.modules.iter().filter_map(|modules| modules.split_last()) {
+            let line = || Some((known.clone(), module.at));
+            for folder in folders_inside(beside, own.clone(), around) {
                 let from = if around.is_empty() { beside } else { &folder };
-                left.extend(paths.iter().map(|path| (from.join(path), true, line(), None)));
-                left.push((folder.join(format!("{name}.rs")), false, line(), Some(folder.join(name).join("mod.rs"))));
+                left.extend(module.paths.iter().map(|(path, _)| (from.join(path), true, line(), None)));
+                left.push((folder.join(format!("{}.rs", module.name)), false, line(), Some(folder.join(&module.name).join("mod.rs"))));
             }
         }
     }
@@ -136,18 +179,23 @@ mod tests {
     fn a_text_names_its_modules() {
         let of = |text: &str| {
             let named = named_in(text);
-            let around = |around: &[Vec<String>]| around.iter().map(|names| names.join("|") + "/").collect::<String>();
-            let modules = named.modules.iter().map(|(outer, name, paths)| format!("{}{name}{}", around(outer), paths.join("|")));
-            modules.chain(named.includes.iter().map(|path| format!("+{path}"))).collect::<Vec<_>>().join(" ")
+            let paths = |module: &Module| module.paths.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+            let around = |around: &[Module]| around.iter().map(|module| [paths(module), vec![module.name.clone()]].concat().join("|") + "/").collect::<String>();
+            let own = |module: &Module| format!("{}{}{}", module.name, if module.is_elsewhere { "=" } else { "" }, paths(module).join("|"));
+            let modules = named.modules.iter().filter_map(|modules| modules.split_last()).map(|(module, outer)| around(outer) + &own(module));
+            let includes = named.includes.iter().map(|(path, _)| format!("+{path}")).chain(named.texts.iter().map(|(path, _)| format!("*{path}")));
+            modules.chain(includes).collect::<Vec<_>>().join(" ")
         };
         for (text, expected) in [
             ("mod a;\npub(crate) mod r#type ;\n// mod b;\nmod c { fn f() {} }", "a type"),
             ("mod a { mod b { mod c; } mod d; } mod e;", "a/b/c a/d e"),
-            ("#[path = \"x/y.rs\"]\npub mod a;\nmod b;", "ax/y.rs b"),
+            ("#[path = \"x/y.rs\"]\npub mod a;\nmod b;", "a=x/y.rs b"),
             ("#[cfg_attr(unix, path = \"unix.rs\")]\n#[cfg_attr(windows, path = \"win.rs\")]\nmod a;", "aunix.rs|win.rs"),
             ("#[path = \"other\"] mod a { mod b; } mod c { mod d; }", "other|a/b c/d"),
+            ("mod a { #![path = \"other\"] mod b; }", "other|a/b"),
             ("cfg_if! { if #[cfg(unix)] { mod a; } else { mod b; } }", "a b"),
             ("fn f() { let path = \"x\"; }\nmod a;\ninclude!(\"b.inc\");\ninclude!(concat!(\"c\"));", "a +b.inc"),
+            ("#![doc = include_str!(\"../a.md\")]\nconst B: &[u8] = include_bytes!(r\"b.bin\");", "*../a.md *b.bin"),
         ] {
             assert_eq!(of(text), expected, "{text}");
         }
@@ -161,13 +209,15 @@ mod tests {
             ("p/build.rs", "mod parts;\n#[path = \"../shared/all.rs\"]\nmod shared;\nfn main() {}\ninclude!(\"more.inc\");\n"),
             ("p/parts/mod.rs", "mod one;\nmod gone;\n#[cfg_attr(unix, path = \"on_unix\")]\n#[cfg_attr(windows, path = \"on_windows\")]\nmod inside { mod deep; }\n"),
             ("p/parts/on_unix/deep.rs", "#[path = \"../one.rs\"]\nmod one;\n"),
-            ("p/parts/two.rs", ""),
+            ("p/parts/two.rs", "#[path = \"apart\"]\nmod named { mod below; }\n"),
             ("p/parts/on_windows/deep.rs", ""),
             ("p/parts/one.rs", "mod two;\n"),
             ("p/parts/one/two.rs", ""),
             ("p/parts/inside/deep.rs", "#[path = \"../../one.rs\"]\nmod again;\n"),
             ("p/more.inc", "fn more() {}\n"),
             ("p/other.rs", "mod parts;\n"),
+            ("p/parts/apart/below.rs", ""),
+            ("p/parts/two/apart/below.rs", ""),
             ("p/parts/other.rs", ""),
             ("shared/all.rs", "mod beside;\n"),
             ("shared/beside.rs", ""),
@@ -180,9 +230,10 @@ mod tests {
         let files = declared_files(&root.join("p/build.rs"), |file| std::fs::read_to_string(file).ok());
         let below: Vec<String> = files.iter().map(|file| file.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/")).collect();
         let deep = ["inside", "on_unix", "on_windows"].map(|folder| format!("p/parts/{folder}/deep.rs"));
-        let mut expected = ["p/build.rs", "p/more.inc", "p/parts/mod.rs", "p/parts/one/two.rs", "p/parts/one.rs", "p/parts/two.rs", "shared/all.rs", "shared/beside.rs"]
-            .map(str::to_string)
-            .to_vec();
+        let mut expected =
+            ["p/build.rs", "p/more.inc", "p/parts/mod.rs", "p/parts/one/two.rs", "p/parts/one.rs", "p/parts/two.rs", "p/parts/apart/below.rs", "shared/all.rs", "shared/beside.rs"]
+                .map(str::to_string)
+                .to_vec();
         expected.extend(deep);
         expected.sort_by_key(|file| PathBuf::from(file));
         assert_eq!(below, expected);

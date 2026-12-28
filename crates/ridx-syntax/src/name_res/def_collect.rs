@@ -157,7 +157,10 @@ pub(super) fn match_module_index_defs(db: &dyn ItemDb, tree: &ModuleTree) -> Vec
         for edge in tree.children(m_id) {
             let cname = tree.child_name(edge);
             let child = tree.module(edge.child);
-            let is_there = |module: GlobalDefId| child.is_inline() || !child.file.is_some() || db.is_module_of(module, child.file);
+            let is_there = |module: GlobalDefId| match child.is_inline() {
+                true => db.is_inline_in(module, child.decl_file),
+                false => !child.file.is_some() || db.is_module_of(module, child.file),
+            };
             if let Some(found) = scratch.iter().find(|d| d.kind == ItemKind::Mod && d.name == cname).filter(|found| is_there(found.id)) {
                 out[edge.child.0 as usize] = found.id;
             }

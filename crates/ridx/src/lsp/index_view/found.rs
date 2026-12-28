@@ -131,7 +131,11 @@ impl<'a> Found<'a> {
 
     /// Adds the files that `other`, the answer to another rename, moves.
     pub fn add_moves(&mut self, other: &Value) {
-        let moves: Vec<&Value> = other["documentChanges"].as_array().into_iter().flatten().filter(|change| change["kind"].is_string()).collect();
+        self.move_files(other["documentChanges"].as_array().into_iter().flatten().filter(|change| change["kind"].is_string()).collect());
+    }
+
+    /// Adds these changes, each of which moves a file.
+    pub fn move_files(&mut self, moves: Vec<&Value>) {
         if moves.is_empty() {
             return;
         }

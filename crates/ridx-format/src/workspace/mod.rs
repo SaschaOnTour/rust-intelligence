@@ -39,6 +39,7 @@ pub mod rename_refusal;
 mod root_items;
 pub use root_items::is_type_or_module;
 mod reachability;
+mod shared_files;
 pub mod std_map;
 mod std_names;
 pub mod sysroot;
@@ -257,6 +258,7 @@ impl WorkspaceIndex {
     /// Sets or overrides the workspace root directory.
     pub fn set_workspace_root(&mut self, root: Option<PathBuf>) {
         self.workspace_root = root;
+        self.unit_match.shared_files = Default::default();
         self.rebuild_path_index();
     }
 

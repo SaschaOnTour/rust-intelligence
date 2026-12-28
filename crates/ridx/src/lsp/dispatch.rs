@@ -366,7 +366,8 @@ pub fn dispatch_lsp_message<W: Write>(
                 Ok(mut val) => {
                     if method != "textDocument/completion" {
                         mr.moves.supplement(&msg, &mut val);
-                        spelling::spell_answer(method, &msg, &mut val, ov);
+                        let roots = |file: &str| mr.find_workspace_for_path(Path::new(file)).map_or_else(Vec::new, |ws| ws.crate_root_files(file));
+                        spelling::spell_answer(method, &msg, &mut val, ov, &roots);
                     }
                     super::logger::log_verbose(&format!("request {method} (id={req_id}) -> ok"));
                     send_response(writer, &json!({ "jsonrpc": "2.0", "id": req_id, "result": val }))?;

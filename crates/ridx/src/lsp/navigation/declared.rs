@@ -173,11 +173,6 @@ pub(crate) fn item_in(tree: &SyntaxTree<'_>, node: NodeId, (kind, name): (DefKin
     names.map(|own| tree.range(own)).find(|own| raw_names::is_token_of(&tree.src[own.clone()], name))
 }
 
-/// Whether the module whose name is at the byte `at` is in a file of its own: `mod name;`.
-pub(crate) fn is_module_of_file(tree: &SyntaxTree<'_>, at: usize) -> bool {
-    item_at(tree, at).is_some_and(|item| tree.kind(item) == K::Module && tree.child(item, K::ItemList).is_none())
-}
-
 /// Whether the name at the byte `at` of the text is where an item, a member of one, a field, a variant or a parameter is declared.
 pub(crate) fn is_declared_at(tree: &SyntaxTree<'_>, at: usize) -> bool {
     let Some(name) = raw_names::token_at(tree.src, at) else { return false };

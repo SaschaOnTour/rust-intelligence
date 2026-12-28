@@ -102,8 +102,14 @@ impl NamesLeftOut {
             let compiled = indexed.get(file).filter(|file| ws.compiled_hash(file).is_some());
             compiled.is_none_or(|file| Setting::default().holds(condition, &flags_of(ws, file)))
         };
+        let name = |file: &PathBuf| indexed.get(file).map_or_else(|| name_of(file), |name| name.to_string());
+        let mut count: HashMap<&PathBuf, usize> = HashMap::new();
+        lines.iter().flat_map(BTreeMap::keys).for_each(|file| *count.entry(file).or_default() += 1);
+        self.crates_of.clear();
+        for (number, lines) in lines.iter().enumerate().filter(|(_, lines)| lines.keys().any(|file| count[file] > 1)) {
+            lines.keys().for_each(|file| self.crates_of.entry(name(file)).or_default().push(number));
+        }
         for lines in &lines {
-            let name = |file: &PathBuf| indexed.get(file).map_or_else(|| name_of(file), |name| name.to_string());
             let declared = lines.iter().filter(|(_, of_file)| !of_file.is_empty());
             let declared = declared.map(|(file, of_file)| (name(file), of_file.iter().map(|(by, at)| (name(by), *at)).collect()));
             self.declared.extend(declared);

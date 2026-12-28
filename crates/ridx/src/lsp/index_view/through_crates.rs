@@ -178,7 +178,7 @@ impl<'t, 'a> Through<'t, 'a> {
 
     fn is_same(&self, one: &Item<'a>, other: &Item<'a>) -> bool {
         match (one, other) {
-            (Ok(one), Ok(other)) => one.kind == other.kind && self.texts.ws.full_path(one) == self.texts.ws.full_path(other),
+            (Ok(one), Ok(other)) => self.texts.ws.is_same_declaration(one, other),
             (Err(one), Err(other)) => one == other,
             _ => false,
         }

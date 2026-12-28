@@ -378,8 +378,10 @@ fn renames_that_are_refused() {
     let lib = e.lib.clone();
     let now = format!("{LIB}mod later;\nimpl std::fmt::Display for Config {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        f.write_str(\"\")\n    }}\n}}\nimpl Unknown for Config {{\n    fn unknown(&self) {{}}\n}}\n{BROKEN}");
     e.edit(&lib, &now);
-    for (mark, why) in [("mod la|ter", "the file of the module"), ("fn unk|nown", "the trait that it implements"), ("fn f|mt", "")] {
+    for (mark, why) in [("fn unk|nown", "the trait that it implements"), ("fn f|mt", "")] {
         let answer = e.ask("textDocument/rename", &lib, mark, json!({ "newName": "other" }));
         assert!(answer["error"]["message"].as_str().is_some_and(|error| error.contains(why)), "{mark}: {answer}");
     }
+    // A module that has no file yet is the name in its line.
+    assert_eq!(e.renamed(&lib, "mod la|ter", "other")[&lib], now.replace("later", "other"));
 }

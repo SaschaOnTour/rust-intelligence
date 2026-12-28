@@ -21,21 +21,12 @@ impl WorkspaceIndex {
         if !self.unit_match.matches_unit(reader_idx, ref_target_unit, target_unit, target_crate, &self.reader_extern_units) {
             return false;
         }
-        if ref_target_unit != target_unit {
-            let ws_sr = |uk: &str| {
-                self.readers_for_unit_fast(uk)
-                    .iter()
-                    .copied()
-                    .find(|&r| !self.reader_is_dependency.get(r).copied().unwrap_or(false))
-                    .and_then(|r| self.source_roots.get(r).and_then(|s| s.as_deref()))
-            };
-            if let (Some(sr1), Some(sr2)) = (ws_sr(target_unit), ws_sr(ref_target_unit)) {
-                if sr1 != sr2 {
-                    return false;
-                }
-            }
+        let own = |unit: &str| self.readers_for_unit_fast(unit).iter().copied().find(|&reader| !self.is_reader_dependency(reader));
+        match (ref_target_unit != target_unit).then(|| own(target_unit).zip(own(ref_target_unit))).flatten() {
+            // A library and its unit tests, and no other target or package that has the name.
+            Some((one, other)) => self.are_of_one_crate(one, other),
+            None => true,
         }
-        true
     }
 
     #[inline]

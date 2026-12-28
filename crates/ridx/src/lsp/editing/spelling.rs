@@ -22,20 +22,23 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Spells the names in what the answer to `msg`, a request of `method`, writes into files: in the edits of a code action,
-/// a rename or an inlay hint, each for the edition of the file it goes into.
-pub(crate) fn spell_answer(method: &str, msg: &Value, answer: &mut Value, overlays: &OverlayManager) {
+/// a rename or an inlay hint, each for the edition of the file it goes into. `roots`: the root files of the crates that compile a file.
+pub(crate) fn spell_answer(method: &str, msg: &Value, answer: &mut Value, overlays: &OverlayManager, roots: Roots<'_>) {
     if matches!(method, "textDocument/codeAction" | "codeAction/resolve" | "textDocument/rename" | "textDocument/inlayHint") || method.starts_with("ridx/") {
         let file = uri_to_path(msg["params"]["textDocument"]["uri"].as_str().unwrap_or_default());
-        Files { overlays, seen: HashMap::new() }.spell(answer, &file);
+        Files { overlays, roots, seen: HashMap::new() }.spell(answer, &file);
     }
 }
+
+type Roots<'a> = &'a dyn Fn(&str) -> Vec<PathBuf>;
 
 /// The files an answer writes into.
 struct Files<'a> {
     overlays: &'a OverlayManager,
+    roots: Roots<'a>,
     seen: HashMap<String, Known>,
 }
 
@@ -76,7 +79,9 @@ impl Files<'_> {
     fn written(&mut self, text: &str, at: &Value, file: &str) -> Option<String> {
         let known = self.seen.entry(file.to_string()).or_default();
         let bare = text.strip_prefix("r#").filter(|_| raw_names::token_at(text, 0) == Some(0..text.len()));
-        let code = spelled(text, || *known.edition.get_or_init(|| edition_year(Path::new(file))));
+        // Packages of two editions can compile one file.
+        let edition = || (self.roots)(file).iter().map(|root| edition_year(root)).max().unwrap_or_else(|| edition_year(Path::new(file)));
+        let code = spelled(text, || *known.edition.get_or_init(edition));
         if bare.is_none() && code == text {
             return None;
         }
@@ -290,7 +295,7 @@ mod tests {
         let edit = |line: u32, column: u32, text: &str| json!({ "range": { "start": { "line": line, "character": column }, "end": { "line": line, "character": column + 4 } }, "newText": text });
         let edits = |[comment, string, code]: [&str; 3]| json!([edit(0, 3, comment), edit(1, 10, string), edit(1, 18, code)]);
         let spell = |method: &str, mut answer: Value| {
-            spell_answer(method, &json!({ "params": { "textDocument": { "uri": new } } }), &mut answer, &OverlayManager::new());
+            spell_answer(method, &json!({ "params": { "textDocument": { "uri": new } } }), &mut answer, &OverlayManager::new(), &|_| Vec::new());
             answer
         };
         // The comment and the string have the bare name, whatever the edition.
@@ -309,5 +314,10 @@ mod tests {
         let hint = |text: &str| json!([{ "label": ": gen", "textEdits": [edit(1, 18, text)] }]);
         assert_eq!(spell("textDocument/inlayHint", hint(": gen")), hint(": r#gen"));
         assert_eq!(spell("textDocument/hover", hint(": gen")), hint(": gen"));
+        // A file that a crate of 2024 compiles too.
+        let mut renamed = json!({ "changes": { old.clone(): edits(["gen"; 3]) } });
+        let roots = [&old, &new].map(|uri| PathBuf::from(uri_to_path(uri)));
+        spell_answer("textDocument/rename", &json!({}), &mut renamed, &OverlayManager::new(), &|_| roots.to_vec());
+        assert_eq!(renamed["changes"][&old], edits(["gen", "gen", "r#gen"]));
     }
 }

@@ -237,16 +237,15 @@ impl DocumentOverlay {
     }
 
     pub fn has_modified_imports(&self) -> bool {
-        if self.compiled_text.as_deref() == Some(&self.text) {
-            return false;
+        self.changed_imports().is_some()
+    }
+
+    /// The imports that were edited since the index was made.
+    fn changed_imports(&self) -> Option<ChangedImports> {
+        if self.compiled_text.as_deref() == Some(&self.text) || !self.is_dirty() {
+            return None;
         }
-        if !self.is_dirty() {
-            return false;
-        }
-        let Some(compiled_text) = self.compiled_text.as_ref() else {
-            return !extract_normalized_imports(&self.text).is_empty();
-        };
-        extract_normalized_imports(&self.text) != extract_normalized_imports(compiled_text)
+        ChangedImports::between(self.compiled_text.as_deref(), &self.text)
     }
 
     /// Whether the name at `line:col` (1-based) may resolve otherwise than the index recorded because of an import
@@ -260,62 +259,20 @@ impl DocumentOverlay {
     /// those that used a removed one mean what they meant (a `use` removed and another added kept the whole file from
     /// its index answers while its crate could not build).
     pub fn imports_changed_at(&self, line: u32, col: u32) -> bool {
-        if !self.has_modified_imports() {
-            return false;
-        }
-        let Some(name) = self.get_ident_at(line, col) else { return true };
-        let line_text = self.text.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
-        let segments = path_segments_at(line_text, col);
-        let after_dot = segments.len() <= 1 && self.is_member_at(self.line_char_col_to_byte(line, col));
-        let Some((changed, reaches_methods)) = self.changed_import_names() else { return true };
-        let hit = |n: &str| changed.contains(n.trim_start_matches("r#"));
-        hit(&name) || segments.iter().any(|s| hit(s)) || after_dot && reaches_methods
+        self.changed_imports().is_some_and(|changed| {
+            let line_text = self.text.lines().nth(line.saturating_sub(1) as usize).unwrap_or("");
+            self.get_ident_at(line, col).is_none() || changed.reach_at(line_text, col, self.is_member_at(self.line_char_col_to_byte(line, col)))
+        })
     }
 
     /// Whether an import edited since the index was built may change what `name` resolves to in this file.
     pub fn imports_changed_for(&self, name: &str) -> bool {
-        if !self.has_modified_imports() {
-            return false;
-        }
-        self.changed_import_names().is_none_or(|(changed, _)| changed.contains(name.trim_start_matches("r#")))
+        self.changed_imports().is_some_and(|changed| changed.reach(name))
     }
-
-    /// The names whose imports differ between the compiled text and the buffer (`_` for an anonymous trait import),
-    /// and whether one of them may change a method or field (`imports_changed_at`): a name imported from another path
-    /// than before, or an anonymous trait import. `None` when any name may have changed: no baseline, or a glob
-    /// import changed.
-    fn changed_import_names(&self) -> Option<(std::collections::HashSet<String>, bool)> {
-        let compiled = self.compiled_text.as_deref()?;
-        let ((names_before, globs_before), (names_now, globs_now)) = (super::imports::imported_names(compiled), super::imports::imported_names(&self.text));
-        if globs_before != globs_now {
-            return None;
-        }
-        let names = |of: &std::collections::HashSet<(String, String)>, not_in: &std::collections::HashSet<(String, String)>| {
-            of.difference(not_in).map(|(n, _)| n.trim_start_matches("r#").to_string()).collect::<std::collections::HashSet<String>>()
-        };
-        let (gone, added) = (names(&names_before, &names_now), names(&names_now, &names_before));
-        let reaches_methods = gone.contains("_") || added.contains("_") || !gone.is_disjoint(&added);
-        Some((&gone | &added, reaches_methods))
-    }
-}
-
-/// The segments of the path whose name is at 1-based char `col` of `line`, up to that name (`a::b::C` on `C` gives
-/// `a`, `b`, `C`).
-fn path_segments_at(line: &str, col: u32) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '#';
-    let mut end = (col.saturating_sub(1) as usize).min(chars.len());
-    while end < chars.len() && is_word(chars[end]) {
-        end += 1;
-    }
-    let mut start = end;
-    while start > 0 && (is_word(chars[start - 1]) || chars[start - 1] == ':') {
-        start -= 1;
-    }
-    chars[start..end].iter().collect::<String>().split("::").filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
 pub use super::imports::extract_normalized_imports;
+use super::imports::ChangedImports;
 
 pub fn compute_line_starts(text: &str) -> Vec<usize> {
     let mut starts = vec![0];

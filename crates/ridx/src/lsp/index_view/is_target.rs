@@ -13,7 +13,7 @@
 use super::byte_of_place;
 use super::givers::place_in;
 use super::places::Place;
-use super::target::{New, Target};
+use super::target::{Item, Target};
 use super::typed::{name_of, place_of, Same, Uses};
 use crate::live::LiveLocation;
 use crate::lsp::position_converter::{Moved, PositionConverter};
@@ -52,13 +52,7 @@ impl Uses<'_> {
     }
 
     fn is_item(&self, def: &ResolvedDefinition<'_>, target: &ResolvedDefinition<'_>) -> bool {
-        // `Point(1, 2)` names the struct too.
-        let kind = |def: &ResolvedDefinition<'_>| match def.kind {
-            DefKind::StructCtor => DefKind::Struct,
-            DefKind::VariantCtor => DefKind::Variant,
-            kind => kind,
-        };
-        kind(def) == kind(target) && self.texts.ws.full_path(def) == self.texts.ws.full_path(target)
+        self.texts.ws.is_same_declaration(def, target)
     }
 
     pub fn is_kind(&self, kinds: &[DefKind]) -> bool {
@@ -87,16 +81,25 @@ impl Uses<'_> {
     }
 
     /// Whether the target is a part of `owner`: a field of a struct, a type of a trait.
-    pub fn is_part_of(&self, owner: Result<ResolvedDefinition<'_>, LiveLocation>) -> Same {
-        let (target, owner) = match (self.target, owner) {
-            (Target::Indexed(target, ..), Ok(owner)) => (target, owner),
-            (Target::New(New { of: Some(Ok(of)), .. }), Ok(owner)) => return Same::from(self.is_item(&owner, of)),
-            (Target::New(New { of: Some(Err(of)), .. }), Err(owner)) => return Same::from(owner == *of),
-            _ => return Same::No,
+    pub fn is_part_of(&self, owner: Item<'_>) -> Same {
+        let is_owner = |of: &Item<'_>| match (of, &owner) {
+            (Ok(of), Ok(owner)) => self.is_item(owner, of),
+            (Err(of), Err(owner)) => of == owner,
+            _ => false,
+        };
+        let target = match self.target {
+            Target::New(new) => return Same::from(new.of.as_ref().is_some_and(is_owner)),
+            Target::Indexed(target, ..) => target,
         };
         // In a function of `List<T>` a struct has the path `List<T>::made::Of`, and its field `List::<T>::made::Of::size`.
         let path = |def: &ResolvedDefinition<'_>| self.texts.ws.full_path(def).replace("::<", "<");
-        Same::from(path(target).rsplit_once("::").is_some_and(|(of, _)| of == path(&owner)))
+        let of = path(target);
+        let of = of.rsplit_once("::").map_or("", |(of, _)| of);
+        // Another crate that compiles the file has it by a path of its own.
+        let is_by_path = |owner: &ResolvedDefinition<'_>| self.texts.ws.declarations_of(owner).iter().any(|owner| path(owner) == of);
+        // A struct that got another name since is new, and the line of the field can be as it was.
+        let is_now = || self.texts.place_now(target).or_else(|| self.texts.on_kept_line(target)).and_then(|place| self.texts.new_at(place).of).is_some_and(|of| is_owner(&of));
+        Same::from(owner.as_ref().map_or_else(|_| is_now(), is_by_path))
     }
 }
 

@@ -73,7 +73,7 @@ use std::sync::{Arc, Mutex};
 /// it.
 pub(crate) fn rebase_open_buffers(ws: &WorkspaceIndex, overlay_mgr: &mut crate::overlay::OverlayManager) {
     overlay_mgr.mark_recorded(|file| ws.compiled_hash(file).is_some());
-    overlay_mgr.rebase_on_index(|file| ws.units_agree_on_source(file).then(|| ws.compiled_hash(file)).flatten());
+    overlay_mgr.rebase_on_index(|file| ws.answering_hash(file));
     for file in overlay_mgr.open_file_paths() {
         // The index had it before: the line that declares it is gone, or behind a condition now.
         let is_gone = || ws.compiled_hash(&file).is_none() && ws.workspace_root().is_some_and(|root| canonicalize_cached(Path::new(&file)).starts_with(canonicalize_cached(root)));

@@ -109,6 +109,11 @@ fn a_library_and_a_program_of_one_name() -> (TestDir, WorkspaceIndex) {
     let mut ws = WorkspaceIndex::open(&dir.0).unwrap();
     ws.target_kinds = [TargetKind::Lib, TargetKind::Test, TargetKind::Bin, TargetKind::Lib].map(Some).to_vec();
     ws.source_roots = vec![Some(dir.0.clone()); 4];
+    // The program and `mbe` are linked with the library.
+    for user in [2, 3] {
+        ws.reader_extern_units[user].insert("tt".to_string(), "a-lib".to_string());
+    }
+    ws.rebuild_unit_match();
     (dir, ws)
 }
 

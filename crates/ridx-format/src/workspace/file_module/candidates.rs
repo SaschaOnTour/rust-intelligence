@@ -128,11 +128,21 @@ impl WorkspaceIndex {
         self.canonical_target_for_reader(reader_idx, p, false).and_then(|(_, fid)| fid)
     }
 
-    /// Returns prioritized `(reader_idx, file_id)` pairs for `file` (library targets first).
+    /// Returns prioritized `(reader_idx, file_id)` pairs for `file` (library targets first). The crates of other packages that compile the file too come
+    /// last: they can have code of it that a feature leaves out of its own package.
     pub fn resolved_reader_file_ids(&self, file: &str) -> Vec<(usize, u32)> {
+        let is_other = |idx: usize| usize::from(!self.target_kinds.get(idx).copied().flatten().is_some_and(|k| k.is_lib()));
         let mut direct: Vec<(usize, u32)> = self.reader_indices_for_file(file).into_iter().filter_map(|i| self.target_file_id_for_reader(i, file).map(|fid| (i, fid))).collect();
+        direct.retain(|&file| !self.is_outdated(file));
+        if direct.is_empty() {
+            // Asked by the path without links.
+            direct = self.sharing_asked(file).to_vec();
+        }
         if !direct.is_empty() {
-            direct.sort_by_key(|&(idx, _)| usize::from(!self.target_kinds.get(idx).copied().flatten().is_some_and(|k| k.is_lib())));
+            direct.sort_by_key(|&(idx, _)| is_other(idx));
+            let mut others: Vec<(usize, u32)> = self.sharing_asked(file).iter().filter(|other| !direct.contains(other)).copied().collect();
+            others.sort_by_key(|&(idx, _)| is_other(idx));
+            direct.extend(others);
             return direct;
         }
         self.candidate_reader_indices_for_file(file).into_iter().filter_map(|i| self.target_file_id_for_reader(i, file).map(|fid| (i, fid))).collect()

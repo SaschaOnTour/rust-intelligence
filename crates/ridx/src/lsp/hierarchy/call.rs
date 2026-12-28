@@ -22,7 +22,7 @@ use std::path::Path;
 
 #[cfg(test)]
 pub(crate) use super::scan::is_call_site;
-use super::scan::{find_definition_path_in_workspace, find_function_body_end_line, is_call_site_in_lines, is_fn_declaration_name, FunctionsOf};
+use super::scan::{find_definition_in_workspace, find_function_body_end_line, is_call_site_in_lines, is_fn_declaration_name, FunctionsOf};
 use super::value_use::is_function_value_use_in_lines;
 
 fn make_call_item(name: &str, kind: DefKind, sig: Option<&str>, uri: &str, coords: (u32, u32, u32, u32)) -> Value {
@@ -101,7 +101,7 @@ pub fn handle_call_hierarchy_incoming_calls(msg: &Value, workspace: Option<&Work
     let name_col = conv.utf16_col_to_char_col(&item_file, name_line, name_pos["character"].as_u64().unwrap_or(0) as u32);
     let refs = match ws.find_references_at(&item_file, name_line, name_col) {
         Some(loc) if matches!(loc.target_kind, DefKind::Fn | DefKind::AssocFn) => loc.references,
-        _ => find_definition_path_in_workspace(ws, &item_file, item_start_line).map(|path| ws.find_references(path)).unwrap_or_default(),
+        _ => find_definition_in_workspace(ws, &item_file, item_start_line).map(|def| ws.uses_of(&def)).unwrap_or_default(),
     };
 
     let item_name = item["name"].as_str().unwrap_or("");

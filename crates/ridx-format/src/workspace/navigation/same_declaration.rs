@@ -199,6 +199,22 @@ impl WorkspaceIndex {
         member.map(|(_, entry)| self.make_resolved_definition(idx, entry))
     }
 
+    /// A derive name can declare several methods. Match the selected name as well as its position.
+    pub fn method_at(&self, file: &str, line: u32, col: u32, name: &str) -> Option<ResolvedDefinition<'_>> {
+        let name = name.rsplit("::").next()?;
+        for (unit, fid) in self.resolved_reader_file_ids(file) {
+            let reader = &self.readers[unit];
+            let defs = self.unit_match.defs_in_file_up_to(unit, fid, line);
+            for &(_, _, id) in defs.iter().rev().take_while(|(_, start, _)| *start == line) {
+                let entry = &reader.definitions()[id as usize];
+                if entry.span().start_col() == col && DefKind::from(entry.kind) == DefKind::AssocFn && reader.get_str(entry.name_offset()) == name {
+                    return Some(self.make_resolved_definition(unit, entry));
+                }
+            }
+        }
+        None
+    }
+
     /// The function that a file, which a shard has as `there`, declares on `line`.
     pub fn function_on_line(&self, (idx, fid): (usize, u32), line: u32) -> Option<ResolvedDefinition<'_>> {
         let is_it = |entry: &&DefEntry| (entry.span().file_id(), entry.span().start_line()) == (fid, line) && matches!(DefKind::from(entry.kind), DefKind::Fn | DefKind::AssocFn);

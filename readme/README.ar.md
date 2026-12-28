@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -128,6 +128,15 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driv
 - **معظم ما يُحلَّل هو الاعتماديات وstd**، وهي شيفرة لا يعدّلها أحد. يفهرس `ridx` كل اعتمادية مرة واحدة
   ويشاركها بين كل المشاريع وworktree على الجهاز.
 - يعالج الخادم التعديلات غير المحفوظة في الذاكرة. قد يبدأ التجميع عند طلب `minVersion`.
+
+## من يستخدم ridx؟
+
+| المشروع | كيف يستخدم ridx |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | يستخدم `ridx scip` في [CI](https://github.com/SaschaOnTour/rustqual/pull/94) وعند إصدار كل نسخة لرصد الدوال والأنواع غير المستخدمة والحقول التي لا تُقرأ. |
+| **[prod-code](https://github.com/alex09x/prod-code)** | يبحث عن التعريفات والمراجع في شيفرة Rust على جهاز بعيد عبر `ridx lsp`. |
+
+[أخبرنا كيف تستخدم ridx](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## القياسات
 

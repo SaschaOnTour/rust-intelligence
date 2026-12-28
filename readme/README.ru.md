@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -99,6 +99,15 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driv
 - **Большая часть анализируемого кода — зависимости и std**, которые никто не редактирует. `ridx` индексирует
   каждую зависимость один раз и делит её между всеми проектами и worktree на машине.
 - Несохранённые правки обрабатываются в памяти. Запрос с `minVersion` может вызвать компиляцию.
+
+## Кто использует ridx
+
+| Проект | Как использует ridx |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | В [CI](https://github.com/SaschaOnTour/rustqual/pull/94) и перед выпуском проверяет по индексу `ridx scip`, какие функции и типы не используются и какие поля никто не читает. |
+| **[prod-code](https://github.com/alex09x/prod-code)** | Через `ridx lsp` находит определения и ссылки в Rust-коде на удалённой машине. |
+
+[Расскажите, как вы используете ridx](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## Замеры
 

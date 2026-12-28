@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> 이 문서는 커밋 [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
+> 이 문서는 커밋 [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md) 시점의 영어 README 번역입니다. 공식적이고 가장 최신인 버전은 [영어 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)입니다.
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -97,6 +97,15 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driv
 - **분석 대상의 대부분은 의존성과 std**로, 아무도 편집하지 않는 코드입니다. `ridx`는 의존성마다 한 번만
   인덱싱하고 머신의 모든 프로젝트와 worktree에서 공유합니다.
 - 저장하지 않은 변경 사항은 메모리에서 처리합니다. `minVersion`을 지정한 요청은 컴파일을 시작할 수 있습니다.
+
+## ridx 사용 사례
+
+| 프로젝트 | ridx 활용 방식 |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | [CI](https://github.com/SaschaOnTour/rustqual/pull/94)와 릴리스 과정에서 `ridx scip`으로 사용하지 않는 함수와 타입, 읽지 않는 필드를 찾습니다. |
+| **[prod-code](https://github.com/alex09x/prod-code)** | `ridx lsp`로 원격 컴퓨터의 Rust 코드에서 정의와 참조를 찾습니다. |
+
+[ridx를 어떻게 사용하는지 알려 주세요](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## 측정
 

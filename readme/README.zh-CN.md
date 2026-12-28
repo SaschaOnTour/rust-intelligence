@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> 本文是英文 README 在提交 [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
+> 本文是英文 README 在提交 [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md) 时的翻译。权威且最新的版本是[英文 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -94,6 +94,15 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driv
 - **被分析的大部分代码是依赖和 std**，没有人会去编辑。`ridx` 每个依赖只索引一次，
   并在本机所有项目和 worktree 之间共享。
 - 未保存的更改在内存中处理。指定 `minVersion` 的请求可以触发编译。
+
+## 谁在使用 ridx
+
+| 项目 | 使用方式 |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | 在 [CI](https://github.com/SaschaOnTour/rustqual/pull/94) 和发布流程中用 `ridx scip` 找出未使用的函数和类型，以及从未读取的字段。 |
+| **[prod-code](https://github.com/alex09x/prod-code)** | 通过 `ridx lsp` 在远程机器的 Rust 代码中查找定义和引用。 |
+
+[告诉我们你如何使用 ridx](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## 测量
 

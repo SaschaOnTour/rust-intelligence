@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> これはコミット [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
+> これはコミット [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md) 時点の英語版 README の翻訳です。正式かつ最新の版は[英語版 README](https://github.com/alex09x/rust-intelligence/blob/main/README.md)です。
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -97,6 +97,15 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C prefer-dynamic" cargo +1.101.0 install ridx-driv
 - **解析対象の大半は依存クレートと std**で、誰も編集しないコードです。`ridx` は依存クレートごとに一度だけ
   インデックスを作り、マシン上のすべてのプロジェクトと worktree で共有します。
 - 未保存の変更はメモリ上で処理します。`minVersion` を指定したリクエストでコンパイルが始まることがあります。
+
+## ridx の利用例
+
+| プロジェクト | ridx の使い方 |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | [CI](https://github.com/SaschaOnTour/rustqual/pull/94) とリリース時に `ridx scip` を使い、未使用の関数や型、読み取られないフィールドを検出します。 |
+| **[prod-code](https://github.com/alex09x/prod-code)** | `ridx lsp` を使って、リモートマシン上の Rust コードから定義や参照を検索します。 |
+
+[ridx の活用例をお聞かせください](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## 計測
 

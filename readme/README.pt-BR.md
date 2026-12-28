@@ -1,7 +1,7 @@
-<!-- translation-source: 19a370e9f6e6d3917683242601558bfe40979d08 -->
+<!-- translation-source: 612aa0b03a8173e70dc79137c3c47ef490c3d630 -->
 
 > [!NOTE]
-> Esta é uma tradução do README em inglês no commit [19a370e](https://github.com/alex09x/rust-intelligence/blob/19a370e9f6e6d3917683242601558bfe40979d08/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Esta é uma tradução do README em inglês no commit [612aa0b](https://github.com/alex09x/rust-intelligence/blob/612aa0b03a8173e70dc79137c3c47ef490c3d630/README.md). A versão canônica e mais atual é o [README em inglês](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -98,6 +98,15 @@ Se um editor de desktop não encontrar o `ridx`, informe o caminho completo dado
 - **A maior parte do que é analisado são dependências e std**, código que ninguém edita. O `ridx` indexa cada
   dependência uma única vez e a compartilha entre todos os projetos e worktrees da máquina.
 - As edições não salvas ficam na memória. Uma solicitação com `minVersion` pode iniciar a compilação.
+
+## Quem usa o ridx
+
+| Projeto | Como usa o ridx |
+| --- | --- |
+| **[rustqual](https://github.com/SaschaOnTour/rustqual)** | Usa `ridx scip` na [CI](https://github.com/SaschaOnTour/rustqual/pull/94) e antes de cada lançamento para detectar funções e tipos sem uso e campos que nunca são lidos. |
+| **[prod-code](https://github.com/alex09x/prod-code)** | Busca definições e referências no código Rust em uma máquina remota com `ridx lsp`. |
+
+[Conte como você usa o ridx](https://github.com/alex09x/rust-intelligence/issues/new?title=Using+ridx+in+)
 
 ## Medições
 

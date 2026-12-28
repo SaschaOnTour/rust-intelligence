@@ -89,6 +89,9 @@ fn add(calls: &mut Vec<Value>, end: &str, item: Value, range: Value) {
 impl IndexView {
     /// The item of a call hierarchy that `msg` asks about, as `handler` answers. A name in a file that the index does not have can be of one that it has.
     pub(in crate::lsp) fn item(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        if let Some(answer) = self.after_rename(msg, &mut world, handler) {
+            return Ok(answer);
+        }
         let Items { value, files, is_new } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
         let (asked, known) = (Asked::of(msg), value?);
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_new && known.as_array().is_some_and(Vec::is_empty));
@@ -104,7 +107,11 @@ impl IndexView {
 
     /// The answer of `handler` to who calls the item of `msg`, or what it calls (`is_incoming` or not), with the calls in new text.
     pub(in crate::lsp) fn calls(&mut self, msg: &Value, mut world: World<'_>, is_incoming: bool, handler: &Handler<'_>) -> LspResult<Value> {
-        let Items { value, files, is_new } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
+        let incoming = is_incoming.then(|| self.after_rename(msg, &mut world, handler)).flatten();
+        let Items { value, files, is_new } = match incoming {
+            Some(answer) => Items { value: Ok(answer), files: Default::default(), is_new: false },
+            None => self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler),
+        };
         let mut calls = value?.as_array().cloned().unwrap_or_default();
         // Those on lines that were changed are looked for in new text.
         calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));

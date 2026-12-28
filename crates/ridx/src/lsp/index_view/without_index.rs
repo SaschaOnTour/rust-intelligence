@@ -45,6 +45,7 @@ impl IndexView {
         self.check_manifests(&found.value, &world)?;
         self.check_new_programs(msg, &found.value, &mut world)?;
         super::taken::check(self, msg, &found.value, &mut world)?;
+        self.rename = super::after_rename::Rename::of(msg, &found.value, &mut world);
         Ok(found.value)
     }
 

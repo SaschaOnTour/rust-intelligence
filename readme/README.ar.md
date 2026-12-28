@@ -203,6 +203,7 @@ ridx type-at . src/main.rs:12:15
 ridx symbols . Config
 ridx inspect .                   # shards, crates and record counts
 ridx scip . -o index.scip        # the index as a SCIP file, for other tools
+ridx parse < src/main.rs         # the syntax tree of one file: every token, its kind and byte range
 ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 ```
 

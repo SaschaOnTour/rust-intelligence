@@ -14,6 +14,7 @@ pub mod args;
 pub mod compare_cmd;
 pub mod dispatch;
 pub mod inspect;
+pub mod parse_cmd;
 pub mod queries;
 pub mod refs_query;
 pub mod resolve;

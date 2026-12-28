@@ -48,6 +48,7 @@ pub fn run_cli(command: Commands) {
             let options = IndexOptions { path, release, features, no_default_features, all_features, target, builder, ..Default::default() };
             super::scip_cmd::cmd_scip(options, no_index, output);
         }
+        Commands::Parse => super::parse_cmd::cmd_parse(),
         Commands::Inspect { index_path, json } => {
             let ws = resolve_workspace(index_path);
             cmd_inspect(&ws, json);

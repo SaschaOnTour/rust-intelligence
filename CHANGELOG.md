@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `ridx parse` reads Rust source from stdin and prints its syntax tree, a node or token per line with its kind and byte range: `OuterDocComment@0..5 "/// a"`. Every token is there, whitespace and comments too, and doc comments have names of their own. It needs no index and no Cargo project, and also takes code that does not compile. A shell script that looks for comments or string literals needed a Rust lexer of its own or an installed rust-analyzer, as `ridx/syntaxTree` answers only clients of the language server. The names are those ridx uses, not those of `rust-analyzer parse`.
+
 ## [0.7.0] - 2026-12-28
 
 ### Changed

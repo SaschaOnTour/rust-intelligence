@@ -347,7 +347,7 @@ const STD_MACROS: &[&str] = &[
 ];
 
 /// `///`, `//!`, `/** */` and `/*! */`, not `////` or `/***/`.
-fn is_doc_comment(text: &str) -> bool {
+pub(crate) fn is_doc_comment(text: &str) -> bool {
     (text.starts_with("///") && !text.starts_with("////"))
         || text.starts_with("//!")
         || (text.starts_with("/**") && !text.starts_with("/***") && text != "/**/")

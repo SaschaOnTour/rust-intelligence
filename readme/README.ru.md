@@ -1,7 +1,7 @@
-<!-- translation-source: 889f5674d54ae91b0fbcaa45f28680b28d3c1af2 -->
+<!-- translation-source: 2e6b259f78377ac90aa376cd21a86cdf44e97dbd -->
 
 > [!NOTE]
-> Это перевод англоязычного README на коммите [889f567](https://github.com/alex09x/rust-intelligence/blob/889f5674d54ae91b0fbcaa45f28680b28d3c1af2/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> Это перевод англоязычного README на коммите [2e6b259](https://github.com/alex09x/rust-intelligence/blob/2e6b259f78377ac90aa376cd21a86cdf44e97dbd/README.md). Каноническая и самая актуальная версия — [README на английском](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -162,6 +162,7 @@ ridx type-at . src/main.rs:12:15
 ridx symbols . Config
 ridx inspect .                   # shards, crates and record counts
 ridx scip . -o index.scip        # the index as a SCIP file, for other tools
+ridx parse < src/main.rs         # the syntax tree of one file: every token, its kind and byte range
 ridx compare -c all . my_crate::run   # side by side with rust-analyzer
 ```
 

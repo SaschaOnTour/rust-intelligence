@@ -161,6 +161,10 @@ pub enum Commands {
         no_build_scripts: bool,
     },
 
+    /// Print the syntax tree of the Rust source on stdin: every token, comments and whitespace included, with its kind and
+    /// byte range. Needs no index
+    Parse,
+
     /// Inspect binary header, record counts, and memory layout of a .ridx index file or workspace
     Inspect {
         /// Path to .ridx index file or directory (default: auto-discover target/ridx)

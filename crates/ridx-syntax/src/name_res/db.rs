@@ -154,6 +154,11 @@ pub trait SourceDb {
         &[]
     }
 
+    /// Stray files that start their own crate, as determined by the package layout.
+    fn program_roots(&self) -> &[FileId] {
+        &[]
+    }
+
     /// The one that is asked about and those around it. They are modules also when a line of their own, such as `#![cfg(windows)]`, leaves them
     /// out.
     fn asked_files(&self) -> &[FileId] {

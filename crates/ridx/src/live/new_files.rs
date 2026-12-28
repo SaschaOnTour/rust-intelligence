@@ -78,6 +78,11 @@ pub(super) fn folder_of_target(file: &Path) -> Option<&Path> {
     Some(folder).filter(is_known).or_else(|| folder.parent().filter(|_| file.ends_with("main.rs")).filter(is_known))
 }
 
+fn program_path(relative: &Path) -> bool {
+    let target = |dir: &Path| ["tests", "examples", "benches", "src/bin"].iter().any(|name| dir == Path::new(name));
+    relative == Path::new("src/main.rs") || relative.parent().is_some_and(|parent| target(parent) || relative.ends_with("main.rs") && parent.parent().is_some_and(target))
+}
+
 impl LiveEngine {
     /// Whether a unit of the index has `file`, a path without links. Of one that declares nothing it has the hash alone.
     pub(super) fn is_in_index(&self, ws: &WorkspaceIndex, file: &Path) -> bool {
@@ -239,10 +244,24 @@ impl LiveEngine {
         root(one).is_some() && root(one) == root(other)
     }
 
-    /// Whether one of the new files `files` is the root of a crate by its folder, which can name the library that is unit `r_idx`.
-    pub(super) fn has_target(&self, r_idx: usize, files: &[FileId]) -> bool {
-        let is_target = |path: PathBuf| folder_of_target(&path).is_some() && self.state.metas[r_idx].root_rs_abs.as_ref() != Some(&path);
-        files.iter().any(|&file| is_target(self.src.path_of(file)))
+    /// A package's tests/ holds targets. Its src/tests/ holds ordinary modules.
+    pub(super) fn program_roots(&self, r_idx: usize, files: &[FileId]) -> Vec<FileId> {
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let meta = &self.state.metas[r_idx];
+        let Some(package) = meta.source_root.as_deref().map(canonicalize_cached) else {
+            return Vec::new();
+        };
+        files
+            .iter()
+            .copied()
+            .filter(|&file| {
+                // A new file can be open under a link to the package, before even its folder exists.
+                let path = ridx_format::canonicalize_best_effort(&self.src.path_of(file));
+                meta.root_rs_abs.as_ref() != Some(&path) && path.strip_prefix(&package).is_ok_and(program_path)
+            })
+            .collect()
     }
 
     /// Takes `file` for one that the index does not have.

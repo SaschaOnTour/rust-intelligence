@@ -118,7 +118,9 @@ impl LiveEngine {
         }
         let files: Vec<FileId> = changed.iter().map(|text| text.file).collect();
         texts.set_strays(strays.all.clone(), strays.asked.clone());
-        let names_itself = self.has_target(r_idx, &strays.all);
+        let programs = self.program_roots(r_idx, &strays.all);
+        let names_itself = !programs.is_empty();
+        texts.set_program_roots(programs);
         self.state.names_itself = names_itself.then_some(r_idx);
         let tree_of = |file| changed.iter().find(|text| text.file == file).map(|text| text.tree());
         // What all maps rest on has the flags that were compiled.

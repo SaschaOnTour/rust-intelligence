@@ -249,12 +249,15 @@ fn globs_respect_the_imports_namespace() {
     let _lock = lock_indexer_test();
     let files = [
         ("Cargo.toml", "[package]\nname='spaces'\nversion='0.1.0'\nedition='2021'\n"),
-        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e;\n"),
+        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e; mod g; mod h; mod i;\n"),
         ("src/a.rs", "pub fn old(){}\npub const OLD:u8=0;\npub static DATA:u8=1;\npub struct Record{pub x:u8}\n"),
-        ("src/b.rs", "pub fn other(){} pub const NEW:u8=2; pub static MORE:u8=3; pub struct Type{pub y:u8}"),
+        ("src/b.rs", "pub fn other(){} pub const NEW:u8=2; pub static MORE:u8=3; pub const COUNT:u8=4; pub struct Type{pub y:u8}"),
         ("src/c.rs", "use crate::a::*; use crate::b::*;\nfn f(){other();\nlet _=NEW;\nlet _=MORE;}"),
         ("src/d.rs", "use crate::a::*; use crate::b::*; mod x {pub fn Type(){}} use x::Type;\nfn f(_:Type){}"),
         ("src/e.rs", "use crate::a::*; mod x {pub struct invoke{pub x:u8}} use x::invoke; mod y {pub fn invoke(){}} use y::*;\nfn f(){invoke();}"),
+        ("src/g.rs", "use crate::a::*; use crate::b::*; struct Array<const N:u8>;\nfn f(_:Array<COUNT>){}"),
+        ("src/h.rs", "pub use crate::b as Taken; pub use crate::b as Seen; mod x {pub struct Taken; pub struct Seen;}"),
+        ("src/i.rs", "use crate::a::*; use crate::h::*; use crate::b::{self as Taken};\nfn f(){Taken::other();}\nfn g(){Seen::other();}"),
     ];
     let Some(mut s) = Sample::of("ridx_glob_spaces", &files) else { return };
     let uri = path_to_uri(s.root.join("src/a.rs").to_str().unwrap());
@@ -265,6 +268,9 @@ fn globs_respect_the_imports_namespace() {
         ("static |DATA", "MORE", "c.rs:4"),
         ("struct |Record", "Type", "d.rs:2"),
         ("fn |old", "invoke", "e.rs:2"),
+        ("const |OLD", "COUNT", "g.rs:2"),
+        ("struct |Record", "Seen", "i.rs:3"),
+        ("struct |Record", "Taken", ""),
         ("struct |Record", "other", ""),
         ("fn |old", "Type", ""),
     ] {

@@ -81,7 +81,7 @@ impl<'a, 't> Builder<'a, 't> {
             self.tree.diagnostics.push(ModDiag::CyclicModFile { parent: parent_id, name: mod_name.to_string(), file: target_file });
             return;
         }
-        if !outer.macro_use && self.tree.strays.contains(&decl_file) && super::mod_strays::program(self.sources.file_path(decl_file)) {
+        if !outer.macro_use && self.sources.program_roots().contains(&decl_file) && self.tree.strays.contains(&decl_file) {
             // Reuse the original identity, including the type's impls, for an unambiguous file module.
             let mut ids = self.tree.file_to_modules.iter().filter(|(f, id)| {
                 let m = &self.tree.modules[id.0 as usize];

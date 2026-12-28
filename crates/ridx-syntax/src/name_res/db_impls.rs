@@ -96,13 +96,24 @@ pub struct OverlaySourceDb<'a> {
     added_by_path: HashMap<String, FileId>,
     dirty_list: Vec<FileId>,
     strays: Vec<FileId>,
+    program_roots: Vec<FileId>,
     asked_files: Vec<FileId>,
 }
 
 impl<'a> OverlaySourceDb<'a> {
     pub fn new(base: &'a dyn SourceDb, base_file_count: u32) -> Self {
         let (overrides, added_by_path) = (HashMap::new(), HashMap::new());
-        Self { base, base_file_count, overrides, added_files: Vec::new(), added_by_path, dirty_list: Vec::new(), strays: Vec::new(), asked_files: Vec::new() }
+        Self {
+            base,
+            base_file_count,
+            overrides,
+            added_files: Vec::new(),
+            added_by_path,
+            dirty_list: Vec::new(),
+            strays: Vec::new(),
+            program_roots: Vec::new(),
+            asked_files: Vec::new(),
+        }
     }
 
     /// Overrides the text of an existing `file` and marks `file` dirty.
@@ -135,6 +146,12 @@ impl<'a> OverlaySourceDb<'a> {
     /// Sets [`SourceDb::strays`] and [`SourceDb::asked_files`].
     pub fn set_strays(&mut self, files: Vec<FileId>, asked: Vec<FileId>) {
         (self.strays, self.asked_files) = (files, asked);
+        self.program_roots.clear();
+    }
+
+    /// Set the subset of strays that have their own crate root.
+    pub fn set_program_roots(&mut self, roots: Vec<FileId>) {
+        self.program_roots = roots;
     }
 
     /// Slice of all dirty [`FileId`]s modified or added in this overlay.
@@ -173,6 +190,10 @@ impl SourceDb for OverlaySourceDb<'_> {
 
     fn strays(&self) -> &[FileId] {
         &self.strays
+    }
+
+    fn program_roots(&self) -> &[FileId] {
+        &self.program_roots
     }
 
     fn asked_files(&self) -> &[FileId] {

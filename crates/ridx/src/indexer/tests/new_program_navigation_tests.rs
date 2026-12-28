@@ -56,6 +56,20 @@ fn verify(s: &mut Sample, root: &str, shared: &str, mark: &str, line: u32) {
 }
 
 #[test]
+fn a_new_file_in_src_tests_still_sees_the_library() {
+    let _lock = lock_indexer_test();
+    let lib = "pub struct Config;\nimpl Config { pub fn own()->Self { Self } }\npub fn top() {}\n#[cfg(test)] mod tests;\n";
+    let files = [("Cargo.toml", PACKAGE), ("src/lib.rs", lib), ("src/tests/mod.rs", "mod first;\npub fn shared(){}"), ("src/tests/first.rs", "#[test] fn first(){}")];
+    let Some(mut s) = Sample::of("ridx_src_tests_module", &files) else { return };
+    let file = "src/tests/second.rs";
+    s.save(file, Some("use crate::Config;\n#[test] fn more(){crate::top(); super::shared(); let _=Config::own();}"), true);
+    for (mark, source) in [("crate::|Config", "src/lib.rs"), ("crate::|top", "src/lib.rs"), ("super::|shared", "src/tests/mod.rs"), ("Config::|own", "src/lib.rs")] {
+        let result = ask(&mut s, file, mark, "definition");
+        assert_eq!(result.get(0).unwrap_or(&result)["uri"], uri(&s, source), "{mark}: {result}");
+    }
+}
+
+#[test]
 fn new_integration_test_on_disk() {
     let _lock = lock_indexer_test();
     let Some(mut s) =

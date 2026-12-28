@@ -90,7 +90,20 @@ impl IndexView {
     /// The item of a call hierarchy that `msg` asks about, as `handler` answers. A name in a file that the index does not have can be of one that it has.
     pub(in crate::lsp) fn item(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         let Items { value, files, is_new } = self.items_and_files(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler);
-        let (asked, known) = (Asked::of(msg), value?);
+        let (asked, mut known) = (Asked::of(msg), value?);
+        // From a call the index reports a method. Leave the document symbol alone at its own declaration.
+        for item in known.as_array_mut().into_iter().flatten().filter(|item| item["kind"] == 12) {
+            if item["uri"] == asked.uri && span(&item["selectionRange"]).is_some_and(|(a, b)| asked.at.is_some_and(|p| a <= p && p < b)) {
+                continue;
+            }
+            let Some(file) = item["uri"].as_str().and_then(|uri| files.get(&uri_to_path(uri))) else { continue };
+            let Some(start) = place(&item["selectionRange"]["start"]) else { continue };
+            let byte = byte_at(&file.now, start);
+            let tree = ridx_syntax::parse(&file.now);
+            if Written::default().at(&tree, byte).is_some_and(|f| f.name.start == byte && f.is_member) {
+                item["kind"] = json!(lsp_symbol_kind(DefKind::AssocFn));
+            }
+        }
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file)).filter(|_| is_new && known.as_array().is_some_and(Vec::is_empty));
         let Some((ws, at)) = ws.zip(asked.at) else { return Ok(known) };
         let (text, texts) = (text_of(&asked, &mut world), Texts { ws, now: world.ov, files: &files });

@@ -263,8 +263,8 @@ fn globs_respect_the_imports_namespace() {
     ];
     let Some(mut s) = Sample::of("ridx_glob_spaces", &files) else { return };
     // One that the index does not have yet.
-    s.edit("src/b.rs", format!("{}\npub struct Added; pub type Fresh=u8;", s.text_of("src/b.rs")));
-    s.edit("src/l.rs", "use crate::a::*; mod y {pub fn Fresh(){}} use y::*; use crate::b::Fresh;\nfn f(){Fresh();}\n".into());
+    s.edit("src/b.rs", format!("{}\npub struct Added; pub type Fresh=u8; pub enum E {{V {{}}}} pub use E::*;", s.text_of("src/b.rs")));
+    s.edit("src/l.rs", "use crate::a::*; mod y {pub fn Fresh(){}} use y::*; use crate::b::Fresh; use crate::b::*;\nfn f(){Fresh();}\nfn g(){let _=V {};}\n".into());
     // And one of a new file that nobody has open.
     std::fs::write(s.root.join("src/k.rs"), "mod inner {pub struct Brought;}\nuse crate::a::*; use inner::*;\nfn h(_:Brought){}\n").unwrap();
     std::fs::write(s.root.join("src/lib.rs"), format!("{}mod k;\n", s.text_of("src/lib.rs"))).unwrap();
@@ -283,6 +283,7 @@ fn globs_respect_the_imports_namespace() {
         ("struct |Record", "Added", "j.rs:3"),
         ("const |OLD", "Added", ""),
         ("fn |old", "Fresh", "l.rs:2"),
+        ("struct |Record", "V", "l.rs:3"),
         ("struct |Record", "Brought", "k.rs:3"),
         ("struct |Record", "other", ""),
         ("fn |old", "Type", ""),

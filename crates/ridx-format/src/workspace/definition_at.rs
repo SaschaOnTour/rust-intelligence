@@ -14,7 +14,7 @@
 
 use super::code_before::code_before;
 use super::WorkspaceIndex;
-use crate::format::{DefEntry, DefKind, RefEntry};
+use crate::format::{DefEntry, DefKind, RefEntry, Written};
 use crate::raw_names::is_token_of;
 use crate::reader::{is_synthetic_def_name, span_strictly_inside, ResolvedDefinition};
 
@@ -172,7 +172,7 @@ impl WorkspaceIndex {
             };
 
             // A module the cursor is only inside of. One the compiler recorded a use of is what the name there means.
-            let named = def_inside.is_none() && inner_ref.is_some_and(|r| !r.is_macro_expansion());
+            let named = def_inside.is_none() && inner_ref.is_some_and(|r| !r.is_macro_expansion() || r.written() == Written::Name);
             if res.kind == DefKind::Mod && !named && (res.start_line != line || col < res.start_col) {
                 if let Some(ref_def) = self.find_ref_targeting_position_in_reader(i, fid, line, col) {
                     res = ref_def;

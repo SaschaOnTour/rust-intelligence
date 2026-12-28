@@ -9,6 +9,7 @@
  */
 
 use super::*;
+use crate::format::Written;
 
 impl WorkspaceIndex {
     /// Substring symbol search across all definitions in the workspace.
@@ -237,8 +238,8 @@ impl WorkspaceIndex {
         self.add_names_in_macros(&def, &mut refs);
         self.keep_uses_once(&def, &mut refs);
         if def.kind == DefKind::Mod {
-            // A module path a macro wrote (a derive's `bevy_ecs::resource::Resource`) names no module in the source.
-            refs.retain(|r| !r.is_macro_expansion);
+            // A module path a macro wrote (a derive's `bevy_ecs::resource::Resource`) names no module in the source. `#[serde(with = "text")]` does.
+            refs.retain(|r| !r.is_macro_expansion || r.written == Written::Name);
         } else {
             // A macro's reference is a use only where the source spells the name: a derive's generated `impl Debug
             // for Thing` points at `#[derive(Debug)]`, which names no `Thing`.

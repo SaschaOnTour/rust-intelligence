@@ -8,6 +8,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 - `ridx scip` writes what the hover shows of an item as its `signature_documentation` (`pub fn total(side: Side) -> u32`), and for each local variable or parameter the file names a `SymbolInformation` with its type (`let sum: u32`, `side: Side`). A local nothing uses has no occurrence in the file and gets none. A tool that reads the type of a value from the file had nothing to read: rustqual's check for fields nobody reads did not see a value compared with `==` or `contains`, and reported seven fields that `PartialEq` reads in a workspace of 200 crates.
 
+- A name in the string of an attribute is a use of its item: `make` in `#[serde(default = "make")]`, `hex` in `#[serde(with = "helpers::hex")]`, `path` in `#[error("no file {path}")]` of `thiserror`, in `#[snafu(display("no file {path}"))]` and in the doc comments that `displaydoc` reads. Find References, highlights and code lenses count it, Go to Definition and hover answer there, and a rename changes it. A function that only an attribute names had "0 references", and the code did not compile after a rename.
+
 ### Changed
 
 - The index writes the names of generated files differently, so the first run after the update builds it anew.

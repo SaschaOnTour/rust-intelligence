@@ -16,7 +16,7 @@ use super::action_parse::{line_starts_of, utf16_pos_to_byte};
 use super::cargo_meta::edition_year;
 use crate::lsp::protocol::uri_to_path;
 use crate::overlay::OverlayManager;
-use ridx_format::raw_names;
+use ridx_format::{format_string, raw_names};
 use ridx_syntax::{lex, token_at, Token, TokenKind};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -75,7 +75,7 @@ impl Files<'_> {
     }
 
     /// `text` as it has to be written at `at` of `file`, where that is something else. A string or a comment has a name
-    /// bare: `{type}` in a format string is the variable `r#type`.
+    /// bare: `{type}` in a format string is the variable `r#type`. The code in a string of an attribute has it as code does.
     fn written(&mut self, text: &str, at: &Value, file: &str) -> Option<String> {
         let known = self.seen.entry(file.to_string()).or_default();
         let bare = text.strip_prefix("r#").filter(|_| raw_names::token_at(text, 0) == Some(0..text.len()));
@@ -93,11 +93,33 @@ impl Files<'_> {
         let number = |key: &str| at[key].as_u64().and_then(|n| u32::try_from(n).ok());
         let byte = number("line").zip(number("character")).and_then(|(line, column)| utf16_pos_to_byte(source, lines, line, column));
         // An edit before a comment is not in it.
-        let is_in_text =
-            byte.and_then(|byte| Some((byte, tokens[token_at(tokens, byte as u32)?]))).is_some_and(|(byte, token)| token.range().start < byte && holds_text(token.kind));
+        let is_in_text = byte.and_then(|byte| Some((byte, token_at(tokens, byte as u32)?))).is_some_and(|(byte, at)| {
+            let token = tokens[at];
+            let is_argument = || format_string::names(token.text(source)).into_iter().any(|name| token.range().start + name.start == byte);
+            token.range().start < byte && holds_text(token.kind) && (!is_code(source, tokens, at) || is_argument())
+        });
         let written = if is_in_text { bare.unwrap_or(text) } else { &*code };
         (written != text).then(|| written.to_string())
     }
+}
+
+/// Whether the token `at` of `source` is a string with code that a macro reads: `#[serde(default = "make")]`, and not `#[path = "made.rs"]`.
+fn is_code(source: &str, tokens: &[Token], at: usize) -> bool {
+    let mut before = (0..at).rev().filter(|&at| !tokens[at].is_trivia());
+    let mut depth = 0;
+    // The bracket that is not closed there. No attribute has a `;`.
+    let open = before.find(|&at| {
+        depth += i32::from(tokens[at].kind == TokenKind::RBracket) - i32::from(tokens[at].kind == TokenKind::LBracket);
+        depth < 0 || tokens[at].kind == TokenKind::Semi
+    });
+    let Some(open) = open.filter(|&open| tokens[open].kind == TokenKind::LBracket) else { return false };
+    let mut signs = before.map(|at| tokens[at].kind);
+    let is_attribute = match signs.next() {
+        Some(TokenKind::Bang) => signs.next() == Some(TokenKind::Hash),
+        sign => sign == Some(TokenKind::Hash),
+    };
+    let name = tokens[open + 1..].iter().find(|token| !token.is_trivia()).map(|name| name.text(source));
+    matches!(tokens[at].kind, TokenKind::Str | TokenKind::RawStr) && is_attribute && !matches!(name, Some("path" | "doc"))
 }
 
 /// Whether a token of `kind` is a comment or a string.

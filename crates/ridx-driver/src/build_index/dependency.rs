@@ -104,6 +104,9 @@ pub(super) fn build_immutable_dependency_index(tcx: TyCtxt<'_>, ctx: CrateIndexB
         seen_refs: std::collections::HashSet::new(),
         typed_names: std::collections::HashSet::new(),
         in_macros: Default::default(),
+        fields: Default::default(),
+        of_fields: Default::default(),
+        in_attributes: Default::default(),
         around: rustc_span::DUMMY_SP,
         in_derived_impl: false,
     };

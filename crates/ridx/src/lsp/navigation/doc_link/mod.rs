@@ -40,16 +40,27 @@ impl Linked<'_> {
     }
 }
 
-/// Whether the place at the 1-based `line` and character column `col` of `file` is in a link of a doc comment to an item.
+/// Whether the index knows the name at the byte `at` of `text`, which `file` has now: `path` in `/// no file {path}`, of which a macro makes the message of an error.
+fn is_argument(ws: &WorkspaceIndex, overlays: &OverlayManager, (file, line, _): (&str, u32, u32), (text, at): (&str, usize)) -> bool {
+    let Some(name) = raw_names::token_at(text, at) else { return false };
+    let start = text[..name.start].rfind('\n').map_or(0, |end| end + 1);
+    let col = text[start..name.start].chars().count() as u32 + 1;
+    let place = overlays.get(file).map_or(Some((line, col)), |open| open.map_live_to_compiled(line, col));
+    place.is_some_and(|place| ws.is_known_at(&ws.resolved_reader_file_ids(file), place, &raw_names::of_bare(&text[name])))
+}
+
+/// Whether the place at the 1-based `line` and character column `col` of `file` is in a link of a doc comment to an item, or can be an argument of one that is
+/// a format string.
 pub(crate) fn is_at(overlays: &OverlayManager, conv: &mut PositionConverter, place: (&str, u32, u32)) -> bool {
-    text_at(overlays, conv, place).is_some_and(|(text, at)| Docs::at(&text, &ridx_syntax::lex(&text), at).is_some_and(|docs| docs.path_at(at).is_some()))
+    let Some((text, at)) = text_at(overlays, conv, place) else { return false };
+    Docs::at(&text, &ridx_syntax::lex(&text), at).is_some_and(|docs| docs.path_at(at).is_some() || docs.is_argument_at(at))
 }
 
 /// What the name there leads to, `Some(None)` when that is not known or the comment has no link there. `None` for a place in no doc comment.
 pub(crate) fn at<'a>(ws: &'a WorkspaceIndex, overlays: &OverlayManager, conv: &mut PositionConverter, place: (&str, u32, u32)) -> Option<Option<Linked<'a>>> {
     let (text, at) = text_at(overlays, conv, place)?;
     let docs = Docs::at(&text, &ridx_syntax::lex(&text), at)?;
-    let Some(path) = docs.path_at(at) else { return Some(None) };
+    let Some(path) = docs.path_at(at) else { return (!is_argument(ws, overlays, place, (&text, at))).then_some(None) };
     let tree = ridx_syntax::parse(&text);
     let (scope, own_name) = scope(&tree, &docs);
     let lookup = Lookup::new(path, own_name.as_deref(), &imports_for_docs(&tree, scope));

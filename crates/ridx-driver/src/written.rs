@@ -24,7 +24,8 @@ impl HirVisitor<'_> {
         let file = self.tcx.sess.source_map().lookup_source_file(span.lo());
         let (start, end) = (file.relative_position(span.lo()), file.relative_position(span.hi()));
         match file.src.as_deref().and_then(|text| text.get(start.0 as usize..end.0 as usize)) {
-            Some(text) if raw_names::is_token_of(text, name.as_str()) => Written::Name,
+            // A format string has `r#type` as `{type}`.
+            Some(text) if raw_names::is_token_of(text, name.as_str()) || text == name.as_str() => Written::Name,
             // An attribute can put its own code at the first word of a statement, as at `let`.
             Some(text) if is_named_there && !is_macro && !self.in_derived_impl && is_name(text) && !Ident::new(Symbol::intern(text), span).is_reserved() => Written::OtherName,
             _ => Written::Unknown,

@@ -171,6 +171,26 @@ pub(super) fn check(view: &mut super::super::IndexView, asked: &Asked, text: &st
     if !associated(def.kind) || raw_names::is_token_of(def.name, name) {
         return Ok(());
     }
+    if def.is_macro_expansion {
+        // A macro expansion can supply the whole impl. Its body is not an impl in the source tree.
+        if let Some((owner, _)) = def.path.rsplit_once("::") {
+            let path = format!("{owner}::{name}");
+            for s in ws.exact_local_symbols_by_name(name) {
+                if s.path != path || s.unit_key != def.unit_key || !s.is_macro_expansion || s.kind != def.kind {
+                    continue;
+                }
+                let file = super::super::typed::name_of(&s.resolved_path());
+                let mut line = s.span.start_line();
+                if let Some(doc) = world.ov.get(&file) {
+                    let Some((live, _)) = doc.map_compiled_to_live(line, s.span.start_col()) else {
+                        continue;
+                    };
+                    line = live;
+                }
+                return Err(LspError::request_failed(format!("Cannot rename to {name}: the name is already taken at {file}:{line}")));
+            }
+        }
+    }
     let file = file_of(&def);
     let Some(source) = texts.text_now(&file) else { return Ok(()) };
     let Some(place) = texts.on_kept_line(&def).or_else(|| texts.place_now(&def)) else { return Ok(()) };

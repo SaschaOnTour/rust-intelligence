@@ -40,6 +40,12 @@ pub(super) fn capture(r: &Rename<'_>, uri: &str, file: &str) -> Option<usize> {
         let places = places_in_text(None, doc, line, col);
         for (l, c, ..) in places.all {
             let pos = doc.line_char_col_to_byte(l, c);
+            if ridx_format::raw_names::token_at(tree.src, pos)
+                .and_then(|word| tree.src[word.end..].trim_start().strip_prefix('!'))
+                .is_some_and(|tail| tail.trim_start().starts_with(['(', '[', '{']))
+            {
+                continue;
+            }
             if r.changed.contains(&pos) != r.changed.contains(&at) && r.together(at, pos) {
                 return Some(if r.changed.contains(&at) { pos } else { at });
             }

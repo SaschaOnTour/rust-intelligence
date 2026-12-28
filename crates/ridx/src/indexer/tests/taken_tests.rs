@@ -39,6 +39,21 @@ fn taken_names_in_saved_and_edited_files() {
     let root = dir.0.canonicalize().unwrap().join("ws");
     write(&root, "Cargo.toml", "[package]\nname='taken'\nversion='0.1.0'\nedition='2021'\n");
     let cases = [
+        ("struct S; trait T {fn call(&self){}} impl T for S{}\nfn nested(){impl S {fn old(&self){}}}\nimpl S {fn f(&self){self.call()}}", "fn |old","call",true),
+        ("struct Wrap<T, const N: usize>(Vec<T>);\nimpl<T, const N: usize> Wrap<T, N> {fn old(&self){}}\ntrait A {fn f(self);}\nimpl<'a,T, const N: usize> A for &'a Wrap<T, N> {fn f(self){let _=self.0.iter();}}", "fn |old","iter",false),
+        ("struct Wrap<T, const N: usize>(Vec<T>);\nimpl<T, const N: usize> core::ops::Deref for Wrap<T, N>{type Target=[T]; fn deref(&self)->&[T]{&self.0}}\nimpl<T, const N: usize> Wrap<T, N> {fn old(&self){}}\ntrait A {fn f(self);}\nimpl<'a,T, const N: usize> A for &'a Wrap<T, N> {fn f(self){let _=self.iter();}}", "fn |old","iter",true),
+        ("macro_rules! make {($t:ty)=>{impl $t {fn old(){} fn taken(){}}}}\nstruct W; make!(W);\nfn use_it(){W::old();}", "W::|old","taken",true),
+        ("struct Wrap<T>(Vec<T>);\nimpl<T> core::ops::Deref for Wrap<T>{type Target=[T]; fn deref(&self)->&[T]{&self.0}}\nimpl<T> Wrap<T> {fn old(&self){}}\ntrait A {fn f(self);}\nimpl<T> A for &Wrap<T> {fn f(self){let _=self.iter();}}", "fn |old","iter",true),
+        ("macro_rules! do_it {()=>{}}\nfn run(f:u8){do_it!();let _=f;}", "run(f:u8){|do_it","f",false),
+        ("use std::slice; fn old(){} fn f(){let _=slice::from_ref(&1);}", "fn |old","slice",false),
+        ("struct Buffer; fn copy<T: Copy>(_:T){}", "struct |Buffer","Copy",true),
+        ("struct Buffer; fn copy<T: core::marker::Copy>(_:T){}", "struct |Buffer","Copy",false),
+        ("struct Problem; fn f() -> Result<(),Problem> { Ok(()) }","struct |Problem","Ok",true),
+        ("struct Problem; fn f() -> Result<(),Problem> { Result::Ok(()) }","struct |Problem","Ok",false),
+        ("struct Guard { n:u8 } fn f<I>(x:I) { let _=Guard{n:1}; }","f<|I","Guard",true),
+        ("struct Guard; fn f<I>(x:I) { let _:self::Guard=Guard; }","f<|I","Guard",false),
+        ("trait A {type Item; fn f(x:Self::Item)->Result<(),()>;}", "type |Item","Result",false),
+        ("struct Wrap(Vec<u8>);\nimpl core::ops::Deref for Wrap{type Target=[u8]; fn deref(&self)->&[u8]{&self.0}}\nimpl Wrap {fn old(&self){} fn f(&self){let _=self.iter();}}", "fn |old","iter",true),
         ("struct S; impl S {fn a(){}} trait T {fn other(&self){}} impl T for S{} fn f(s:S){s.other()}", "fn |a","other",false),
         ("struct A(B); struct B; impl A {fn a(&self) {self.0.other();}} impl B {fn other(&self){}}", "fn |a","other",false),
         ("fn case(debug:&str, bin:&str) {assert_eq!(debug,bin);}", " |bin:", "str",false),
@@ -137,6 +152,44 @@ fn taken_names_in_saved_and_edited_files() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn renamed_glob_imports() {
+    use super::kept_settings_tests::Sample;
+    use crate::lsp::protocol::path_to_uri;
+    let _lock = lock_indexer_test();
+    let files = [
+        ("Cargo.toml", "[package]\nname='glob'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "mod a; mod b; mod c; mod d; mod e; mod f; mod g;\npub use a::*; pub use b::*;\npub struct Old;\n"),
+        ("src/a.rs", "pub struct First;\n"),
+        ("src/b.rs", "pub struct Second;\nstruct Private;\n"),
+        ("src/c.rs", "use super::*;\nfn x(){let _=String::new();}\nfn y(_:crate::First){}\n"),
+        ("src/d.rs", "use super::*;\nuse std::vec::Vec;\nfn z(_:Vec<u8>){}\n"),
+        ("src/e.rs", "use super::*; // no_implicit_prelude\nfn Option(){} fn use_it(_:Option<i32>){}\nfn local<Box>(_:Box){}\n"),
+        ("src/g.rs", "mod m {pub struct Source;} mod n {pub struct Used;}\nuse m::*; use n::*;\nfn y(_:Used){}\n"),
+        ("src/f.rs", "fn block(){use super::*;\nlet _:Result<(),()>=Ok(());}\n"),
+    ];
+    let Some(mut s) = Sample::of("ridx_glob_conflict", &files) else { return };
+    for (f, mark, to, conflict) in [
+        ("src/lib.rs", "struct |Old", "String", "c.rs:2"),
+        ("src/a.rs", "struct |First", "Second", "lib.rs:2"),
+        ("src/a.rs", "struct |First", "Private", ""),
+        ("src/lib.rs", "struct |Old", "Vec", ""),
+        ("src/lib.rs", "struct |Old", "Box", ""),
+        ("src/lib.rs", "struct |Old", "Option", "e.rs:2"),
+        ("src/lib.rs", "struct |Old", "Result", "f.rs:2"),
+        ("src/g.rs", "struct |Source", "Used", "g.rs:3"),
+    ] {
+        let (line, character) = place(&s.text_of(f), mark);
+        let uri = path_to_uri(s.root.join(f).to_str().unwrap());
+        let answer = s.server.send(json!({"method":"textDocument/rename","params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character},"newName":to}}));
+        if conflict.is_empty() {
+            assert!(answer["result"].is_object(), "{answer}");
+        } else {
+            assert!(answer["error"]["message"].as_str().is_some_and(|why| why.contains(conflict)), "{to}: {answer}");
+        }
+    }
 }
 
 #[test]

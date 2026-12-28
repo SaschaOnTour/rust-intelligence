@@ -53,7 +53,7 @@ fn item(r: &Rename<'_>, at: usize) -> Option<Item> {
     let scope = scope(tree, node);
     let mut owner = None;
     let space = if let Some(import) = std::iter::once(node).chain(tree.ancestors(node)).find(|&n| tree.kind(n) == K::Use) {
-        let binds = use_leaves(tree, import).into_iter().any(|leaf| leaf.alias.or_else(|| leaf.path.last().cloned()).is_some_and(|range| range.start == at));
+        let binds = use_leaves(tree, import).into_iter().any(|leaf| !leaf.is_glob && leaf.alias.or_else(|| leaf.path.last().cloned()).is_some_and(|range| range.start == at));
         if !binds {
             return None;
         }
@@ -115,16 +115,27 @@ fn captures_call(r: &Rename<'_>, imp: NodeId, at: usize) -> bool {
     let recv = t.text(receiver);
     let ty = &t.src[ty];
     if recv == "self" {
-        return t.ancestors(call).find(|&p| t.kind(p) == K::Impl).and_then(|p| self_type(t, p)) == Some(ty);
+        let Some(other) = t.ancestors(call).find(|&p| t.kind(p) == K::Impl) else { return false };
+        let Some(there) = self_type(t, other) else { return false };
+        let here = self_type(t, imp).unwrap_or(ty);
+        let mut base = there.trim_start_matches('&').trim_start();
+        if base.starts_with('\'') {
+            base = base.split_once(char::is_whitespace).map_or(base, |(_, ty)| ty.trim_start());
+        }
+        scope(t, imp) == scope(t, other) && base.trim_start_matches("mut ").trim_start() == here
+    } else {
+        let Some(receiver_type) = r.type_at(receiver_at(t, receiver)) else { return false };
+        let base = receiver_type.trim_start_matches('&').trim_start_matches("mut ").split('<').next().unwrap_or_default();
+        base.rsplit("::").next() == Some(ty) && super::methods::takes_receiver(t, imp, receiver_type)
     }
-    let Some(receiver_type) = r.type_at(receiver_at(t, receiver)) else { return false };
-    let base = receiver_type.trim_start_matches('&').trim_start_matches("mut ").split('<').next().unwrap_or_default();
-    base.rsplit("::").next() == Some(ty) && super::methods::takes_receiver(t, imp, receiver_type)
 }
 
 /// In self.inner.call(), the type at self belongs to the enclosing object.
 pub(super) fn receiver_at(tree: &SyntaxTree<'_>, node: NodeId) -> usize {
-    if tree.kind(node) == K::FieldExpr {
+    if matches!(tree.kind(node), K::FieldExpr | K::MethodCallExpr) {
+        if let Some(field) = tree.child(node, K::Name) {
+            return tree.range(field).start;
+        }
         let range = tree.range(node);
         if let Some(dot) = tree.text(node).rfind('.') {
             let field = &tree.src[range.start + dot + 1..range.end];
@@ -143,6 +154,9 @@ fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
     if let Some(imp) = item.owner {
         return super::methods::has_receiver(t, declaration) && captures_call(r, imp, at);
     }
+    if t.parent(item.scope).is_some_and(|p| t.kind(p) == K::Trait) {
+        return false;
+    }
     let n = t.covering(at);
     if t.kind(n) != K::PathSegment {
         return false;
@@ -152,7 +166,8 @@ fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
         return false;
     }
     let space = match t.parent(path).map(|p| t.kind(p)) {
-        Some(K::PathType | K::RecordExpr) => TYPE,
+        Some(K::PathType | K::RecordExpr | K::TypeBound) => TYPE,
+        Some(K::PathExpr) if t.text(path).contains("::") => TYPE,
         Some(K::PathExpr) => VALUE,
         _ => return false,
     };
@@ -169,7 +184,18 @@ fn hidden(r: &Rename<'_>, item: &Item, declaration: usize, at: usize) -> bool {
     r.kind(at).is_some_and(|kind| {
         matches!(
             kind,
-            DefKind::Fn | DefKind::Const | DefKind::Struct | DefKind::Trait | DefKind::Enum | DefKind::Variant | DefKind::Static | DefKind::TyAlias | DefKind::Mod | DefKind::Union
+            DefKind::Fn
+                | DefKind::Const
+                | DefKind::Struct
+                | DefKind::Trait
+                | DefKind::Enum
+                | DefKind::Variant
+                | DefKind::VariantCtor
+                | DefKind::StructCtor
+                | DefKind::Static
+                | DefKind::TyAlias
+                | DefKind::Mod
+                | DefKind::Union
         )
     })
 }
@@ -194,6 +220,15 @@ fn in_macro<'a>(r: &'a Rename<'_>, at: usize) -> Option<(&'a str, u8)> {
 
 pub(super) fn conflict(r: &Rename<'_>) -> Option<usize> {
     for &at in &r.changed {
+        let t = &r.tree;
+        if let Some(param) = t.parent(t.covering(at)).filter(|&p| t.kind(p) == K::TypeParam) {
+            if let Some(owner) = t.parent(param).and_then(|list| t.parent(list)) {
+                let generic = Item { scope: owner, space: TYPE, owner: None, part_of: None };
+                if let Some(&pos) = r.existing.iter().find(|&&p| hidden(r, &generic, at, p) && r.together(at, p)) {
+                    return Some(pos);
+                }
+            }
+        }
         if let Some(owner) = in_macro(r, at) {
             if let Some(&pos) = r.existing.iter().find(|&&pos| in_macro(r, pos) == Some(owner) && r.together(at, pos)) {
                 return Some(pos);

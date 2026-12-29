@@ -145,8 +145,18 @@ impl WorkspaceIndex {
         self.exact_symbols_by_name(name).iter().filter(|s| s.kind == DefKind::Trait).count() == 1
     }
 
-    /// A named derive and a trait from a glob can coexist at the same path.
-    fn interpolated_trait(&self, suffix: &str) -> Option<ResolvedDefinition<'_>> {
+    /// The trait that a written path leads to: `::facade::prelude::Made` in the crate that it names, `#path::api::Made` in any.
+    fn written_trait(&self, path: &str) -> Option<ResolvedDefinition<'_>> {
+        if path.starts_with('#') {
+            return self.trait_through_uses(path.split_once("::")?.1, None);
+        }
+        let in_crate = path.split_once("::").and_then(|(of, rest)| self.trait_through_uses(rest, Some(of)));
+        in_crate.or_else(|| self.trait_through_uses(path, None))
+    }
+
+    /// The trait at `suffix` in the library `of`, or in the one library that has it. A named derive and a trait from a
+    /// glob can coexist at the same path.
+    fn trait_through_uses(&self, suffix: &str, of: Option<&str>) -> Option<ResolvedDefinition<'_>> {
         use crate::UseOwner;
         let mut found = None;
         let mut add = |target| {
@@ -157,6 +167,9 @@ impl WorkspaceIndex {
             Some(())
         };
         for i in 0..self.readers().len() {
+            if of.is_some_and(|of| self.readers()[i].crate_name() != of) {
+                continue;
+            }
             if self.is_reader_external(i) || self.target_kind_at(i).is_some_and(|kind| !kind.is_lib()) {
                 continue;
             }
@@ -228,28 +241,32 @@ impl WorkspaceIndex {
     pub(super) fn projection_of(&self, item: &ResolvedDefinition<'_>, owner: &str) -> Option<bool> {
         let declared = self.find_trait_item_declaration(item);
         let item = declared.as_ref().unwrap_or(item);
+        let owner = owner.strip_prefix("crate::").unwrap_or(owner);
         let name = owner.rsplit("::").next()?;
         let indexed = self.exact_symbols_by_name(name);
         let mut traits = indexed.iter().filter(|s| s.kind == DefKind::Trait);
         if traits.clone().all(|s| matches!(s.crate_name, "core" | "std" | "alloc")) {
-            return (!self.possible_alias(item, name)).then_some(false);
+            if !self.possible_alias(item, name) {
+                return Some(false);
+            }
+            // `::facade::Shape` for `pub use made::Made as Shape;`: a path says which trait it is, a name alone does not.
+            let target = (name != owner).then(|| self.written_trait(owner))??;
+            return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
         }
         if name == owner && traits.nth(1).is_some() {
             return None;
         }
         if owner.starts_with('#') {
-            let (_, suffix) = owner.split_once("::")?;
-            let target = self.interpolated_trait(suffix)?;
+            let target = self.written_trait(owner)?;
             return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
         }
-        let owner = owner.strip_prefix("crate::").unwrap_or(owner);
         let mut traits = indexed.into_iter().filter(|s| s.kind == DefKind::Trait).filter_map(|s| {
             let unit = self.readers_for_crate_fast(s.crate_name).iter().copied().find(|&idx| self.unit_keys.get(idx).and_then(|u| u.as_deref()) == s.unit_key)?;
             let path = self.complete_path(Some(unit), s.path);
             (path == owner || path.ends_with(&format!("::{owner}"))).then_some(path)
         });
         let Some(path) = traits.next() else {
-            if let Some(target) = self.interpolated_trait(owner) {
+            if let Some(target) = self.written_trait(owner) {
                 return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
             }
             // A trait with this name in another module doesn't make this path an alias.

@@ -91,7 +91,7 @@ fn a_quoted_impl_owns_its_own_item() {
 #[derive(macros::Make)]
 pub struct Row;
 ";
-    let manifest = WITH_MACROS[0].1.replace("[\"macros\"]", "[\"macros\",\"traits\"]") + "app_traits={path='traits'}\n";
+    let manifest = WITH_MACROS[0].1.replace("[\"macros\"]", "[\"macros\",\"traits\",\"facade\"]") + "app_traits={path='traits'}\nfacade={path='facade'}\n";
     let iterator = "
         impl ::core::iter::Iterator for Row {
             type Item = u16;
@@ -107,6 +107,11 @@ pub struct Row;
         ("iterator", "::app_traits::Made", iterator),
         ("iter_import", "Made", bare_iterator.as_str()),
         ("intoiter", "Made", into_iter),
+        ("reexported", "::facade::Made", ""),
+        ("in_module", "::facade::prelude::Made", ""),
+        ("from_glob", "::facade::all::Made", ""),
+        ("other_name", "::facade::Shape", ""),
+        ("crate_name", "::facade::inner::Made", ""),
         ("dep_absent", "Made", "#[cfg(any())] impl ::absent::Stream for Row { type Item = u16; }"),
         ("deref", "Made", "impl Deref for Row { type Target = u16; fn deref(&self) -> &Self::Target { &0 } }"),
     ] {
@@ -136,6 +141,11 @@ pub fn make(_: TokenStream) -> TokenStream {
             ("traits/src/lib.rs", &traits),
             ("macros/src/lib.rs", macros.as_str()),
             ("src/lib.rs", &lib),
+            ("facade/Cargo.toml", "[package]\nname='facade'\nversion='0.1.0'\nedition='2021'\n[dependencies]\napp_traits={path='../traits'}\n"),
+            (
+                "facade/src/lib.rs",
+                "pub use app_traits::Made;\npub use app_traits::Made as Shape;\npub use app_traits as inner;\npub mod prelude { pub use app_traits::Made; }\npub mod all { pub use app_traits::*; }\n",
+            ),
         ];
         let Some(mut e) = Edited::of_files(case, &files) else { return };
         let renamed = e.renamed(&e.lib.clone(), &format!("type |{word};"), "Output");

@@ -17,16 +17,18 @@ use super::names_left_out::{stamp, Stamp};
 use super::places::{byte_of, place, Place};
 use super::typed::{name_of, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of};
+use super::uses_left_out::Left;
 use super::without_index::name_to_look_for;
 use super::{byte_at, edited, Asked, Files, IndexView, World};
 use crate::lsp::editing::declared_files::has_word;
 use crate::lsp::in_threads::in_threads;
 use crate::lsp::is_new_file;
+use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::{join_resolving_overlap, raw_names, WorkspaceIndex};
 use ridx_syntax::{use_leaves, SyntaxKind};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -209,24 +211,23 @@ impl IndexView {
         self.sources.look_again();
     }
 
-    /// The files without an index that can declare the item `msg` is about, where the file that declared it is gone. With them the file asked about:
-    /// all are to be open while the question is answered.
-    pub(in crate::lsp) fn in_place_of_gone(&mut self, msg: &Value, world: World<'_>) -> Vec<String> {
+    /// The question about the uses of what `msg` asks for the definition of, where a file that was indexed is gone: another can declare it now.
+    pub(in crate::lsp) fn of_gone(&mut self, msg: &Value, world: World<'_>) -> Option<Value> {
         self.sources.begin();
-        let asked = Asked::of(msg);
-        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return Vec::new() };
-        let names = names_asked(msg, &asked, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }).unwrap_or_default();
-        let has = |text: &str| names.iter().any(|name| has_name(text, name));
-        if names.is_empty() || !self.sources.changed(ws, world.conv).moved.iter().any(|(_, moved)| moved.now.is_empty() && has(&moved.indexed)) {
-            return Vec::new();
-        }
-        let mut files = self.left_out.new_files(ws, &mut self.sources);
-        files.retain(|file| world.ov.get(file).is_none() && world.conv.text_of(file).is_some_and(|text| has(&text)));
-        // Its text leads there, as the index does no more.
-        if !files.is_empty() && world.ov.get(&asked.file).is_none() {
-            files.push(asked.file);
-        }
-        files
+        let ws = world.mr.find_workspace_for_path(Path::new(&Asked::of(msg).file))?;
+        self.sources.changed(ws, world.conv).moved.iter().any(|(_, moved)| moved.now.is_empty()).then(|| {
+            let mut msg = msg.clone();
+            msg["method"] = json!("textDocument/references");
+            msg
+        })
+    }
+
+    /// The one place where new text declares the item that `question` asks the uses of.
+    pub(in crate::lsp) fn declared_now(&mut self, question: &Value, world: World<'_>) -> Value {
+        let found = self.all_uses(question, world, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default());
+        let mut declared = std::mem::take(&mut self.declared);
+        declared.dedup();
+        found.ok().and(<[Value; 1]>::try_from(declared).ok()).map_or(Value::Null, |[place]| place)
     }
 
     /// The files that are not open and have a name that `msg` is about in a text that the index does not have: those that were saved since, and new

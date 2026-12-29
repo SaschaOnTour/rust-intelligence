@@ -428,3 +428,57 @@ fn a_new_module_that_the_editor_took_from_disk_is_saved() {
         assert_eq!(project.renamed(&mut server), moved, "{is_reported_first}");
     }
 }
+
+/// Only the file of the call, only that of the declaration, both or none is open.
+#[test]
+fn a_definition_is_found_whatever_is_open() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod caller;\n\npub fn target() -> u8 {\n    caller::call()\n}\n";
+    let Some(project) = Project::with("ridx_gone_opened", &[("src/lib.rs", lib), ("src/caller.rs", CALLER)]) else { return };
+    project.move_caller();
+    for opened in [vec![], vec!["src/lib.rs"], vec!["src/caller/mod.rs"], vec!["src/lib.rs", "src/caller/mod.rs"]] {
+        let mut server = Server::start(&project.root);
+        opened.iter().for_each(|file| _ = server.open(&project.root.join(file)));
+        for method in ["definition", "declaration"] {
+            let found = project.ask(&mut server, method, "src/lib.rs", (3, 14));
+            assert!(found.is_object(), "{opened:?}, {method}: {found}");
+            assert_eq!(project.place(&found["uri"], &found["range"]), "src/caller/mod.rs:0", "{opened:?}, {method}");
+        }
+        let edit = project.ask(&mut server, "rename", "src/lib.rs", (3, 14));
+        let mut files: Vec<String> = edit["changes"].as_object().unwrap().iter().map(|(uri, edits)| project.place(&json!(uri), &edits[0]["range"])).collect();
+        files.sort();
+        assert_eq!(files, ["src/caller/mod.rs:0", "src/lib.rs:3"], "{opened:?}: {edit}");
+    }
+}
+
+#[test]
+fn a_definition_is_found_through_imports_and_modules() {
+    let _lock = lock_indexer_test();
+    let caller = "pub fn call() -> u8 {\n    2\n}\npub mod inside {\n    pub fn deep() -> u8 {\n        2\n    }\n}\n";
+    let cases = [
+        ("ridx_gone_import", "pub mod caller;", "use caller::call;", "call()", Some(0)),
+        ("ridx_gone_glob", "pub mod caller;", "use caller::*;", "call()", Some(0)),
+        ("ridx_gone_nested", "pub mod caller;", "", "caller::inside::deep()", Some(4)),
+        // The line leads to the old file alone.
+        ("ridx_gone_path", "#[path = \"caller.rs\"] pub mod caller;", "", "caller::call()", None),
+    ];
+    for (name, module, import, used, line) in cases {
+        let lib = format!("{module}\n{import}\npub fn inv() -> u8 {{\n    {used}\n}}\n");
+        let Some(project) = Project::with(name, &[("src/lib.rs", &lib), ("src/caller.rs", caller)]) else { return };
+        // The texts that were indexed can be missing.
+        for has_texts in [true, false] {
+            if !has_texts {
+                std::fs::remove_dir_all(project.root.join("target/ridx/sources")).unwrap();
+                std::fs::rename(project.root.join("src/caller/mod.rs"), project.root.join("src/caller.rs")).unwrap();
+            }
+            let mut server = Server::start(&project.root);
+            ["src/lib.rs", "src/caller.rs"].iter().for_each(|file| _ = server.open(&project.root.join(file)));
+            let at = (3, 4 + used.rfind('(').unwrap() as u32 - 1);
+            assert!(project.ask(&mut server, "definition", "src/lib.rs", at).is_object(), "{name}");
+            project.move_caller();
+            let found = project.ask(&mut server, "definition", "src/lib.rs", at);
+            let place = found.is_object().then(|| project.place(&found["uri"], &found["range"]));
+            assert_eq!(place, line.map(|line| format!("src/caller/mod.rs:{line}")), "{name}, {has_texts}");
+        }
+    }
+}

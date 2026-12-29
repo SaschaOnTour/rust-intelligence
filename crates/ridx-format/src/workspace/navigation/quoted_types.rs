@@ -183,22 +183,59 @@ impl WorkspaceIndex {
         found
     }
 
+    /// A trait absent under this name could still be imported as `use Made as X`.
+    fn possible_alias(&self, item: &ResolvedDefinition<'_>, name: &str) -> bool {
+        use crate::workspace::root_items::Namespace;
+        for (idx, reader) in self.readers().iter().enumerate() {
+            if self.is_reader_external(idx) {
+                continue;
+            }
+            for import in reader.uses_iter().filter(|u| u.name == name) {
+                let Some(id) = import.type_def else { continue };
+                let Some(target) = self.use_target(idx, id, Namespace::Types) else { continue };
+                if target.kind == DefKind::Trait && target.name != name && self.supplies(item, &self.complete_path(target.reader_idx, target.path)) != Some(false) {
+                    return true;
+                }
+            }
+        }
+        // A generated import might not occur in any of the indexed configurations.
+        self.rename_cache().proc_macro_files.iter().any(|file| {
+            let text = &file.content;
+            if !text.contains(name) || !text.contains("as") {
+                return false;
+            }
+            let mut in_use = false;
+            let mut after_as = false;
+            for token in lex(text).into_iter().filter(|t| !t.is_trivia()) {
+                let word = token.text(text);
+                if after_as && crate::raw_names::is_token_of(word, name) {
+                    return true;
+                }
+                if word == "use" {
+                    in_use = true;
+                }
+                if word == ";" {
+                    in_use = false;
+                }
+                after_as = in_use && word == "as";
+            }
+            false
+        })
+    }
+
     /// Whether the trait in the impl gets this type from the trait being renamed.
     /// An ambiguous trait name or more than one provider leaves the projection unresolved.
     pub(super) fn projection_of(&self, item: &ResolvedDefinition<'_>, owner: &str) -> Option<bool> {
         let declared = self.find_trait_item_declaration(item);
         let item = declared.as_ref().unwrap_or(item);
         let name = owner.rsplit("::").next()?;
-        if name == owner {
-            let prelude = matches!(owner, "Iterator" | "IntoIterator" | "IntoFuture" | "Future" | "FromIterator" | "TryFrom" | "TryInto" | "Fn" | "FnMut" | "FnOnce");
-            let indexed = self.exact_symbols_by_name(owner);
-            let mut traits = indexed.iter().filter(|s| s.kind == DefKind::Trait);
-            if prelude && traits.clone().all(|s| matches!(s.crate_name, "core" | "std" | "alloc")) {
-                return Some(false);
-            }
-            if traits.next().is_none() || traits.next().is_some() {
-                return None;
-            }
+        let indexed = self.exact_symbols_by_name(name);
+        let mut traits = indexed.iter().filter(|s| s.kind == DefKind::Trait);
+        if traits.clone().all(|s| matches!(s.crate_name, "core" | "std" | "alloc")) {
+            return (!self.possible_alias(item, name)).then_some(false);
+        }
+        if name == owner && traits.nth(1).is_some() {
+            return None;
         }
         if owner.starts_with('#') {
             let (_, suffix) = owner.split_once("::")?;
@@ -206,14 +243,17 @@ impl WorkspaceIndex {
             return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
         }
         let owner = owner.strip_prefix("crate::").unwrap_or(owner);
-        let mut traits = self.exact_symbols_by_name(name).into_iter().filter(|s| s.kind == DefKind::Trait).filter_map(|s| {
+        let mut traits = indexed.into_iter().filter(|s| s.kind == DefKind::Trait).filter_map(|s| {
             let unit = self.readers_for_crate_fast(s.crate_name).iter().copied().find(|&idx| self.unit_keys.get(idx).and_then(|u| u.as_deref()) == s.unit_key)?;
             let path = self.complete_path(Some(unit), s.path);
             (path == owner || path.ends_with(&format!("::{owner}"))).then_some(path)
         });
         let Some(path) = traits.next() else {
-            let target = self.interpolated_trait(owner)?;
-            return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
+            if let Some(target) = self.interpolated_trait(owner) {
+                return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
+            }
+            // A trait with this name in another module doesn't make this path an alias.
+            return (!self.possible_alias(item, name)).then_some(false);
         };
         // Exact lookup already folds copies of one declaration from different builds.
         if traits.next().is_some() {

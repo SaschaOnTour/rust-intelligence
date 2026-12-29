@@ -34,10 +34,13 @@ pub fn make(_: TokenStream) -> TokenStream {
     }.parse().unwrap()
 }
 ";
-    let files = [WITH_MACROS[0], WITH_MACROS[1], ("src/lib.rs", lib), ("macros/src/lib.rs", macros)];
-    let Some(mut e) = Edited::of_files("unknown_alias", &files) else { return };
-    let answer = e.ask("textDocument/rename", &e.lib.clone(), "type |Item;", json!({"newName":"Data"}));
-    assert_eq!(answer["error"]["code"], -32803, "{answer}");
+    for alias in ["Alias", "Iterator"] {
+        let (lib, macros) = (lib.replace("Alias", alias), macros.replace("Alias", alias));
+        let files = [WITH_MACROS[0], WITH_MACROS[1], ("src/lib.rs", &lib), ("macros/src/lib.rs", &macros)];
+        let Some(mut e) = Edited::of_files("unknown_alias", &files) else { return };
+        let answer = e.ask("textDocument/rename", &e.lib.clone(), "type |Item;", json!({"newName":"Data"}));
+        assert_eq!(answer["error"]["code"], -32803, "{answer}");
+    }
 }
 
 #[test]
@@ -104,6 +107,8 @@ pub struct Row;
         ("iterator", "::app_traits::Made", iterator),
         ("iter_import", "Made", bare_iterator.as_str()),
         ("intoiter", "Made", into_iter),
+        ("dep_absent", "Made", "#[cfg(any())] impl ::absent::Stream for Row { type Item = u16; }"),
+        ("deref", "Made", "impl Deref for Row { type Target = u16; fn deref(&self) -> &Self::Target { &0 } }"),
     ] {
         let macros = "use proc_macro::TokenStream;
 macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*) }; }
@@ -120,16 +125,20 @@ pub fn make(_: TokenStream) -> TokenStream {
 "
         .replace("PATH", path)
         .replace("EXTRA", extra);
+        let word = if case == "deref" { "Target" } else { "Item" };
+        let lib = format!("use std::ops::Deref;\nmod other {{pub trait Stream {{type Item;}}}}\nuse other::Stream;\n{lib}");
+        let traits = traits.replace("Item", word);
+        let macros = macros.replace("Item", word);
         let files = [
             ("Cargo.toml", manifest.as_str()),
             WITH_MACROS[1],
             ("traits/Cargo.toml", "[package]\nname='app_traits'\nversion='0.1.0'\nedition='2021'\n"),
-            ("traits/src/lib.rs", traits),
+            ("traits/src/lib.rs", &traits),
             ("macros/src/lib.rs", macros.as_str()),
-            ("src/lib.rs", lib),
+            ("src/lib.rs", &lib),
         ];
         let Some(mut e) = Edited::of_files(case, &files) else { return };
-        let renamed = e.renamed(&e.lib.clone(), "type |Item;", "Output");
-        assert_eq!(renamed[&e.shapes], macros.replacen("Item", "Output", 2), "{case}");
+        let renamed = e.renamed(&e.lib.clone(), &format!("type |{word};"), "Output");
+        assert_eq!(renamed[&e.shapes], macros.replacen(word, "Output", 2), "{case}");
     }
 }

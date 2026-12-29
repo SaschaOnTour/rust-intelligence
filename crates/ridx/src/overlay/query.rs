@@ -179,11 +179,14 @@ impl DocumentOverlay {
         }
         let suffix = strip_leading_whitespace_and_comments(&self.text[ident_end..]);
         // In `impl #generics ::core::fmt::Display`, the path starts after the interpolation.
-        let quoted = prefix.ends_with('#') && !self.is_opaque(ident_start) && self.macro_args().quotes.iter().any(|call| call.contains(&ident_start));
+        let quote = if prefix.ends_with('#') && !self.is_opaque(ident_start) { self.macro_args().quotes.iter().find(|call| call.contains(&ident_start)) } else { None };
+        let quoted = quote.is_some();
         if !is_captured && !quoted && suffix.starts_with("::") {
             return None;
         }
 
+        // An interpolation reads a binding at the call, before any quoted declarations.
+        let byte_pos = quote.map_or(byte_pos, |call| call.start.saturating_sub(1));
         // Find innermost enclosing scope
         let mut best_scope = 0;
         let mut min_scope_len = usize::MAX;
@@ -204,7 +207,7 @@ impl DocumentOverlay {
         while let Some(sid) = cur.filter(|_| found.is_none()) {
             let mut best_match: Option<&OverlaySymbol> = None;
             for sym in &self.symbols {
-                if sym.scope_id == sid && sym.name == name {
+                if sym.scope_id == sid && sym.name == name && !quote.is_some_and(|call| call.contains(&sym.decl_start_byte)) {
                     let is_visible = match sym.kind {
                         DefKind::Fn | DefKind::Struct | DefKind::Enum | DefKind::Trait | DefKind::TyAlias | DefKind::Const | DefKind::Mod => true,
                         _ => sym.scope_start_byte <= byte_pos,
@@ -223,7 +226,7 @@ impl DocumentOverlay {
             found = best_match;
             cur = self.scopes.get(sid).and_then(|s| s.parent);
         }
-        let in_calls = self.declared_in_calls(&name, ident_start, best_scope);
+        let in_calls = self.declared_in_calls(&name, if quoted { byte_pos } else { ident_start }, best_scope);
         let in_call = in_calls.iter().copied().find(|in_call| {
             let is_later = found.is_none_or(|sym| sym.scope_start_byte < in_call.scope_start_byte);
             is_later && known.is_declared_in_call(&(ident_start..ident_end), in_call, found.is_none() && in_calls.len() == 1)

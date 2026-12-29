@@ -37,6 +37,7 @@ mod left_out;
 mod look;
 mod macro_bodies;
 mod matched;
+mod metavariables;
 mod module_lines;
 mod moved_items;
 mod moved_modules;

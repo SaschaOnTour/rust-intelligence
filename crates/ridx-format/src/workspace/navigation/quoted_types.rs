@@ -27,11 +27,49 @@ struct Body<'a> {
     owner: Option<&'a str>,
     declares: bool,
     depth: usize,
-    nested_trait: bool,
+    /// The bounds of a trait declared inside of a quoted impl: it has a `Self` of its own.
+    nested: Option<Vec<&'a str>>,
 }
 
 fn standard(path: &str) -> bool {
     matches!(path.split("::").next(), Some("core" | "alloc" | "std"))
+}
+
+/// The path that ends with token `i`. In `#g ::app::Trait` the leading separator starts a new path.
+fn path_ending<'a>(tokens: &[Token], i: usize, source: &'a str) -> &'a str {
+    let mut start = i;
+    while start >= 3
+        && tokens[start - 1].text(source) == ":"
+        && tokens[start - 2].text(source) == ":"
+        && tokens[start - 3].end == tokens[start - 2].start
+        && tokens[start - 3].text(source).starts_with(|c: char| c == '_' || c.is_alphabetic())
+    {
+        start -= 3;
+    }
+    if start > 0 && tokens[start - 1].text(source) == "#" {
+        start -= 1;
+    }
+    &source[tokens[start].start as usize..tokens[i].end as usize]
+}
+
+/// The traits in the bounds of a trait: `Clone` and `app::Made` for `Local<T>: Clone + app::Made`.
+fn bounds<'a>(header: &[Token], source: &'a str) -> Vec<&'a str> {
+    let mut depth = 0usize;
+    let (mut found, mut last, mut inside) = (Vec::new(), None, false);
+    for (i, token) in header.iter().enumerate() {
+        match token.text(source) {
+            "<" | "(" => depth += 1,
+            ">" | ")" => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            "where" => break,
+            ":" if !inside => inside = true,
+            "+" => found.extend(last.take()),
+            word if inside && word.starts_with(|c: char| c == '_' || c.is_alphabetic()) => last = Some(path_ending(header, i, source)),
+            _ => {}
+        }
+    }
+    found.extend(last);
+    found
 }
 
 /// Read the name before `for`, leaving out generic arguments and interpolated paths.
@@ -45,22 +83,7 @@ fn implemented<'a>(header: &[Token], source: &'a str) -> Option<&'a str> {
             ">" => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
             "for" => return name,
-            _ => {
-                let mut start = i;
-                // In `#g ::app::Trait` the leading separator starts a new path.
-                while start >= 3
-                    && header[start - 1].text(source) == ":"
-                    && header[start - 2].text(source) == ":"
-                    && header[start - 3].end == header[start - 2].start
-                    && header[start - 3].text(source).starts_with(|c: char| c == '_' || c.is_alphabetic())
-                {
-                    start -= 3;
-                }
-                if start > 0 && header[start - 1].text(source) == "#" {
-                    start -= 1;
-                }
-                name = Some(&source[header[start].start as usize..token.end as usize]);
-            }
+            _ => name = Some(path_ending(header, i, source)),
         }
     }
     None
@@ -91,9 +114,9 @@ pub(super) fn projections(source: &str, item: &str, direct: Option<&str>, includ
                     if let Some(start) = scope.header.take() {
                         inner.body = Some(bodies.len());
                         let is_trait = text(start - 1) == "trait";
-                        let nested_trait = is_trait && scope.body.is_some();
+                        let nested = (is_trait && scope.body.is_some()).then(|| bounds(&tokens[start + 1..at], source));
                         let owner = if is_trait { Some(text(start)) } else { implemented(&tokens[start..at], source) };
-                        bodies.push(Body { owner, declares: false, depth: stack.len() + 1, nested_trait });
+                        bodies.push(Body { owner, declares: false, depth: stack.len() + 1, nested });
                     }
                 }
                 stack.push(scope);
@@ -118,7 +141,11 @@ pub(super) fn projections(source: &str, item: &str, direct: Option<&str>, includ
     }
     let mut owners = HashMap::new();
     let belongs = |body: &Body<'_>| {
-        if body.nested_trait || body.owner.is_some_and(standard) {
+        if let Some(above) = &body.nested {
+            // Without a declaration of its own, it has the type from a trait above it.
+            return !body.declares && if above.is_empty() { include(None) } else { above.iter().any(|&of| include(Some(of))) };
+        }
+        if body.owner.is_some_and(standard) {
             return false;
         }
         if body.declares && direct.is_some() && body.owner == direct {
@@ -337,6 +364,11 @@ mod tests {
         }
         let nested = "quote! { impl Base for X { fn f(_: Self::Item) { trait Other { type Item; fn f() -> Self::Item; } } type Item = (); } }";
         assert_eq!(projections(nested, "Item", Some("Base"), |_| true).len(), 2);
+        for (bounds, count) in [(": Base", 2), ("<T>: Clone + ::app::Base<T> + 'static where T: Copy", 2), (": Clone", 1), (" where Self: Base", 1)] {
+            let src = format!("quote! {{ impl Base for X {{ type Item = (); fn f() {{ trait Local{bounds} {{ fn f() -> Self::Item; }} }} }} }}");
+            let found = projections(&src, "Item", Some("Base"), |owner| owner.is_some_and(|of| of.ends_with("Base") || of.ends_with("Base<T>")));
+            assert_eq!(found.len(), count, "{bounds}");
+        }
         let external = "quote! { impl dependency::Child for Row { fn f() -> Self::Item {} } }";
         assert!(projections(external, "Item", None, |owner| owner == Some("Child")).is_empty());
         let alias = "quote! { impl #path::other::Made for Row { type Item = (); } }";

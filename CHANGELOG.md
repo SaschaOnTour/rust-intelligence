@@ -7,6 +7,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 
 - Renaming a trait's associated type now follows inherited uses in a derive split across files. In Bevy, renaming `WorldQuery::State` used to leave eight `Self::State` references in the code generated for `QueryData` and `QueryFilter`. If ridx cannot tell which trait supplies a quoted type, it refuses the rename.
+- Rename refuses partial edits when it finds an unedited macro input in the same file, a builder field without its matching struct field or a re-export that a macro expansion in another target may use.
 - Renaming a `macro_rules!` variable changes the matcher and uses in its arm. It leaves identically named modules and other arms alone. In `quote! { let x = 0; #x }`, references and rename now resolve `#x` at the macro call.
 - Macro variables named after Rust keywords, such as `$type`, `$fn` and `$self`, can be renamed. The special path root `$crate` stays unchanged.
 

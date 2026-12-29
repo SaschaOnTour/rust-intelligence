@@ -20,7 +20,7 @@ use super::uses::{is_keyword, text_of};
 use super::uses_left_out::Left;
 use super::without_index::name_to_look_for;
 use super::{byte_at, edited, Asked, Files, IndexView, World};
-use crate::live::new_files::place_of;
+use crate::live::new_files::other_place_of;
 use crate::lsp::editing::declared_files::has_word;
 use crate::lsp::in_threads::in_threads;
 use crate::lsp::is_new_file;
@@ -85,8 +85,7 @@ impl Changed {
 
     /// Whether `file` took the place of one that is gone: `caller/mod.rs` that of `caller.rs`, or the other way round. The same `mod` line leads to both.
     fn has_moved_to(&self, file: &str) -> bool {
-        let other = place_of(Path::new(file)).map(|(folder, name)| if file.ends_with("mod.rs") { folder.join(format!("{name}.rs")) } else { folder.join(name).join("mod.rs") });
-        other.is_some_and(|other| self.moved.iter().any(|(of, moved)| moved.now.is_empty() && Path::new(of) == other))
+        other_place_of(Path::new(file)).is_some_and(|other| self.moved.iter().any(|(of, moved)| moved.now.is_empty() && Path::new(of) == other))
     }
 
     /// Whether the same files have the same texts in `other`.

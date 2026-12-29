@@ -95,8 +95,8 @@ fn test_names_are_the_same_items_in_crates_of_all_editions() {
     }
     let lock = lock_indexer_test();
     try_run_indexing(index_opts(&ws, &dir.0.join("cas"), &driver)).expect("index");
-    drop(lock);
     let mut server = Server::start(&ws);
+    drop(lock);
     let file = |krate: &str| ws.join(krate).join("src/lib.rs");
     let [old, new, first] = ["old", "new", "first"].map(|krate| server.open(&file(krate)));
     let mut ask = |method: &str, (uri, text): (&str, &str), mark: &str, more: Value| {

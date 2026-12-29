@@ -377,6 +377,71 @@ fn a_rename_that_would_miss_the_declaration_or_the_uses_is_refused() {
     }
 }
 
+/// The old path can have another file by then. The index still has the uses of what was declared there.
+#[test]
+fn a_rename_where_the_item_is_now_is_refused_when_it_would_miss_uses() {
+    let _lock = lock_indexer_test();
+    let of_impl = "pub struct Thing;\nimpl Thing {\n    pub fn call(self) -> u8 {\n        2\n    }\n}\n";
+    let of_module = "// Its parts.\n\npub mod call {\n    pub fn deep() -> u8 {\n        2\n    }\n}\n";
+    let of_function = "// It.\n\npub fn call() -> u8 {\n    2\n}\n";
+    let other = "pub struct Other;\nimpl Other {\n    pub fn call(self) {}\n}\n";
+    let cases = [
+        ("ridx_gone_in_module", of_module, "caller::call::deep()", None, true),
+        ("ridx_gone_replaced", of_impl, "caller::Thing.call()", Some("// Moved.\n"), true),
+        ("ridx_gone_other_type", of_impl, "caller::Thing.call()", Some(other), true),
+        ("ridx_gone_replaced_mod", of_module, "caller::call::deep()", Some("// Moved.\n"), true),
+        ("ridx_gone_replaced_fn", of_function, "caller::call()", Some("// Moved.\n"), true),
+        ("ridx_gone_fn_for_mod", of_module, "caller::call::deep()", Some("// A.\n\npub fn call() {}\n"), true),
+        ("ridx_gone_method_for_fn", of_function, "caller::call()", Some(other), true),
+        // The path leads there.
+        ("ridx_gone_found_fn", of_function, "caller::call()", None, false),
+    ];
+    for (name, caller, used, instead, is_refused) in cases {
+        let lib = format!("pub mod caller;\npub fn inv() -> u8 {{\n    {used}\n}}\n");
+        let Some(project) = Project::with(name, &[("src/lib.rs", &lib), ("src/caller.rs", caller)]) else { return };
+        project.move_caller();
+        if let Some(text) = instead {
+            write(&project.root, "src/caller.rs", text);
+            write(&project.root, "src/lib.rs", &format!("#[path = \"caller/mod.rs\"]\n{lib}"));
+        }
+        for opened in [vec![], vec!["src/lib.rs", "src/caller/mod.rs"]] {
+            let mut server = Server::start(&project.root);
+            opened.iter().for_each(|file| _ = server.open(&project.root.join(file)));
+            let at = (2, caller.lines().nth(2).unwrap().find("call").unwrap() as u32);
+            let answer = project.answer(&mut server, "rename", "src/caller/mod.rs", at);
+            if is_refused {
+                assert_eq!(answer["error"]["code"], -32801, "{name}, {opened:?}: {answer}");
+            } else {
+                assert_eq!(answer["result"]["changes"].as_object().map(|changes| changes.len()), Some(2), "{name}, {opened:?}: {answer}");
+            }
+        }
+    }
+}
+
+/// Nothing uses what the file had that is gone.
+#[test]
+fn a_new_method_is_renamed_whatever_a_file_that_is_gone_had() {
+    let _lock = lock_indexer_test();
+    let new = "pub struct Thing;\nimpl Thing {\n    pub fn call(self) -> u8 {\n        2\n    }\n}\npub fn here() -> u8 {\n    Thing.call()\n}\n";
+    let olds = [("ridx_gone_word", "// call\npub fn other() {}\n"), ("ridx_gone_variable", "pub fn other() -> u8 {\n    let call = 2;\n    call\n}\n"), ("ridx_gone_same", new)];
+    for (name, old) in olds {
+        let Some(project) = Project::with(name, &[("src/lib.rs", "pub mod caller;\n"), ("src/caller.rs", old)]) else { return };
+        std::fs::remove_file(project.root.join("src/caller.rs")).unwrap();
+        write(&project.root, "src/lib.rs", "pub mod next;\n");
+        write(&project.root, "src/next.rs", new);
+        // The texts that were indexed can be missing.
+        for has_texts in [true, false] {
+            if !has_texts {
+                std::fs::remove_dir_all(project.root.join("target/ridx/sources")).unwrap();
+            }
+            let mut server = Server::start(&project.root);
+            let answer = project.answer(&mut server, "rename", "src/next.rs", (2, 12));
+            let edits = answer["result"]["changes"][project.uri("src/next.rs")].as_array().map(Vec::len);
+            assert_eq!(edits, Some(2), "{name}, {has_texts}: {answer}");
+        }
+    }
+}
+
 #[test]
 fn a_new_function_is_renamed_whatever_a_file_that_is_gone_had() {
     let _lock = lock_indexer_test();

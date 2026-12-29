@@ -130,12 +130,6 @@ impl Sources {
         self.seen.get(&ws.instance_id()).map(|(_, seen)| seen)
     }
 
-    /// Whether a file that is gone had the name `name`, or can have had it.
-    pub fn had(&mut self, ws: &WorkspaceIndex, name: &str, conv: &mut PositionConverter) -> bool {
-        let gone = |moved: &Moved| moved.now.is_empty() && (moved.indexed.is_empty() || has_name(&moved.indexed, name));
-        self.changed(ws, conv).moved.iter().any(|(_, moved)| gone(moved))
-    }
-
     /// Starts a question.
     fn begin(&mut self) {
         self.seen.retain(|_, (at, _)| at.elapsed() < FRESH);
@@ -181,7 +175,7 @@ fn new_targets(ws: &WorkspaceIndex, known: &[(String, u64)], conv: &mut Position
     files.filter(|file| file.extension().is_some_and(|extension| extension == "rs") && is_new(file)).collect()
 }
 
-fn has_name(text: &str, name: &str) -> bool {
+pub(super) fn has_name(text: &str, name: &str) -> bool {
     raw_names::places(text, name).next().is_some()
 }
 

@@ -11,7 +11,7 @@
 //! The uses of a name: references, highlights and rename. The index knows those in the indexed texts, new text is searched for more.
 
 use super::closed::add_changed;
-use super::found::Found;
+use super::found::{starts, Found};
 use super::given::{given, item_before, rename_new, Given};
 use super::givers::other_names;
 use super::in_library::highlights;
@@ -19,7 +19,7 @@ use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, nowhere, range, Place, Walk};
 use super::target::{Item, Target};
-use super::typed::{can_be_hidden, is_item, name_of, Texts, Uses};
+use super::typed::{is_item, name_of, Texts, Uses};
 use super::uses_now::now;
 use super::without_index::own_name;
 use super::{about, byte_at, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
@@ -33,7 +33,7 @@ use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::SyntaxKind;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 impl IndexView {
@@ -175,11 +175,7 @@ impl IndexView {
         if let Some(why) = new.refusal.filter(|_| found.is_rename()) {
             return Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")));
         }
-        // The index can have the uses of this field or method for one in a file that is gone. Other items it finds by their paths.
-        let is_part = is_item(new.kind) && !can_be_hidden(new.kind);
-        if found.is_rename() && is_part && files.get(&name_of(&new.place.file)).is_some_and(|moved| moved.is_unindexed) && self.sources.had(ws, name, world.conv) {
-            return Err(LspError::declaration_moved());
-        }
+        let new_text = files.get(&name_of(&new.place.file)).filter(|moved| moved.is_unindexed && found.is_rename()).map(|moved| &*moved.now);
         let (kind, target) = (new.kind, Target::New(new));
         let uses = Uses { texts, name, target: &target };
         let mut others = BTreeSet::new();
@@ -215,6 +211,13 @@ impl IndexView {
         }
         if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
             return known;
+        }
+        if let Some(new_text) = new_text {
+            let mut renamed = HashSet::new();
+            starts(&found.value, &asked.uri, &mut renamed);
+            if self.sources.has_uses_left(texts, (name, kind), new_text, &renamed, world.conv) {
+                return Err(LspError::declaration_moved());
+            }
         }
         Ok(found.value)
     }

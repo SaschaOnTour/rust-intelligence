@@ -156,7 +156,7 @@ pub fn dispatch_lsp_message<W: Write>(
         reload_changed_index(writer, lifecycle, mr, ov)?;
     }
 
-    lifecycle.closed_files.set_gone_aside(&msg, ov);
+    lifecycle.closed_files.set_gone_aside(&msg, mr, ov);
     lifecycle.closed_files.open(&msg, mr, ov, &mut lifecycle.conv);
     if super::off_token::POSITION_METHODS.contains(&msg["method"].as_str().unwrap_or("")) {
         super::off_token::snap_to_word(&mut msg, ov, &mut lifecycle.conv);
@@ -290,7 +290,9 @@ pub fn dispatch_lsp_message<W: Write>(
             // and the client's refresh; a reload here would take the change from it.
             conv.clear();
             for change in msg["params"]["changes"].as_array().into_iter().flatten() {
-                conv.invalidate(&uri_to_path(change["uri"].as_str().unwrap_or_default()));
+                let file = uri_to_path(change["uri"].as_str().unwrap_or_default());
+                ov.look_at_disk(&file);
+                conv.invalidate(&file);
             }
             lifecycle.index_view.look_again();
             lifecycle.reindex.watched(&msg, mr, lifecycle.flycheck.clone());

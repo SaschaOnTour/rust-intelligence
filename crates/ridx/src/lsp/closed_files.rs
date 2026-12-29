@@ -12,6 +12,7 @@
 //! none in the text of the index: for the time of a question such a file is open with the text it has. So is one that is asked about the
 //! uses of a name, as only its text tells where a variable is declared, and each that changed and can have uses of an item.
 
+use super::intelligence::completion_edits::item_decl;
 use super::is_new_file;
 use super::position_converter::{Moved, OnDisk};
 use super::protocol::{path_to_uri, uri_to_path, PositionConverter};
@@ -22,7 +23,7 @@ use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{canonicalize_cached, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The requests that ask about places in a file.
@@ -81,6 +82,31 @@ fn asked_uri(msg: &Value) -> Option<&str> {
     [&params["textDocument"], &params["item"], &params["data"]].into_iter().find_map(|document| document["uri"].as_str())
 }
 
+/// The files that `msg` names: the client has their documents, also where the files are gone.
+fn asked_files(msg: &Value) -> Vec<String> {
+    let params = &msg["params"];
+    let mut files: Vec<String> = asked_uri(msg).or_else(|| params["uri"].as_str()).map(uri_to_path).into_iter().collect();
+    match msg["method"].as_str() {
+        Some("completionItem/resolve") => files.extend(item_decl(params).map(|(file, _)| file)),
+        Some("workspace/executeCommand") => files_in(&params["arguments"], &mut files),
+        _ => {}
+    }
+    files
+}
+
+/// The files that the edits in `value` are for.
+fn files_in(value: &Value, files: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| files_in(item, files)),
+        Value::Object(object) => {
+            files.extend(object.get("uri").and_then(Value::as_str).map(uri_to_path));
+            files.extend(object.get("changes").and_then(Value::as_object).into_iter().flat_map(|changes| changes.keys()).map(|uri| uri_to_path(uri)));
+            object.values().for_each(|value| files_in(value, files));
+        }
+        _ => {}
+    }
+}
+
 /// Opens the document `uri` with `text`.
 pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
     let file = uri_to_path(uri);
@@ -111,14 +137,16 @@ pub(super) struct ClosedFiles {
 impl ClosedFiles {
     /// Takes the documents out whose files were deleted or moved, until [`Self::close`]: a question is answered as if they were closed. The one that
     /// `msg` asks about stays, as the client has it.
-    pub(super) fn set_gone_aside(&mut self, msg: &Value, ov: &mut OverlayManager) {
+    pub(super) fn set_gone_aside(&mut self, msg: &Value, mr: &mut MultiRootWorkspace, ov: &mut OverlayManager) {
         if msg.get("id").is_none() {
             return;
         }
-        let asked = asked_uri(msg).map(uri_to_path);
-        let is_asked = |document: &DocumentOverlay| asked.as_ref().and_then(|file| ov.get(file)).is_some_and(|asked| asked.instance == document.instance);
-        let gone = |file: &String| ov.get(file).is_some_and(|document| document.is_gone() && !is_asked(document));
-        let files: Vec<String> = ov.open_file_paths().into_iter().filter(gone).collect();
+        let mut files = ov.gone_files();
+        if !files.is_empty() {
+            let asked: Vec<u64> = asked_files(msg).iter().filter_map(|file| ov.get(file)).map(|document| document.instance).collect();
+            files.retain(|file| ov.get(file).is_some_and(|document| !asked.contains(&document.instance)));
+        }
+        mr.moves.set_gone(files.iter().map(PathBuf::from).collect());
         self.gone.extend(files.into_iter().filter_map(|file| ov.close(&file).map(|document| (file, document))));
     }
 

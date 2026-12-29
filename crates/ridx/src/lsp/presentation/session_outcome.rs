@@ -129,6 +129,10 @@ pub enum Readiness {
 /// has no version and is ready.
 pub fn readiness(fc: &FlycheckState, ov: &crate::overlay::OverlayManager, file: &str, root: &Path) -> Readiness {
     let Some(o) = ov.get(file) else { return Readiness::Ready(0) };
+    // No compile reads its text: the file is not there, or is at another place now.
+    if o.is_gone() {
+        return Readiness::Unavailable(o.version, UNLINKED.into());
+    }
     let path = ridx_format::canonicalize_best_effort(Path::new(file));
     match fc.session.outcome_in(root, &path) {
         Some(out) if out.text == o.text => match &out.unavailable {

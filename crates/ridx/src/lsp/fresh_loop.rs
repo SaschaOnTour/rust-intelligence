@@ -176,7 +176,9 @@ pub(crate) fn intercept<W: Write>(
     if msg["method"] == "ridx/status" {
         refresh(gate, writer, lifecycle, mr, ov)?;
         if msg["params"]["position"].is_object() {
+            lifecycle.closed_files.set_gone_aside(&msg, mr, ov);
             mr.prepare_moves(ov);
+            lifecycle.closed_files.close(ov);
         }
         let result = status(&msg, &gate.folders, mr, ov, &lifecycle.reindex, session, &lifecycle.flycheck);
         super::protocol::send_response(writer, &json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }))?;

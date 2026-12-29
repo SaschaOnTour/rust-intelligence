@@ -369,3 +369,25 @@ fn a_document_outlives_a_panic_in_its_types() {
     overlay.update(3, two.replace('2', "3"));
     assert!(overlay.dirty_fn_at_position(2, 5).is_some());
 }
+
+/// The index has a library source as it was on disk when it was opened: a write after that does not change what its lines were.
+#[test]
+fn a_write_that_is_reported_is_no_other_indexed_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rs");
+    let file = path.to_str().unwrap();
+    let (one, two) = ("fn a() {}\n", "// New.\nfn a() {}\n");
+    let mut mgr = OverlayManager::new();
+    for (recorded, on_disk) in [(None, one), (Some(normalized_source_hash(one.as_bytes())), two)] {
+        std::fs::write(&path, one).unwrap();
+        mgr.open_with_source_hash("file:///a.rs", file, 1, one.to_string(), recorded);
+        std::fs::write(&path, two).unwrap();
+        mgr.look_at_disk(file);
+        assert_eq!(mgr.map_compiled_line_to_live(file, 1), Some(1));
+        assert_eq!(mgr.get(file).unwrap().disk_text.as_deref(), Some(on_disk));
+        std::fs::remove_file(&path).unwrap();
+        mgr.look_at_disk(file);
+        assert_eq!(mgr.get(file).unwrap().disk_text.as_deref(), Some(on_disk), "gone");
+        mgr.close(file);
+    }
+}

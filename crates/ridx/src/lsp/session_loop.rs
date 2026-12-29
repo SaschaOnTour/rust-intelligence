@@ -144,9 +144,9 @@ pub(crate) fn restore_libraries(session: &SessionIndexer, reindex: &super::reind
     });
 }
 
-/// Whether every buffer of `buffers` is still open as it was taken (the same opening).
+/// Whether every buffer of `buffers` is still open as it was taken (the same opening), and its file did not go meanwhile.
 fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool {
-    buffers.iter().all(|b| ov.get(&b.key).is_some_and(|o| o.instance == b.instance))
+    buffers.iter().all(|b| ov.get(&b.key).is_some_and(|o| o.instance == b.instance && !o.is_gone()))
 }
 
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
@@ -176,7 +176,7 @@ fn edited_buffers(ov: &crate::overlay::OverlayManager, root: &Path, wanted: &dyn
             continue;
         }
         let Some(o) = ov.get(&key) else { continue };
-        if !wanted(&path) && o.is_gone() {
+        if o.is_gone() {
             continue;
         }
         if wanted(&path) || std::fs::read_to_string(&path).ok().as_deref() != Some(o.text.as_str()) {
@@ -261,7 +261,7 @@ mod tests {
         ov.open_with_provenance("file:///a.rs", &path, 1, "x".into(), true);
         std::fs::remove_file(&path).unwrap();
         assert!(edited_buffers(&ov, &root, &|_| false).is_empty());
-        assert_eq!(edited_buffers(&ov, &root, &|_| true).len(), 1, "asked about");
+        assert!(edited_buffers(&ov, &root, &|_| true).is_empty(), "asked about");
         ov.update_document(&path, 2, "y".into());
         assert_eq!(edited_buffers(&ov, &root, &|_| false).len(), 1, "not saved");
     }

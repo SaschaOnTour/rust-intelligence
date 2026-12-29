@@ -32,12 +32,15 @@ struct Project {
 
 impl Project {
     fn new(name: &str) -> Option<Self> {
+        Self::with(name, &[("src/lib.rs", LIB), ("src/caller.rs", CALLER)])
+    }
+
+    fn with(name: &str, files: &[(&str, &str)]) -> Option<Self> {
         let driver = find_driver_binary()?;
         let dir = new_test_dir(name);
         let root = dir.0.canonicalize().unwrap().join("ws");
         write(&root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-        write(&root, "src/lib.rs", LIB);
-        write(&root, "src/caller.rs", CALLER);
+        files.iter().for_each(|(file, text)| write(&root, file, text));
         let project = Self { cas: dir.0.join("cas"), _dir: dir, root, driver };
         project.index();
         Some(project)
@@ -76,13 +79,21 @@ impl Project {
         uses
     }
 
-    /// The same of the edits that rename it.
+    /// The same of the edits that rename it. No document is named without an edit.
     fn renamed(&self, server: &mut Server) -> Vec<String> {
         let edit = self.ask(server, "rename", "src/lib.rs", (2, 8));
-        let files = edit["changes"].as_object().into_iter().flatten();
-        let mut edits: Vec<String> =
-            files.flat_map(|(uri, edits)| edits.as_array().unwrap().iter().map(|edit| self.place(&json!(uri), &edit["range"])).collect::<Vec<_>>()).collect();
+        let places = |(uri, edits): (&Value, &Value)| {
+            let edits = edits.as_array().unwrap();
+            assert!(!edits.is_empty(), "{edit}");
+            edits.iter().map(|edit| self.place(uri, &edit["range"])).collect::<Vec<_>>()
+        };
+        let mut edits: Vec<String> = edit["changes"].as_object().into_iter().flatten().flat_map(|(uri, edits)| places((&json!(uri), edits))).collect();
         edits.sort();
+        if let Some(documents) = edit["documentChanges"].as_array() {
+            let mut same: Vec<String> = documents.iter().flat_map(|document| places((&document["textDocument"]["uri"], &document["edits"]))).collect();
+            same.sort();
+            assert_eq!(same, edits, "{edit}");
+        }
         edits
     }
 
@@ -181,4 +192,107 @@ fn a_document_with_unsaved_text_stays_when_its_file_is_gone() {
     let mut restored = Server::start(&project.root);
     restored.open_with(&caller, &format!("// Mine.\n{CALLER}"));
     assert_eq!(project.uses(&mut restored), ["src/caller.rs:2", "src/lib.rs:2"]);
+}
+
+#[test]
+fn an_editor_can_keep_line_ends_and_a_byte_order_mark_otherwise() {
+    let _lock = lock_indexer_test();
+    for (name, on_disk) in [("ridx_gone_crlf", CALLER.replace('\n', "\r\n")), ("ridx_gone_bom", format!("\u{feff}{CALLER}"))] {
+        let Some(project) = Project::with(name, &[("src/lib.rs", LIB), ("src/caller.rs", &on_disk)]) else { return };
+        let mut server = Server::start(&project.root);
+        server.open_with(&project.root.join("src/caller.rs"), CALLER);
+        project.move_caller();
+        assert_eq!(project.uses(&mut server), MOVED, "{name}");
+        assert_eq!(project.renamed(&mut server), MOVED, "{name}");
+    }
+}
+
+#[test]
+fn a_text_that_the_editor_took_from_disk_is_saved() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::new("ridx_gone_reloaded") else { return };
+    let mut server = Server::start(&project.root);
+    server.open(&project.root.join("src/caller.rs"));
+    write(&project.root, "src/caller.rs", &format!("// Theirs.\n{CALLER}"));
+    project.type_in_caller(&mut server, "// Theirs.\n");
+    project.report(&mut server, &[("src/caller.rs", 2)]);
+    project.move_caller();
+    let moved = ["src/caller/mod.rs:2", "src/lib.rs:2"];
+    assert_eq!(project.uses(&mut server), moved);
+    assert_eq!(project.renamed(&mut server), moved);
+}
+
+#[test]
+fn a_folder_in_the_place_of_a_file_is_no_file() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::new("ridx_gone_folder") else { return };
+    let mut server = Server::start(&project.root);
+    server.open(&project.root.join("src/caller.rs"));
+    project.move_caller();
+    std::fs::create_dir(project.root.join("src/caller.rs")).unwrap();
+    assert_eq!(project.uses(&mut server), MOVED);
+    assert_eq!(project.renamed(&mut server), MOVED);
+}
+
+/// The texts that were indexed are kept beside the index, and can be missing there.
+#[test]
+fn a_file_that_is_gone_has_no_uses_where_its_indexed_text_is_not_known() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::new("ridx_gone_no_text") else { return };
+    let mut server = Server::start(&project.root);
+    server.open(&project.root.join("src/caller.rs"));
+    std::fs::remove_dir_all(project.root.join("target/ridx/sources")).unwrap();
+    project.move_caller();
+    assert_eq!(project.uses(&mut server), MOVED);
+    assert_eq!(project.renamed(&mut server), MOVED);
+}
+
+#[test]
+fn a_request_that_names_a_document_has_its_text() {
+    let _lock = lock_indexer_test();
+    let caller = format!("/// Calls it.\n{CALLER}");
+    let Some(project) = Project::with("ridx_gone_named", &[("src/lib.rs", LIB), ("src/caller.rs", &caller)]) else { return };
+    let mut server = Server::start(&project.root);
+    let uri = server.open(&project.root.join("src/caller.rs"));
+    std::fs::remove_file(project.root.join("src/caller.rs")).unwrap();
+    for method in ["textDocument/content", "workspace/textDocumentContent"] {
+        assert_eq!(server.send(json!({ "method": method, "params": { "uri": uri } }))["result"]["text"], caller, "{method}");
+    }
+
+    let start = json!({ "line": 0, "character": 0 });
+    let edits = json!([{ "range": { "start": start, "end": start }, "newText": "// New.\n" }]);
+    for edit in [json!({ "changes": { uri.as_str(): edits } }), json!({ "documentChanges": [{ "textDocument": { "uri": uri, "version": 1 }, "edits": edits }] })] {
+        let asked = server.send(json!({ "method": "workspace/executeCommand", "params": { "command": "ridx.applyEdits", "arguments": [edit] } }));
+        assert_eq!(asked["method"], "workspace/applyEdit", "{asked}");
+    }
+
+    let item = json!({ "label": "call", "kind": 3, "data": { "ridxDecl": { "file": project.root.join("src/caller.rs"), "line": 2 } } });
+    let resolved = server.send(json!({ "method": "completionItem/resolve", "params": item }));
+    assert!(resolved["result"]["documentation"].to_string().contains("Calls it."), "{resolved}");
+}
+
+/// Where an item went is known from the texts of now, before an index has it.
+#[test]
+fn an_item_did_not_move_to_a_file_that_is_gone() {
+    let _lock = lock_indexer_test();
+    let (lib, item) = ("pub mod a;\npub mod b;\npub fn f() { let _ = crate::a::Item; }\n", "pub struct Item;\n");
+    let Some(project) = Project::with("ridx_gone_item", &[("src/lib.rs", lib), ("src/a.rs", item), ("src/b.rs", "")]) else { return };
+    write(&project.root, "src/a.rs", "");
+    write(&project.root, "src/b.rs", item);
+    let mut server = Server::start(&project.root);
+    ["src/a.rs", "src/b.rs"].iter().for_each(|file| _ = server.open(&project.root.join(file)));
+    server.open_with(&project.root.join("src/lib.rs"), &lib.replace("a::Item", "b::Item"));
+    let files = |server: &mut Server, file: &str, at: (u32, u32)| -> Vec<String> {
+        let found = project.ask(server, "references", file, at);
+        found.as_array().into_iter().flatten().map(|found| project.place(&found["uri"], &found["range"])).collect()
+    };
+    let (in_lib, at_b) = ((2, 32), "src/b.rs:0".to_string());
+    assert!(files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
+    std::fs::remove_file(project.root.join("src/b.rs")).unwrap();
+    assert!(!files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
+    // The client has the document. An answer about it leaves nothing for the next one.
+    assert!(files(&mut server, "src/b.rs", (0, 12)).contains(&at_b));
+    assert!(!files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
+    write(&project.root, "src/b.rs", item);
+    assert!(files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
 }

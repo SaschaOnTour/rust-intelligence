@@ -193,14 +193,19 @@ impl Walk<'_> {
             return Some(item);
         }
         let uri = own.or_else(|| ["textDocument", "from", "data"].iter().find_map(|key| object.get(*key)?.get("uri")?.as_str())).unwrap_or(uri);
+        let is_edit = |value: &Value| value.as_array().is_none_or(|edits| !edits.is_empty());
         let mut all = Map::with_capacity(object.len());
         for (key, value) in object {
             let moved = match value.as_object().filter(|_| key == "changes") {
                 // The edits of each document.
-                Some(changes) => Value::Object(changes.iter().filter_map(|(uri, edits)| Some((uri.clone(), self.walk_in(edits, uri)?))).collect()),
+                Some(changes) => Value::Object(changes.iter().filter_map(|(uri, edits)| Some((uri.clone(), self.walk_in(edits, uri).filter(is_edit)?))).collect()),
                 // The calls on lines that were changed are looked for in the text of now.
                 None => self.walk_as(value, uri, is_strict || key == "fromRanges")?,
             };
+            // A client can take a document without edits for one that is there.
+            if key == "edits" && !is_edit(&moved) {
+                return None;
+            }
             all.insert(key.clone(), moved);
         }
         Some(Value::Object(all))

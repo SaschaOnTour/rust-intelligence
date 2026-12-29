@@ -287,6 +287,8 @@ fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &Overlay
                         _ => {
                             if r.is_macro_expansion
                                 || span_covers_other_identifier(ref_ov.is_none().then_some(r_str), (r.span.start_line(), r.span.start_col(), r.span.end_line(), r.span.end_col()))
+                                // A file that is gone, and with it the text that was indexed.
+                                || ref_ov.is_some_and(|open| open.text.is_empty())
                             {
                                 continue;
                             }

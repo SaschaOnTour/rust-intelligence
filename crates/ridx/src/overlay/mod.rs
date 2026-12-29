@@ -122,6 +122,15 @@ pub struct DocumentOverlay {
     pub instance: u64,
 }
 
+/// Whether `found`, the answer for the path of a source, says that no file is there: nothing, a folder, or a path through a file.
+pub(crate) fn has_no_file(found: &std::io::Result<std::fs::Metadata>) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match found {
+        Ok(meta) => !meta.is_file(),
+        Err(error) => matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
 fn next_instance() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -265,8 +274,9 @@ impl DocumentOverlay {
 
     /// Whether the file was deleted or moved on disk, and the buffer has nothing that was not saved.
     pub fn is_gone(&self) -> bool {
-        let is_missing = std::fs::metadata(&self.file_path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        is_missing && self.is_synced_with_disk()
+        // An editor can keep line ends and a byte order mark otherwise than the file has them.
+        let is_saved = || self.disk_text.as_ref().is_some_and(|disk| normalized_source_hash(disk.as_bytes()) == self.content_hash);
+        has_no_file(&std::fs::metadata(&self.file_path)) && is_saved()
     }
 
     /// Advances the compiled index baseline when a newly built index is published.

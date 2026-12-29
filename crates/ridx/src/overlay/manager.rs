@@ -103,6 +103,20 @@ impl OverlayManager {
         }
     }
 
+    /// Another program wrote `file_path`. One that is gone had the text that was read last. Of a source without a hash in the index, the
+    /// text that it had when it was opened is the one that was indexed, and stays.
+    pub fn look_at_disk(&mut self, file_path: &str) {
+        if let Some(overlay) = self.get_mut(file_path).filter(|overlay| !overlay.unhashed_source) {
+            overlay.disk_text = std::fs::read_to_string(file_path).ok().or(overlay.disk_text.take());
+        }
+    }
+
+    /// The files whose open documents are gone, see [`DocumentOverlay::is_gone`].
+    pub fn gone_files(&self) -> Vec<String> {
+        let gone = self.overlays.iter().filter(|(_, document)| document.is_gone());
+        gone.map(|(file, _)| file.clone()).collect()
+    }
+
     #[allow(dead_code)]
     pub fn close_document(&mut self, file_path: &str) {
         self.close(file_path);

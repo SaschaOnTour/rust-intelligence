@@ -43,6 +43,7 @@ impl IndexView {
             let changed: Vec<usize> = changed.into_iter().map(|(_, at)| byte_at(&text, at)).collect();
             let tree = ridx_syntax::parse(&text);
             for item in tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::MacroRules) {
+                super::metavariables::check(&tree, item, &changed, &file)?;
                 let Some(((name, matched), own)) = matched(&tree, item, &changed).zip(tree.child(item, K::Name)) else { continue };
                 places.extend(matched.into_iter().map(|name| (file.clone(), place_in(&text, name.start))));
                 macros.push((file.clone(), place_in(&text, tree.range(own).start), name.to_string()));

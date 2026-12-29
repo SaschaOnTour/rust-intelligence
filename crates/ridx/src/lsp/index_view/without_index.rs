@@ -39,6 +39,9 @@ const NAMED: usize = 5;
 impl IndexView {
     /// The answer of `handler` to a rename, with the uses in code that has no index. All lines lead to the files that it moves.
     pub(super) fn rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
+        if let Some(answer) = super::metavariables::rename(msg, &mut world) {
+            return answer;
+        }
         let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, false)?;
         let mut found = Found::new(msg, answer);
         self.follow_paths(&mut found, &Lines::default(), &mut world)?;

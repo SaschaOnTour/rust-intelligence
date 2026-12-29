@@ -19,7 +19,7 @@ use super::in_macros::{about_declared, place_to_ask, with_names_in_macros};
 use super::macro_bodies::{in_body, InBody};
 use super::places::{byte_of, nowhere, range, Place, Walk};
 use super::target::{Item, Target};
-use super::typed::{is_item, name_of, Texts, Uses};
+use super::typed::{is_item, Texts, Uses};
 use super::uses_now::now;
 use super::without_index::own_name;
 use super::{about, byte_at, edited, in_index, kept, of_index, Asked, Files, Handler, IndexView, World};
@@ -175,7 +175,6 @@ impl IndexView {
         if let Some(why) = new.refusal.filter(|_| found.is_rename()) {
             return Err(LspError::request_failed(format!("Cannot rename `{name}`: {why}")));
         }
-        let new_text = files.get(&name_of(&new.place.file)).filter(|moved| moved.is_unindexed && found.is_rename()).map(|moved| &*moved.now);
         let (kind, target) = (new.kind, Target::New(new));
         let uses = Uses { texts, name, target: &target };
         let mut others = BTreeSet::new();
@@ -212,10 +211,10 @@ impl IndexView {
         if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
             return known;
         }
-        if let Some(new_text) = new_text {
+        if let (Target::New(new), true) = (&target, found.is_rename()) {
             let mut renamed = HashSet::new();
             starts(&found.value, &asked.uri, &mut renamed);
-            if self.sources.has_uses_left(texts, (name, kind), new_text, &renamed, world.conv) {
+            if self.sources.has_uses_left(texts, (name, new), &renamed, world.conv) {
                 return Err(LspError::declaration_moved());
             }
         }

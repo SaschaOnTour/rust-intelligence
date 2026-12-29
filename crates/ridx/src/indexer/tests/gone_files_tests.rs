@@ -419,6 +419,64 @@ fn a_rename_where_the_item_is_now_is_refused_when_it_would_miss_uses() {
     }
 }
 
+/// The index has uses of the first one, whose file was moved. They lead to it, and are none of the second.
+#[test]
+fn a_new_item_is_renamed_whatever_is_named_like_it_in_a_moved_file() {
+    let _lock = lock_indexer_test();
+    let cases = [
+        ("ridx_gone_two_fns", "pub fn call() -> u8 {\n    2\n}\n", "NEXT::call()", (0, 7)),
+        ("ridx_gone_two_mods", "pub mod call {\n    pub fn deep() -> u8 {\n        2\n    }\n}\n", "NEXT::call::deep()", (0, 8)),
+        ("ridx_gone_two_variants", "pub enum Kind {\n    Call = 2,\n}\n", "NEXT::Kind::Call as u8", (1, 4)),
+        ("ridx_gone_two_fields", "pub struct Kind {\n    pub call: u8,\n}\npub const KIND: Kind = Kind { call: 2 };\n", "NEXT::KIND.call", (1, 8)),
+        ("ridx_gone_two_methods", "pub struct Kind;\nimpl Kind {\n    pub fn call(&self) -> u8 {\n        2\n    }\n}\n", "NEXT::Kind.call()", (2, 11)),
+        ("ridx_gone_two_traits", "pub trait Has {\n    fn call(&self) -> u8 {\n        2\n    }\n}\nimpl Has for u8 {}\n", "<u8 as NEXT::Has>::call(&1)", (1, 7)),
+        ("ridx_gone_two_macros", "macro_rules! call {\n    () => {\n        2\n    };\n}\npub(crate) use call;\n", "NEXT::call!()", (0, 13)),
+    ];
+    for (name, text, used, at) in cases {
+        let lib = format!("pub mod caller;\npub fn inv() -> u8 {{\n    {}\n}}\n", used.replace("NEXT", "caller"));
+        let Some(project) = Project::with(name, &[("src/lib.rs", &lib), ("src/caller.rs", text)]) else { return };
+        project.move_caller();
+        write(&project.root, "src/next.rs", text);
+        write(&project.root, "src/lib.rs", &format!("{lib}pub mod next;\npub fn two() -> u8 {{\n    {}\n}}\n", used.replace("NEXT", "next")));
+        for opened in [vec![], vec!["src/lib.rs", "src/next.rs"], vec!["src/lib.rs", "src/next.rs", "src/caller/mod.rs"]] {
+            let mut server = Server::start(&project.root);
+            opened.iter().for_each(|file| _ = server.open(&project.root.join(file)));
+            let answer = project.answer(&mut server, "rename", "src/next.rs", at);
+            let mut places = Vec::new();
+            for (uri, edits) in answer["result"]["changes"].as_object().into_iter().flatten() {
+                places.extend(edits.as_array().unwrap().iter().map(|edit| project.place(&json!(uri), &edit["range"])));
+            }
+            places.sort();
+            let own = text.lines().enumerate().filter(|(_, line)| line.to_lowercase().contains("call")).map(|(line, _)| format!("src/next.rs:{line}"));
+            let expected: Vec<String> = std::iter::once("src/lib.rs:6".to_string()).chain(own).collect();
+            assert_eq!(places, expected, "{name}, {opened:?}: {answer}");
+        }
+    }
+}
+
+/// The uses are right still, by a `pub use` in the place of the module. What the root of the crate has by then is another item with that name.
+#[test]
+fn a_rename_in_a_file_with_another_module_path_is_refused_when_it_would_miss_uses() {
+    let _lock = lock_indexer_test();
+    let cases = [
+        ("ridx_gone_other_path_fn", "pub fn call() -> u8 {\n    2\n}\n", "crate::caller::call()", (0, 7)),
+        ("ridx_gone_other_path_method", "pub struct Kind;\nimpl Kind {\n    pub fn call(&self) -> u8 {\n        2\n    }\n}\n", "crate::caller::Kind.call()", (2, 11)),
+    ];
+    for (name, text, used, at) in cases {
+        let user = format!("pub fn inv() -> u8 {{\n    {used}\n}}\n");
+        let files = [("src/lib.rs", "pub mod caller;\npub mod user;\n"), ("src/caller.rs", text), ("src/user.rs", &user)];
+        let Some(project) = Project::with(name, &files) else { return };
+        std::fs::rename(project.root.join("src/caller.rs"), project.root.join("src/fresh.rs")).unwrap();
+        write(&project.root, "src/lib.rs", &format!("mod fresh;\npub mod caller {{\n    pub use crate::fresh::*;\n}}\npub mod user;\n{text}"));
+        for opened in [vec![], vec!["src/lib.rs", "src/fresh.rs"]] {
+            let mut server = Server::start(&project.root);
+            opened.iter().for_each(|file| _ = server.open(&project.root.join(file)));
+            let answer = project.answer(&mut server, "rename", "src/fresh.rs", at);
+            assert_eq!(answer["error"]["code"], -32801, "{name}, {opened:?}: {answer}");
+        }
+    }
+}
+
 /// Nothing uses what the file had that is gone.
 #[test]
 fn a_new_method_is_renamed_whatever_a_file_that_is_gone_had() {

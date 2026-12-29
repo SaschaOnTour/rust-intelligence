@@ -20,6 +20,7 @@ use super::uses::{is_keyword, text_of};
 use super::uses_left_out::Left;
 use super::without_index::name_to_look_for;
 use super::{byte_at, edited, Asked, Files, IndexView, World};
+use crate::live::new_files::place_of;
 use crate::lsp::editing::declared_files::has_word;
 use crate::lsp::in_threads::in_threads;
 use crate::lsp::is_new_file;
@@ -80,6 +81,12 @@ impl Changed {
     /// The files that have another text now.
     pub fn files(&self) -> impl Iterator<Item = &String> {
         self.moved.iter().map(|(file, _)| file).chain(self.unknown.iter().map(|(file, _)| file))
+    }
+
+    /// Whether `file` took the place of one that is gone: `caller/mod.rs` that of `caller.rs`, or the other way round. The same `mod` line leads to both.
+    fn has_moved_to(&self, file: &str) -> bool {
+        let other = place_of(Path::new(file)).map(|(folder, name)| if file.ends_with("mod.rs") { folder.join(format!("{name}.rs")) } else { folder.join(name).join("mod.rs") });
+        other.is_some_and(|other| self.moved.iter().any(|(of, moved)| moved.now.is_empty() && Path::new(of) == other))
     }
 
     /// Whether the same files have the same texts in `other`.
@@ -243,8 +250,8 @@ impl IndexView {
         let mut found: BTreeSet<String> = named.map(|(file, _)| file).filter(is_closed).cloned().collect();
         for name in &names {
             let others = self.left_out.files(ws, &mut self.sources, name);
-            // Not a module for another platform.
-            let is_new = |file: &String| self.left_out.is_new(file) && is_new_file(ws, file, world.ov);
+            // Not a module for another platform. The line of one that was moved is indexed, too.
+            let is_new = |file: &String| self.left_out.is_new(file) && (changed.has_moved_to(file) || is_new_file(ws, file, world.ov));
             found.extend(others.into_iter().filter(|file| is_closed(&file) && is_new(file)));
         }
         // A line that nobody saved can lead to a file that the index does not have.

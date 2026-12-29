@@ -44,7 +44,7 @@ const ROOTS: [&str; 4] = ["bin", "examples", "tests", "benches"];
 pub(super) type Open<'a> = (&'a HashMap<PathBuf, Arc<String>>, Option<&'a OverlayManager>);
 
 /// The folder of the module that `file` is, and its name: `src` and `made` for `src/made.rs` and for `src/made/mod.rs`.
-pub(super) fn place_of(file: &Path) -> Option<(&Path, &str)> {
+pub(crate) fn place_of(file: &Path) -> Option<(&Path, &str)> {
     let place = if file.file_name()? == "mod.rs" { file.parent()? } else { file };
     Some((place.parent()?, place.file_stem()?.to_str()?))
 }

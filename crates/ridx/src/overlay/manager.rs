@@ -105,7 +105,8 @@ impl OverlayManager {
 
     /// Another program wrote `file_path`. The client can take that over, before or after it reports the change.
     pub fn look_at_disk(&mut self, file_path: &str) {
-        if let Some((overlay, text)) = self.get_mut(file_path).zip(std::fs::read_to_string(file_path).ok()) {
+        let Some(overlay) = self.get_mut(file_path) else { return };
+        if let Ok(text) = std::fs::read_to_string(file_path) {
             overlay.saw_on_disk(&text);
         }
     }

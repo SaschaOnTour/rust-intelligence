@@ -307,8 +307,18 @@ pub fn dispatch_lsp_message<W: Write>(
             return Ok(true);
         }
 
-        "textDocument/definition" => Ok(handle_definition(&msg, mr.doc_ws(&msg), ov, conv)),
-        "textDocument/declaration" => Ok(handle_declaration(&msg, mr.doc_ws(&msg), ov, conv)),
+        "textDocument/definition" | "textDocument/declaration" => {
+            let find = if method == "textDocument/definition" { handle_definition } else { handle_declaration };
+            let found = find(&msg, mr.doc_ws(&msg), ov, conv);
+            // It can be in a file that took the place of the one that was indexed.
+            let files = if found.is_null() { lifecycle.index_view.in_place_of_gone(&msg, World { mr, ov, conv }) } else { Vec::new() };
+            if files.is_empty() {
+                Ok(found)
+            } else {
+                lifecycle.closed_files.open_beside(files, mr, ov, conv);
+                Ok(find(&msg, mr.doc_ws(&msg), ov, conv))
+            }
+        }
         "textDocument/documentSymbol" => Ok(handle_document_symbol(&msg, ov, conv)),
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
         "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),

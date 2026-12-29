@@ -58,7 +58,9 @@ pub(super) fn resolve_backing_module_file(ws: &WorkspaceIndex, def: &ridx_format
                 }
             }
         }
-        if let Some(reader) = def.reader_idx.and_then(|idx| ws.readers().get(idx)) {
+        // What the index has is where a source is that is not on this disk. Of one that is, the files were looked for.
+        let is_here = !def.file.starts_with("library/") && decl_file.is_file();
+        if let Some(reader) = def.reader_idx.filter(|_| !is_here).and_then(|idx| ws.readers().get(idx)) {
             let raw_path = std::path::Path::new(def.file);
             if let Some(raw_parent) = raw_path.parent() {
                 let raw_stem = raw_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");

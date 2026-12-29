@@ -296,3 +296,39 @@ fn an_item_did_not_move_to_a_file_that_is_gone() {
     write(&project.root, "src/b.rs", item);
     assert!(files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
 }
+
+#[test]
+fn a_definition_is_found_in_the_file_that_a_module_has_now() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod caller;\n\npub fn target() -> u8 {\n    caller::call()\n}\n";
+    let Some(project) = Project::with("ridx_gone_definition", &[("src/lib.rs", lib), ("src/caller.rs", CALLER)]) else { return };
+    let mut open = Server::start(&project.root);
+    ["src/lib.rs", "src/caller.rs"].iter().for_each(|file| _ = open.open(&project.root.join(file)));
+    let mut closed = Server::start(&project.root);
+    let mut edited = Server::start(&project.root);
+    edited.open_with(&project.root.join("src/lib.rs"), &lib.replace("\n\npub", "\n// Mine.\npub"));
+    let mut found = |method: &str, at: (u32, u32)| {
+        [&mut open, &mut closed, &mut edited].map(|server| {
+            let found = project.ask(server, method, "src/lib.rs", at);
+            if found.is_null() {
+                "nothing".to_string()
+            } else {
+                project.place(&found["uri"], &found["range"])
+            }
+        })
+    };
+    let (the_mod, the_call) = ((0, 10), (3, 14));
+    assert_eq!(found("definition", the_call), ["src/caller.rs:0"; 3]);
+    project.move_caller();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for method in ["definition", "declaration"] {
+        assert_eq!(found(method, the_call), ["src/caller/mod.rs:0"; 3], "{method}");
+    }
+    assert_eq!(found("definition", the_mod), ["src/caller/mod.rs:0"; 3]);
+
+    // There is no file of the module: it is where it is declared.
+    std::fs::remove_dir_all(project.root.join("src/caller")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(found("definition", the_mod), ["src/lib.rs:0"; 3]);
+    assert_eq!(found("definition", the_call), ["nothing"; 3]);
+}

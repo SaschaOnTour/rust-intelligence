@@ -203,6 +203,26 @@ impl IndexView {
         self.sources.look_again();
     }
 
+    /// The files without an index that can declare the item `msg` is about, where the file that declared it is gone. With them the file asked about:
+    /// all are to be open while the question is answered.
+    pub(in crate::lsp) fn in_place_of_gone(&mut self, msg: &Value, world: World<'_>) -> Vec<String> {
+        self.sources.begin();
+        let asked = Asked::of(msg);
+        let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return Vec::new() };
+        let names = names_asked(msg, &asked, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }).unwrap_or_default();
+        let has = |text: &str| names.iter().any(|name| has_name(text, name));
+        if names.is_empty() || !self.sources.changed(ws, world.conv).moved.iter().any(|(_, moved)| moved.now.is_empty() && has(&moved.indexed)) {
+            return Vec::new();
+        }
+        let mut files = self.left_out.new_files(ws, &mut self.sources);
+        files.retain(|file| world.ov.get(file).is_none() && world.conv.text_of(file).is_some_and(|text| has(&text)));
+        // Its text leads there, as the index does no more.
+        if !files.is_empty() && world.ov.get(&asked.file).is_none() {
+            files.push(asked.file);
+        }
+        files
+    }
+
     /// The files that are not open and have a name that `msg` is about in a text that the index does not have: those that were saved since, and new
     /// ones. They are to be open while the question is answered.
     pub(in crate::lsp) fn unread(&mut self, msg: &Value, world: World<'_>) -> Vec<String> {

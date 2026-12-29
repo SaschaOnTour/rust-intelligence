@@ -73,13 +73,17 @@ pub(super) struct Found<'a> {
     method: &'a str,
     pub new_name: &'a str,
     has_declaration: bool,
+    /// Where new text declares the item.
+    pub declared: Vec<Value>,
+    /// Whether the file is gone that declared the item to be renamed.
+    pub is_gone: bool,
 }
 
 impl<'a> Found<'a> {
     pub fn new(msg: &'a Value, value: Value) -> Self {
         let method = msg["method"].as_str().unwrap_or_default();
         let has_declaration = method != "textDocument/references" || msg["params"]["context"]["includeDeclaration"] != false;
-        Self { value, method, new_name: msg["params"]["newName"].as_str().unwrap_or_default(), has_declaration }
+        Self { value, method, new_name: msg["params"]["newName"].as_str().unwrap_or_default(), has_declaration, declared: Vec::new(), is_gone: false }
     }
 
     pub fn is_rename(&self) -> bool {
@@ -94,6 +98,9 @@ impl<'a> Found<'a> {
     /// Takes in what the names of the file `file`, `moved`, are that have the place `found`.
     pub fn add(&mut self, (file, uri, moved): (&str, &str, &Moved), kind: DefKind, name: &str, found: Told) -> LspResult<()> {
         for ((start, end), same) in found {
+            if same == Same::Declared {
+                self.declared.push(json!({ "uri": uri, "range": range(start, end) }));
+            }
             match same {
                 Same::Declared if !self.has_declaration => {}
                 Same::Yes | Same::Declared => {

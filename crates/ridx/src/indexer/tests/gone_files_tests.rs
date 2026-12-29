@@ -60,9 +60,13 @@ impl Project {
     }
 
     /// What `textDocument/{method}` answers at `line:character` of `file`.
-    fn ask(&self, server: &mut Server, method: &str, file: &str, (line, character): (u32, u32)) -> Value {
+    fn ask(&self, server: &mut Server, method: &str, file: &str, at: (u32, u32)) -> Value {
+        self.answer(server, method, file, at)["result"].clone()
+    }
+
+    fn answer(&self, server: &mut Server, method: &str, file: &str, (line, character): (u32, u32)) -> Value {
         let params = json!({ "textDocument": { "uri": self.uri(file) }, "position": { "line": line, "character": character }, "newName": "goal" });
-        server.send(json!({ "method": format!("textDocument/{method}"), "params": params }))["result"].clone()
+        server.send(json!({ "method": format!("textDocument/{method}"), "params": params }))
     }
 
     fn place(&self, uri: &Value, range: &Value) -> String {
@@ -295,6 +299,18 @@ fn an_item_did_not_move_to_a_file_that_is_gone() {
     assert!(!files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
     write(&project.root, "src/b.rs", item);
     assert!(files(&mut server, "src/lib.rs", in_lib).contains(&at_b));
+
+    // One that is asked for the first time while the file is away knows it the same once it is back.
+    let mut late = Server::start(&project.root);
+    ["src/a.rs", "src/b.rs"].iter().for_each(|file| _ = late.open(&project.root.join(file)));
+    late.open_with(&project.root.join("src/lib.rs"), &lib.replace("a::Item", "b::Item"));
+    std::fs::remove_file(project.root.join("src/b.rs")).unwrap();
+    assert!(!files(&mut late, "src/lib.rs", in_lib).contains(&at_b));
+    write(&project.root, "src/b.rs", item);
+    for server in [&mut server, &mut late] {
+        let answer = project.answer(server, "rename", "src/lib.rs", in_lib);
+        assert_eq!(answer["error"]["code"], -32801, "{answer}");
+    }
 }
 
 #[test]
@@ -331,4 +347,84 @@ fn a_definition_is_found_in_the_file_that_a_module_has_now() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     assert_eq!(found("definition", the_mod), ["src/lib.rs:0"; 3]);
     assert_eq!(found("definition", the_call), ["nothing"; 3]);
+}
+
+/// The declaration is in the old file for the index, and in the new one for the client: neither has all places of the name.
+#[test]
+fn a_rename_that_would_miss_the_declaration_or_the_uses_is_refused() {
+    let _lock = lock_indexer_test();
+    let of_impl = "pub struct Thing;\nimpl Thing {\n    pub fn call(self) -> u8 {\n        2\n    }\n}\n";
+    let of_field = "// Its size.\npub struct Thing {\n    pub call: u8,\n}\n";
+    let cases = [("ridx_gone_method", of_impl, "caller::Thing.call()", 11), ("ridx_gone_field", of_field, "caller::Thing { call: 2 }.call", 8)];
+    for (name, caller, used, at) in cases {
+        let lib = format!("pub mod caller;\npub fn inv() -> u8 {{\n    {used}\n}}\n");
+        let Some(project) = Project::with(name, &[("src/lib.rs", &lib), ("src/caller.rs", caller)]) else { return };
+        let mut server = Server::start(&project.root);
+        ["src/lib.rs", "src/caller.rs"].iter().for_each(|file| _ = server.open(&project.root.join(file)));
+        let in_lib = (2, lib.lines().nth(2).unwrap().rfind("call").unwrap() as u32);
+        assert!(project.ask(&mut server, "rename", "src/lib.rs", in_lib)["changes"].is_object(), "{name}");
+        project.move_caller();
+        for (file, place) in [("src/lib.rs", in_lib), ("src/caller/mod.rs", (2, at))] {
+            let answer = project.answer(&mut server, "rename", file, place);
+            assert_eq!(answer["error"]["code"], -32801, "{name}, {file}: {answer}");
+        }
+        project.index();
+        for (file, place) in [("src/lib.rs", in_lib), ("src/caller/mod.rs", (2, at))] {
+            let edit = project.ask(&mut server, "rename", file, place);
+            let files: Vec<&String> = edit["changes"].as_object().unwrap().keys().collect();
+            assert_eq!(files.len(), 2, "{name}, {file}: {files:?}");
+        }
+    }
+}
+
+#[test]
+fn a_new_function_is_renamed_whatever_a_file_that_is_gone_had() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::new("ridx_gone_other") else { return };
+    std::fs::remove_file(project.root.join("src/caller.rs")).unwrap();
+    write(&project.root, "src/lib.rs", &LIB.replace("caller", "other"));
+    write(&project.root, "src/other.rs", "pub fn call() {}\npub fn again() {\n    call()\n}\n");
+    let mut server = Server::start(&project.root);
+    let edit = project.ask(&mut server, "rename", "src/other.rs", (0, 8));
+    assert_eq!(edit["changes"][project.uri("src/other.rs")].as_array().map(Vec::len), Some(2), "{edit}");
+}
+
+/// The client took over nothing of what another program wrote: its document is as it was read.
+#[test]
+fn a_document_stays_saved_when_another_program_writes_its_file() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::new("ridx_gone_written") else { return };
+    let mut server = Server::start(&project.root);
+    server.open(&project.root.join("src/caller.rs"));
+    write(&project.root, "src/caller.rs", &format!("// Theirs.\n{CALLER}"));
+    project.report(&mut server, &[("src/caller.rs", 2)]);
+    project.move_caller();
+    let moved = ["src/caller/mod.rs:2", "src/lib.rs:2"];
+    assert_eq!(project.uses(&mut server), moved);
+    assert_eq!(project.renamed(&mut server), moved);
+}
+
+#[test]
+fn a_new_module_that_the_editor_took_from_disk_is_saved() {
+    let _lock = lock_indexer_test();
+    let Some(project) = Project::with("ridx_gone_new", &[("src/lib.rs", &LIB.replace("pub mod caller;", ""))]) else { return };
+    for is_reported_first in [false, true] {
+        _ = std::fs::remove_dir_all(project.root.join("src/caller"));
+        write(&project.root, "src/lib.rs", LIB);
+        write(&project.root, "src/caller.rs", CALLER);
+        let mut server = Server::start(&project.root);
+        ["src/lib.rs", "src/caller.rs"].iter().for_each(|file| _ = server.open(&project.root.join(file)));
+        write(&project.root, "src/caller.rs", &format!("// Theirs.\n{CALLER}"));
+        if is_reported_first {
+            project.report(&mut server, &[("src/caller.rs", 2)]);
+        }
+        project.type_in_caller(&mut server, "// Theirs.\n");
+        if !is_reported_first {
+            project.report(&mut server, &[("src/caller.rs", 2)]);
+        }
+        project.move_caller();
+        let moved = ["src/caller/mod.rs:2", "src/lib.rs:2"];
+        assert_eq!(project.uses(&mut server), moved, "{is_reported_first}");
+        assert_eq!(project.renamed(&mut server), moved, "{is_reported_first}");
+    }
 }

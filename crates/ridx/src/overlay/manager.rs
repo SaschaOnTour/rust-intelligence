@@ -99,15 +99,14 @@ impl OverlayManager {
     #[allow(dead_code)]
     pub fn save_document(&mut self, file_path: &str) {
         if let Some(overlay) = self.get_mut(file_path) {
-            overlay.disk_text = Some(overlay.text.clone());
+            overlay.set_disk_text(Some(overlay.text.clone()));
         }
     }
 
-    /// Another program wrote `file_path`. One that is gone had the text that was read last. Of a source without a hash in the index, the
-    /// text that it had when it was opened is the one that was indexed, and stays.
+    /// Another program wrote `file_path`. The client can take that over, before or after it reports the change.
     pub fn look_at_disk(&mut self, file_path: &str) {
-        if let Some(overlay) = self.get_mut(file_path).filter(|overlay| !overlay.unhashed_source) {
-            overlay.disk_text = std::fs::read_to_string(file_path).ok().or(overlay.disk_text.take());
+        if let Some((overlay, text)) = self.get_mut(file_path).zip(std::fs::read_to_string(file_path).ok()) {
+            overlay.saw_on_disk(&text);
         }
     }
 
@@ -141,7 +140,7 @@ impl OverlayManager {
             let disk_text = std::fs::read_to_string(file_path).ok();
             existing.update(version, text);
             existing.compiled_text = super::resolve_compiled_text(existing.content_hash, &existing.text, disk_text.as_deref(), expected_hash);
-            existing.disk_text = disk_text;
+            existing.set_disk_text(disk_text);
             existing.unhashed_source = expected_hash.is_none();
         } else {
             let overlay = DocumentOverlay::new_with_source_hash(uri, file_path, version, text, expected_hash);
@@ -272,9 +271,9 @@ impl OverlayManager {
     pub fn reconcile_with_disk(&mut self, file_path: &str, disk_content_hash: u64) {
         if let Some(overlay) = self.get_mut(file_path) {
             if overlay.content_hash == disk_content_hash {
-                overlay.disk_text = Some(overlay.text.clone());
+                overlay.set_disk_text(Some(overlay.text.clone()));
             } else if let Ok(disk) = std::fs::read_to_string(file_path) {
-                overlay.disk_text = Some(disk);
+                overlay.set_disk_text(Some(disk));
             }
         }
     }

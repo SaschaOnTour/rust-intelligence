@@ -62,7 +62,7 @@ impl IndexView {
         add_changed(&mut with_changed, &changed, raw_names::of_token(&text[name]), world);
         let answer = self.ask(&question, with_changed, world, handler);
         let known = now(msg, (asked, at, text), &question, ws, answer, world, &mut self.in_macros);
-        Some(known.and_then(|known| with_uses_in_file(msg, known, (asked, at, text), (ws, files), world)))
+        Some(known.and_then(|known| with_uses_in_file(msg, known.value, (asked, at, text), (ws, files), world)))
     }
 }
 

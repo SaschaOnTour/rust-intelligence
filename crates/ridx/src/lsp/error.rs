@@ -51,6 +51,11 @@ impl LspError {
         Self::new(REQUEST_FAILED, message)
     }
 
+    /// The files changed, and no index has them yet.
+    pub fn declaration_moved() -> Self {
+        Self::new(CONTENT_MODIFIED, "The declaration moved. Retry the edit once the index covers the new files.")
+    }
+
     pub fn invalid_params(message: impl Into<String>) -> Self {
         Self::new(INVALID_PARAMS, message)
     }

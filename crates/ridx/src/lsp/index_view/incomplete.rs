@@ -35,6 +35,9 @@ fn other_import(ws: &WorkspaceIndex, file: &str, def: &ResolvedDefinition<'_>) -
 /// The index records the target but not the spelling in the generated code.
 fn generated_use(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>) -> Option<(String, u32)> {
     let target = ws.full_path(def);
+    // The library and its test harness can both compile the definition.
+    // Neither needs the re-export to refer to it, for instance in a derive.
+    let own = ws.resolved_reader_file_ids(&super::typed::file_of(def));
     for (i, reader) in ws.readers().iter().enumerate() {
         if ws.is_reader_external(i) || Some(i) == def.reader_idx {
             continue;
@@ -42,6 +45,9 @@ fn generated_use(ws: &WorkspaceIndex, def: &ResolvedDefinition<'_>) -> Option<(S
         for edge in reader.references() {
             if edge.is_macro_expansion() && edge.target_line() == def.start_line && edge.target_col() == def.start_col && reader.get_str(edge.target_path_offset()) == target {
                 let span = edge.span();
+                if def.reader_idx.is_some_and(|unit| ws.readers()[unit].crate_name() == reader.crate_name()) && own.contains(&(i, span.file_id())) {
+                    continue;
+                }
                 let file = reader.get_file(span.file_id());
                 let line = span.start_line();
                 let root = ws.source_root_at(i).or_else(|| ws.workspace_root());
@@ -109,7 +115,7 @@ fn discards_arguments(tree: &SyntaxTree<'_>, call: NodeId) -> bool {
 }
 
 /// A name passed to another macro need not survive expansion as a reference.
-fn unedited_argument(tree: &SyntaxTree<'_>, at: usize, name: &str, changed: &HashSet<usize>) -> Option<usize> {
+fn unedited_argument(tree: &SyntaxTree<'_>, at: usize, name: &str, changed: &HashSet<usize>, known_value: impl Fn(u32, u32) -> bool) -> Option<usize> {
     let decl = tree.covering_of(at, K::Name)?;
     let kind = tree.kind(tree.parent(decl)?);
     if !matches!(kind, K::MacroRules | K::Enum) {
@@ -151,7 +157,7 @@ fn unedited_argument(tree: &SyntaxTree<'_>, at: usize, name: &str, changed: &Has
             }
             let doc = DocumentOverlay::new("", "", 1, tree.src.to_owned());
             let (line, col) = doc.byte_to_char_line_col(arg.start as usize);
-            if doc.find_definition_at(line, col).is_some_and(|d| d.kind == DefKind::Local) {
+            if doc.find_definition_at(line, col).is_some_and(|d| d.kind == DefKind::Local) || known_value(line, col) {
                 continue;
             }
             return Some(arg.start as usize);
@@ -244,7 +250,14 @@ pub(super) fn check(
                 continue;
             }
             let tree = tree.get_or_init(|| ridx_syntax::parse(src));
-            if let Some(left) = unedited_argument(tree, start, name, &changed).or_else(|| unedited_field(tree, start, name, &changed)) {
+            // A macro and a function can have the same name. At matches!(aa, _)
+            // the index may know that the argument denotes the function.
+            let known_value = |line, col| {
+                let Some((ws, _)) = item else { return false };
+                let Some((line, col)) = ov.get(&file).map_or(Some((line, col)), |doc| doc.map_live_to_compiled(line, col)) else { return false };
+                ws.is_known_at(&ws.resolved_reader_file_ids(&file), (line, col), name) && ws.find_definition_at(&file, line, col).is_some_and(|d| d.kind != DefKind::Macro)
+            };
+            if let Some(left) = unedited_argument(tree, start, name, &changed, known_value).or_else(|| unedited_field(tree, start, name, &changed)) {
                 return Err(refusal(name, &file, src[..left].matches('\n').count() as u32 + 1, "the edits may leave a macro input and its declaration out of sync"));
             }
         }
@@ -260,6 +273,10 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unedited_argument(tree: &SyntaxTree<'_>, at: usize, name: &str, changed: &HashSet<usize>) -> Option<usize> {
+        super::unedited_argument(tree, at, name, changed, |_, _| false)
+    }
 
     #[test]
     fn a_separator_or_an_imported_macro_can_still_pass_a_name() {

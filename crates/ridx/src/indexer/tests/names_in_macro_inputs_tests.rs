@@ -16,6 +16,23 @@ use super::names_of_others_tests::WITH_MACROS;
 use serde_json::json;
 
 #[test]
+fn a_function_in_matches_does_not_use_a_macro_of_the_same_name() {
+    let _lock = lock_indexer_test();
+    let code = "macro_rules! aa { ($e:expr) => { $e }; }
+pub fn aa() -> u8 { aa!(1) }
+pub fn g() -> bool { matches!(aa, _) }
+";
+    let Some(mut e) = Edited::with("item_in_matches", code) else { return };
+    let file = e.lib.clone();
+    for text in [code.to_string(), format!("// new\n{code}")] {
+        if text != code {
+            e.edit(&file, &text);
+        }
+        assert_eq!(e.renamed(&file, "macro_rules! |aa", "other")[&file], text.replace("! aa ", "! other ").replace("aa!(", "other!("));
+    }
+}
+
+#[test]
 fn a_value_passed_to_a_macro_does_not_name_a_macro() {
     let _lock = lock_indexer_test();
     let text = "macro_rules! consume { ($v:expr) => { $v }; }

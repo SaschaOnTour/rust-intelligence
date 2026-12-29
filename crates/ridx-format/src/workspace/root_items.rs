@@ -296,7 +296,7 @@ impl WorkspaceIndex {
 
     /// What the glob `import` at the root of the crate of reader `idx` brings in: the items of a module or a crate that
     /// can be seen from there, or the variants of an enum.
-    fn items_of_glob(&self, idx: usize, import: &UseView<'_>) -> Vec<(&str, ResolvedDefinition<'_>)> {
+    pub(super) fn items_of_glob(&self, idx: usize, import: &UseView<'_>) -> Vec<(&str, ResolvedDefinition<'_>)> {
         let Some(from) = import.type_def.and_then(|target| self.use_target(idx, target, Namespace::Types)) else { return Vec::new() };
         let Some(other) = from.reader_idx else { return Vec::new() };
         if self.is_crate_root(&from) {

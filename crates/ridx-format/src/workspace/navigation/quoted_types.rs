@@ -16,11 +16,22 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Default)]
-struct Scope<'a> {
+struct Scope {
     quoted: bool,
-    owner: Option<&'a str>,
+    body: Option<usize>,
     header: Option<usize>,
     angles: usize,
+}
+
+struct Body<'a> {
+    owner: Option<&'a str>,
+    declares: bool,
+    depth: usize,
+    nested_trait: bool,
+}
+
+fn standard(path: &str) -> bool {
+    matches!(path.split("::").next(), Some("core" | "alloc" | "std"))
 }
 
 /// Read the name before `for`, leaving out generic arguments and interpolated paths.
@@ -34,7 +45,6 @@ fn implemented<'a>(header: &[Token], source: &'a str) -> Option<&'a str> {
             ">" => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
             "for" => return name,
-            "std" | "core" | "alloc" => return None,
             _ => {
                 let mut start = i;
                 while start >= 3 && header[start - 1].text(source) == ":" && header[start - 2].text(source) == ":" {
@@ -50,19 +60,19 @@ fn implemented<'a>(header: &[Token], source: &'a str) -> Option<&'a str> {
     None
 }
 
-/// The owner of a projection is the impl inside this quote. Nested quotes start
-/// afresh. A fragment without a header is checked but never edited on a guess.
-pub(super) fn projections(source: &str, item: &str, include: impl Fn(Option<&str>) -> bool) -> Vec<(usize, Range<usize>)> {
+/// Resolve declarations before uses: a method may precede its associated type.
+/// A fragment without an impl is checked but never edited on a guess.
+pub(super) fn projections(source: &str, item: &str, direct: Option<&str>, include: impl Fn(Option<&str>) -> bool) -> Vec<(usize, Range<usize>)> {
     let tokens: Vec<_> = lex(source).into_iter().filter(|t| !t.is_trivia()).collect();
     let text = |i: usize| tokens[i].text(source);
     let starts: Vec<_> = std::iter::once(0).chain(source.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let mut stack = Vec::new();
     let mut scope = Scope::default();
-    let mut found = Vec::new();
-    let mut owners = HashMap::new();
+    let mut uses = Vec::new();
+    let mut bodies = Vec::new();
     for (at, t) in tokens.iter().enumerate() {
         match t.text(source) {
-            "impl" if scope.quoted && scope.header.is_none() && (at == 0 || text(at - 1) != ">") => scope.header = Some(at + 1),
+            "impl" | "trait" if scope.quoted && scope.header.is_none() && (at == 0 || text(at - 1) != ">") => scope.header = Some(at + 1),
             "<" if scope.header.is_some() => scope.angles += 1,
             ">" if scope.angles > 0 && text(at - 1) != "-" => scope.angles -= 1,
             ";" => scope.header = None,
@@ -73,26 +83,98 @@ pub(super) fn projections(source: &str, item: &str, include: impl Fn(Option<&str
                     inner = Scope { quoted: true, ..Scope::default() };
                 } else if open == "{" && scope.angles == 0 {
                     if let Some(start) = scope.header.take() {
-                        inner.owner = implemented(&tokens[start..at], source);
+                        inner.body = Some(bodies.len());
+                        let is_trait = text(start - 1) == "trait";
+                        let nested_trait = is_trait && scope.body.is_some();
+                        let owner = if is_trait { Some(text(start)) } else { implemented(&tokens[start..at], source) };
+                        bodies.push(Body { owner, declares: false, depth: stack.len() + 1, nested_trait });
                     }
                 }
                 stack.push(scope);
                 scope = inner;
             }
             ")" | "]" | "}" => scope = stack.pop().unwrap_or_default(),
-            name if scope.quoted && at >= 3 && crate::raw_names::is_token_of(name, item) && text(at - 1) == ":" && text(at - 2) == ":" && text(at - 3) == "Self" => {
-                if *owners.entry(scope.owner).or_insert_with(|| include(scope.owner)) {
-                    let line = starts.partition_point(|&start| start <= t.start as usize) - 1;
-                    found.push((line, t.start as usize - starts[line]..t.end as usize - starts[line]));
+            name if scope.quoted && at > 0 && crate::raw_names::is_token_of(name, item) => {
+                if text(at - 1) == "type" {
+                    if let Some(id) = scope.body {
+                        if bodies[id].depth != stack.len() {
+                            continue;
+                        }
+                        bodies[id].declares = true;
+                    }
+                } else if at < 3 || text(at - 1) != ":" || text(at - 2) != ":" || text(at - 3) != "Self" {
+                    continue;
                 }
+                uses.push((scope.body, t));
             }
             _ => {}
         }
     }
-    found
+    let mut owners = HashMap::new();
+    let belongs = |body: &Body<'_>| {
+        if body.nested_trait || body.owner.is_some_and(standard) {
+            return false;
+        }
+        if body.declares && direct.is_some() && body.owner == direct {
+            return true;
+        }
+        // A different spelling could be an alias. Require proof before ignoring it.
+        include(body.owner)
+    };
+    uses.into_iter()
+        .filter_map(|(id, t)| {
+            let keep = *owners.entry(id).or_insert_with(|| id.map_or_else(|| include(None), |id| belongs(&bodies[id])));
+            let line = starts.partition_point(|&start| start <= t.start as usize) - 1;
+            keep.then_some((line, t.start as usize - starts[line]..t.end as usize - starts[line]))
+        })
+        .collect()
 }
 
 impl WorkspaceIndex {
+    /// When two traits share the name, even an impl with its own declaration
+    /// needs a path to decide which trait is being renamed.
+    pub(super) fn unique_trait_name(&self, name: &str) -> bool {
+        self.exact_symbols_by_name(name).iter().filter(|s| s.kind == DefKind::Trait).count() == 1
+    }
+
+    /// A named derive and a trait from a glob can coexist at the same path.
+    fn interpolated_trait(&self, suffix: &str) -> Option<ResolvedDefinition<'_>> {
+        use crate::UseOwner;
+        let mut found = None;
+        let mut add = |target| {
+            if found.as_ref().is_some_and(|last| !self.is_same_declaration(last, &target)) {
+                return None;
+            }
+            found = Some(target);
+            Some(())
+        };
+        for i in 0..self.readers().len() {
+            if self.is_reader_external(i) || self.target_kind_at(i).is_some_and(|kind| !kind.is_lib()) {
+                continue;
+            }
+            if let Some(target) = self.item_through_uses(i, suffix).filter(|d| d.kind == DefKind::Trait) {
+                add(target)?;
+                continue;
+            }
+            let (owner, name) = if let Some((module, name)) = suffix.rsplit_once("::") {
+                let Some(def) = self.item_through_uses(i, module).filter(|d| d.kind == DefKind::Mod) else { continue };
+                let Some((idx, number)) = self.number_of(&def) else { continue };
+                ((idx, UseOwner::Def(number)), name)
+            } else {
+                ((i, UseOwner::CrateRoot), suffix)
+            };
+            let (idx, module) = owner;
+            for import in self.readers()[idx].glob_uses_for_owner(module) {
+                for (alias, target) in self.items_of_glob(idx, &import) {
+                    if alias == name && target.kind == DefKind::Trait {
+                        add(target)?;
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Whether the trait in the impl gets this type from the trait being renamed.
     /// An ambiguous trait name or more than one provider leaves the projection unresolved.
     pub(super) fn projection_of(&self, item: &ResolvedDefinition<'_>, owner: &str) -> Option<bool> {
@@ -100,26 +182,37 @@ impl WorkspaceIndex {
         let item = declared.as_ref().unwrap_or(item);
         // An unqualified name can be an alias at the expansion site.
         let (_, name) = owner.rsplit_once("::")?;
+        if owner.starts_with('#') {
+            let (_, suffix) = owner.split_once("::")?;
+            let target = self.interpolated_trait(suffix)?;
+            return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
+        }
         let owner = owner.strip_prefix("crate::").unwrap_or(owner);
         let mut traits = self.exact_symbols_by_name(name).into_iter().filter(|s| s.kind == DefKind::Trait).filter_map(|s| {
             let unit = self.readers_for_crate_fast(s.crate_name).iter().copied().find(|&idx| self.unit_keys.get(idx).and_then(|u| u.as_deref()) == s.unit_key)?;
             let path = self.complete_path(Some(unit), s.path);
-            // A derive can supply the path to a re-export as `#path::query::QueryData`.
-            (owner.starts_with('#') || path == owner || path.ends_with(&format!("::{owner}"))).then_some(path)
+            (path == owner || path.ends_with(&format!("::{owner}"))).then_some(path)
         });
-        let path = traits.next()?;
+        let Some(path) = traits.next() else {
+            let target = self.interpolated_trait(owner)?;
+            return self.supplies(item, &self.complete_path(target.reader_idx, target.path));
+        };
         // Exact lookup already folds copies of one declaration from different builds.
         if traits.next().is_some() {
             return None;
         }
+        self.supplies(item, &path)
+    }
+
+    fn supplies(&self, item: &ResolvedDefinition<'_>, path: &str) -> Option<bool> {
         let supplies = |of: &str| {
             let def = self.find_definition_by_path(&format!("{of}::{}", item.name))?;
             (def.kind == DefKind::AssocTy).then(|| self.is_same_declaration(item, &def))
         };
-        if let Some(own) = supplies(&path) {
+        if let Some(own) = supplies(path) {
             return Some(own);
         }
-        let above = self.resolve_deref_chain_canonical(&path, 32);
+        let above = self.resolve_deref_chain_canonical(path, 32);
         let mut providers = above.iter().filter_map(|of| supplies(of));
         let only = providers.next()?;
         providers.next().is_none().then_some(only)
@@ -133,7 +226,7 @@ mod tests {
     #[test]
     fn the_enclosing_quoted_impl_owns_the_projection() {
         let helper = "impl other::Contiguous for Helper {\n    fn get(_: Self::Item) {}\n}\nfn tokens() { quote! {} }";
-        assert!(projections(helper, "Item", |_| true).is_empty());
+        assert!(projections(helper, "Item", None, |_| true).is_empty());
         for src in [
             "quote!(\n impl Child for #name {\n fn f() -> Self::Item {}\n }\n)",
             "quote![ impl Child for Row { fn f() -> Self::Item {} } ]",
@@ -143,10 +236,20 @@ mod tests {
             r#"quote! { impl Child for X { fn f() { let s = "impl Other for X {"; use_ty::<Self::Item>(); } } }"#,
             "quote! { impl Child for X { fn f() { /* impl Other for X { */ use_ty::<Self::Item>(); } } }",
         ] {
-            let found = projections(src, "Item", |owner| owner == Some("Child"));
+            let found = projections(src, "Item", None, |owner| owner == Some("Child"));
             assert_eq!(found.len(), 1, "{src}");
         }
+        let nested = "quote! { impl Base for X { fn f(_: Self::Item) { trait Other { type Item; fn f() -> Self::Item; } } type Item = (); } }";
+        assert_eq!(projections(nested, "Item", Some("Base"), |_| true).len(), 2);
         let external = "quote! { impl dependency::Child for Row { fn f() -> Self::Item {} } }";
-        assert!(projections(external, "Item", |owner| owner == Some("Child")).is_empty());
+        assert!(projections(external, "Item", None, |owner| owner == Some("Child")).is_empty());
+        let alias = "quote! { impl #path::other::Made for Row { type Item = (); } }";
+        assert!(projections(alias, "Item", Some("Made"), |_| false).is_empty());
+        let literal = "quote! { impl other::Made for Row { type Item = (); } }";
+        assert!(projections(literal, "Item", Some("Made"), |_| false).is_empty());
+        let both = "quote! { trait Made { type Item; } impl Made for Row { type Item = u8; } }";
+        assert_eq!(projections(both, "Item", Some("Made"), |_| false).len(), 2);
+        let two = "quote! { impl a::Made for Row { type Item = u8; } impl b::Made for Row { type Item = u16; } }";
+        assert_eq!(projections(two, "Item", None, |owner| owner == Some("a::Made")).len(), 1);
     }
 }

@@ -94,7 +94,7 @@ fn is_implemented(content: &str, of: &str) -> bool {
 }
 
 /// Where the text of a procedural macro has the item `item`, one of `kind`, of the trait `of` in the code that it writes: the number of the line, and the bytes there.
-fn quoted_items(content: &str, (kind, item): (DefKind, &str), of: &str, include: impl Fn(Option<&str>) -> bool) -> Vec<(usize, std::ops::Range<usize>)> {
+fn quoted_items(content: &str, (kind, item): (DefKind, &str), of: &str, unique: bool, include: impl Fn(Option<&str>) -> bool) -> Vec<(usize, std::ops::Range<usize>)> {
     let names_trait = content.contains(of);
     if !content.contains("quote") || !content.contains(item) || (!names_trait && kind != DefKind::AssocTy) {
         return Vec::new();
@@ -118,15 +118,15 @@ fn quoted_items(content: &str, (kind, item): (DefKind, &str), of: &str, include:
                 before.ends_with("fn") && after.starts_with(['(', '<']) && is_implemented && !is_macro() && is_quoted()
                     || is_called && (is_named || is_implemented && is_of_type(before) && is_quoted())
             } else {
-                names_trait && (before.ends_with("type") && after.starts_with(['=', '<', ':']) || before.ends_with(">::") && before.contains(of))
+                names_trait && before.ends_with(">::") && before.contains(of)
             };
             if is_one && !impls.is_of_another((before, line), of) {
                 found.push((line, place));
             }
         }
     }
-    if kind == DefKind::AssocTy && content.contains("Self") {
-        found.extend(quoted_types::projections(content, item, include));
+    if kind == DefKind::AssocTy {
+        found.extend(quoted_types::projections(content, item, unique.then_some(of), include));
         found.sort_unstable_by_key(|(line, place)| (*line, place.start));
     }
     found
@@ -185,14 +185,15 @@ impl WorkspaceIndex {
         }
         // The derive can have another name: `#[derive(QueryData)]` implements `WorldQuery`.
         let is_of = |content: &str| pm_declares_derive_for_trait(content, trait_short) || content.contains("quote") && is_implemented(content, trait_short);
+        let unique = def.kind == DefKind::AssocTy && self.unique_trait_name(trait_short);
         let of_macros: HashSet<&str> = cache.proc_macro_files.iter().filter(|file| is_of(&file.content)).map(|file| file.crate_name.as_str()).collect();
         for file in &cache.proc_macro_files {
             let Some((idx, fid)) = file.reader_idx.zip(file.file_id) else { continue };
             let belongs = |owner: Option<&str>| owner.and_then(|name| self.projection_of(def, name)) == Some(true);
             let items = if of_macros.contains(file.crate_name.as_str()) {
-                quoted_items(&file.content, (def.kind, item_name), trait_short, belongs)
-            } else if def.kind == DefKind::AssocTy && file.content.contains(item_name) && file.content.contains("Self") && file.content.contains("quote") {
-                quoted_types::projections(&file.content, item_name, belongs)
+                quoted_items(&file.content, (def.kind, item_name), trait_short, unique, belongs)
+            } else if def.kind == DefKind::AssocTy && file.content.contains(item_name) && file.content.contains("quote") {
+                quoted_types::projections(&file.content, item_name, None, belongs)
             } else {
                 continue;
             };
@@ -212,7 +213,7 @@ impl WorkspaceIndex {
         let starts: Vec<usize> = std::iter::once(0).chain(content.match_indices('\n').map(|(end, _)| end + 1)).collect();
         // The safety check must also see projections we couldn't attribute to any impl.
         let possible = |owner: Option<&str>| owner.and_then(|name| self.projection_of(&def, name)) != Some(false);
-        let places = quoted_items(content, (def.kind, def.name), of, possible);
+        let places = quoted_items(content, (def.kind, def.name), of, def.kind == DefKind::AssocTy && self.unique_trait_name(of), possible);
         Some(places.into_iter().map(|(line, place)| starts[line] + place.start).collect())
     }
 
@@ -345,7 +346,7 @@ mod tests {
         assert_eq!(["type |Item<'w> = #name", "-> Self::|Item", "type |Item<'w> = #item", "fn |get(state"].map(|mark| is_other(mark, "SystemParam")), [false, false, true, false]);
         assert!(is_other("fn |get(item", "SystemParam"));
         let places = |kind: DefKind, item: &str, of: &str| -> Vec<usize> {
-            quoted_items(text, (kind, item), of, |owner| {
+            quoted_items(text, (kind, item), of, true, |owner| {
                 let name = owner.and_then(|path| path.rsplit("::").next());
                 name == Some(of) || name == Some("Contiguous") && of == "QueryData"
             })
@@ -355,14 +356,14 @@ mod tests {
         };
         assert_eq!([places(DefKind::AssocTy, "Item", "SystemParam"), places(DefKind::AssocTy, "Item", "QueryData")], [vec![4, 5], vec![9, 13]]);
         let inline = "quote! { impl Base for Row { type Item = (); fn f() -> Self::Item {} } }";
-        assert_eq!(quoted_items(inline, (DefKind::AssocTy, "Item"), "Base", |owner| owner == Some("Base")).len(), 2);
+        assert_eq!(quoted_items(inline, (DefKind::AssocTy, "Item"), "Base", true, |owner| owner == Some("Base")).len(), 2);
         assert_eq!([places(DefKind::AssocFn, "get", "SystemParam"), places(DefKind::AssocFn, "get", "Contiguous")], [vec![5, 5, 5], vec![13]]);
         let helper = format!("fn get() {{}}\nimpl M {{\n    fn quote_a() {{ Self::get() }}\n}}\n{text}fn f() {{ quote! {{\n    fn get() {{}}\n}} }}\n");
-        let lines: Vec<usize> = quoted_items(&helper, (DefKind::AssocFn, "get"), "SystemParam", |_| false).into_iter().map(|(line, _)| line).collect();
+        let lines: Vec<usize> = quoted_items(&helper, (DefKind::AssocFn, "get"), "SystemParam", true, |_| false).into_iter().map(|(line, _)| line).collect();
         assert_eq!(lines, [9, 9, 9, 21]);
         // The macro can have its name on a line of its own, or other brackets.
         let split = "f(quote!\n(\n    impl #path::Draw for #name {\n        fn draw() { Self::draw() }\n    }\n))";
-        assert_eq!(quoted_items(split, (DefKind::AssocFn, "draw"), "Draw", |_| false).len(), 2);
+        assert_eq!(quoted_items(split, (DefKind::AssocFn, "draw"), "Draw", true, |_| false).len(), 2);
         for (before, expected) in
             [("a(Self::", true), ("<#field>::", true), ("let a = <#a<'_, B>>::", true), ("<Self as #path::A>::", false), ("Vec::<u8>::", false), ("#path::A::", false)]
         {
@@ -385,7 +386,7 @@ mod tests {
         }
         // One of the standard library.
         let text = "quote! {\n    impl ::core::fmt::Display for #name {\n        fn fmt(&self) {}\n    }\n}\n";
-        assert!(quoted_items(text, (DefKind::AssocFn, "fmt"), "Display", |_| false).is_empty());
-        assert_eq!(quoted_items(&text.replace("::core::fmt", "#path"), (DefKind::AssocFn, "fmt"), "Display", |_| false).len(), 1);
+        assert!(quoted_items(text, (DefKind::AssocFn, "fmt"), "Display", true, |_| false).is_empty());
+        assert_eq!(quoted_items(&text.replace("::core::fmt", "#path"), (DefKind::AssocFn, "fmt"), "Display", true, |_| false).len(), 1);
     }
 }

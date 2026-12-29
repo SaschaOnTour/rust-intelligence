@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Renaming a `macro_rules!` variable changes the matcher and uses in its arm. It leaves identically named modules and other arms alone. In `quote! { let x = 0; #x }`, references and rename now resolve `#x` at the macro call.
+
 ## [0.7.1] - 2026-12-28
 
 ### Added

@@ -114,6 +114,8 @@ their time and length and reads the ones that changed. So the client need not op
 `textDocument/didSave`) and before a rename. Without a report, questions within a second are answered from one
 look, so a client that has just written a file reports it before it asks. New files are found by the `mod` lines that lead to them, and in the folders of
 tests, examples, benchmarks and programs. What a macro makes in such text is not known before the index has it.
+An open document whose file was deleted or moved counts as closed in the answers about other files, unless it has unsaved
+text. It counts again once the file is back.
 A request about a position in a changed file that is not open waits for the index run, so open the file first;
 its outline, folding ranges and selection ranges do not wait.
 

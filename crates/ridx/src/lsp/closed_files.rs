@@ -75,6 +75,12 @@ pub(super) fn has_source(ws: &WorkspaceIndex, file: &str) -> bool {
     !ws.resolved_reader_file_ids(file).is_empty() || crate_around(ws, file).is_some()
 }
 
+/// The document that `msg` asks about.
+fn asked_uri(msg: &Value) -> Option<&str> {
+    let params = &msg["params"];
+    [&params["textDocument"], &params["item"], &params["data"]].into_iter().find_map(|document| document["uri"].as_str())
+}
+
 /// Opens the document `uri` with `text`.
 pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootWorkspace, ov: &mut OverlayManager) {
     let file = uri_to_path(uri);
@@ -92,15 +98,30 @@ pub(super) fn open_document(uri: &str, text: &str, version: i32, mr: &MultiRootW
     }
 }
 
-/// The files that are open for a question while no client has them open.
+/// The files that are open for a question while no client has them open, and the open ones that are none for it.
 #[derive(Default)]
 pub(super) struct ClosedFiles {
     open: Vec<String>,
+    /// The documents whose files are gone from disk. The client was told, or not, and did not close them.
+    gone: Vec<(String, DocumentOverlay)>,
     /// Those of the last question: the next one is often about the same files.
     last: HashMap<String, DocumentOverlay>,
 }
 
 impl ClosedFiles {
+    /// Takes the documents out whose files were deleted or moved, until [`Self::close`]: a question is answered as if they were closed. The one that
+    /// `msg` asks about stays, as the client has it.
+    pub(super) fn set_gone_aside(&mut self, msg: &Value, ov: &mut OverlayManager) {
+        if msg.get("id").is_none() {
+            return;
+        }
+        let asked = asked_uri(msg).map(uri_to_path);
+        let is_asked = |document: &DocumentOverlay| asked.as_ref().and_then(|file| ov.get(file)).is_some_and(|asked| asked.instance == document.instance);
+        let gone = |file: &String| ov.get(file).is_some_and(|document| document.is_gone() && !is_asked(document));
+        let files: Vec<String> = ov.open_file_paths().into_iter().filter(gone).collect();
+        self.gone.extend(files.into_iter().filter_map(|file| ov.close(&file).map(|document| (file, document))));
+    }
+
     /// Opens the file that `msg` asks about, when no client has it open and the index alone cannot answer. It stays open until
     /// [`Self::close`].
     pub(super) fn open(&mut self, msg: &Value, mr: &MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) {
@@ -108,9 +129,7 @@ impl ClosedFiles {
         if !QUESTIONS.contains(&method) {
             return;
         }
-        let params = &msg["params"];
-        let documents = [&params["textDocument"], &params["item"], &params["data"]];
-        let Some(uri) = documents.into_iter().find_map(|document| document["uri"].as_str()) else { return };
+        let Some(uri) = asked_uri(msg) else { return };
         let file = uri_to_path(uri);
         let Some(ws) = mr.find_workspace_for_path(Path::new(&file)).filter(|_| ov.get(&file).is_none()) else { return };
         let is_recorded = ws.compiled_hash(&file).is_some();
@@ -152,6 +171,9 @@ impl ClosedFiles {
     pub(super) fn close(&mut self, ov: &mut OverlayManager) {
         if !self.open.is_empty() {
             self.last = self.open.drain(..).filter_map(|file| ov.close(&file).map(|document| (file, document))).collect();
+        }
+        for (file, document) in self.gone.drain(..) {
+            ov.insert_overlay(&file, document);
         }
     }
 }

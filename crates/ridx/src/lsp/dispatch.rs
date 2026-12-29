@@ -156,6 +156,7 @@ pub fn dispatch_lsp_message<W: Write>(
         reload_changed_index(writer, lifecycle, mr, ov)?;
     }
 
+    lifecycle.closed_files.set_gone_aside(&msg, ov);
     lifecycle.closed_files.open(&msg, mr, ov, &mut lifecycle.conv);
     if super::off_token::POSITION_METHODS.contains(&msg["method"].as_str().unwrap_or("")) {
         super::off_token::snap_to_word(&mut msg, ov, &mut lifecycle.conv);
@@ -340,6 +341,7 @@ pub fn dispatch_lsp_message<W: Write>(
         "codeAction/resolve" => handle_code_action_resolve(&msg, mr.resolve_code_action_ws(&msg), ov),
         "workspace/executeCommand" => {
             if let Some(res) = try_dispatch_apply_edits_command(&msg, ov, lifecycle, writer, &mut id)? {
+                lifecycle.closed_files.close(ov);
                 return Ok(res);
             }
             handle_execute_command(&msg, ov)

@@ -263,6 +263,12 @@ impl DocumentOverlay {
         self.disk_text.as_deref() == Some(&self.text)
     }
 
+    /// Whether the file was deleted or moved on disk, and the buffer has nothing that was not saved.
+    pub fn is_gone(&self) -> bool {
+        let is_missing = std::fs::metadata(&self.file_path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        is_missing && self.is_synced_with_disk()
+    }
+
     /// Advances the compiled index baseline when a newly built index is published.
     pub fn advance_compiled_baseline(&mut self, text: String) {
         self.dirty_tracker.set_baseline(&text);

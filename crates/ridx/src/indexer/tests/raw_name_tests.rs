@@ -331,7 +331,12 @@ fn compare(names: [(&'static str, &'static str); 2]) {
 
     let answers = |user: &User, template: &str| {
         let ws = workspace(user);
-        let (mut server, file) = (Server::start(&ws), ws.join(user.krate).join("src/lib.rs"));
+        // Opening the index reads RIDX_CACHE_DIR, which other tests temporarily replace.
+        let mut server = {
+            let _guard = lock_indexer_test();
+            Server::start(&ws)
+        };
+        let file = ws.join(user.krate).join("src/lib.rs");
         let text = user.spell(template);
         let uri = server.open(&file);
         if text != fs::read_to_string(&file).unwrap() {

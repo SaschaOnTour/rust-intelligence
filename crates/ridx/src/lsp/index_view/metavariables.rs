@@ -27,7 +27,8 @@ fn variables(tokens: &[Token]) -> impl Iterator<Item = &Token> {
     tokens.iter().filter(|t| !t.is_trivia()).filter(move |t| {
         let after = dollar;
         dollar = t.kind == T::Dollar;
-        after && matches!(t.kind, T::Ident | T::RawIdent)
+        // Rust accepts keywords after a dollar, except the special path root `$crate`.
+        after && (matches!(t.kind, T::Ident | T::RawIdent) || t.kind.is_keyword() && t.kind != T::Crate)
     })
 }
 
@@ -66,8 +67,9 @@ pub(super) fn rename(msg: &Value, world: &mut World<'_>) -> Option<LspResult<Val
     if !is_valid_rust_ident(new) || matches!(new, "_" | "r#_") {
         return fail("invalid new name");
     }
-    let old = raw_names::of_token(&text[word.clone()]);
-    let same = |t: &&Token| raw_names::is_token_of(t.text(&text), old);
+    let bare = |t: &Token| t.text(&text).trim_start_matches("r#");
+    let old = text[word.clone()].trim_start_matches("r#");
+    let same = |t: &&Token| bare(t) == old;
     for (pattern, body) in macro_arms(&tree, item) {
         let all = || variables(pattern).chain(variables(body));
         if !all().any(|t| t.range() == word) {
@@ -80,7 +82,7 @@ pub(super) fn rename(msg: &Value, world: &mut World<'_>) -> Option<LspResult<Val
         if code.windows(2).any(|p| p[0].kind == T::Dollar && matches!(p[1].kind, T::Dollar | T::LBrace)) {
             return fail("the arm uses a metavariable expression or escaped dollar");
         }
-        if all().any(|t| raw_names::is_token_of(t.text(&text), new) && !same(&t)) {
+        if all().any(|t| bare(t) == new.trim_start_matches("r#") && !same(&t)) {
             return fail("that name is already taken in this arm");
         }
         let edits = all()

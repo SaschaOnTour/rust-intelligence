@@ -15,6 +15,33 @@ use super::lock_indexer_test;
 use serde_json::json;
 
 #[test]
+fn macro_variables_can_be_named_after_keywords() {
+    let _lock = lock_indexer_test();
+    let source = "pub fn item() {}
+macro_rules! declare {
+    ($type:ty, $fn:ident, $self:ident) => {
+        pub fn $fn($self: $type) -> $type { $crate::item(); $self }
+    };
+}
+declare!(u8, identity, value);
+";
+    let Some(mut e) = Edited::with("keyword_names", source) else { return };
+    let file = e.lib.clone();
+    for text in [source.to_string(), format!("// edited\n{source}")] {
+        if text != source {
+            e.edit(&file, &text);
+        }
+        for (name, decl, usage) in [("type", "$|type:ty", "-> $|type"), ("fn", "$|fn:ident", "fn $|fn("), ("self", "$|self:ident", "; $|self }")] {
+            for at in [decl, usage] {
+                assert_eq!(e.renamed(&file, at, "new_name")[&file], text.replace(&format!("${name}"), "$new_name"));
+            }
+        }
+        let answer = e.ask("textDocument/rename", &file, "$|crate::item", json!({"newName":"new_name"}));
+        assert!(answer.get("error").is_some(), "{answer}");
+    }
+}
+
+#[test]
 fn a_quoted_let_cannot_capture_an_interpolation() {
     let _lock = lock_indexer_test();
     let source = "macro_rules! quote { ($($t:tt)*) => { () } }

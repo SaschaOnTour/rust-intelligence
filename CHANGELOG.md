@@ -6,6 +6,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Rename refuses partial edits when it finds an unedited macro input in the same file, a builder field without its matching struct field or a re-export that a macro expansion in another target may use.
 - Renaming a `macro_rules!` variable changes the matcher and uses in its arm. It leaves identically named modules and other arms alone. In `quote! { let x = 0; #x }`, references and rename now resolve `#x` at the macro call.
 
 ## [0.7.1] - 2026-12-28

@@ -74,6 +74,7 @@ impl IndexView {
             let is_own = |item: &ResolvedDefinition<'_>| {
                 asked.at.and_then(|at| raw_names::token_at(&text, byte_at(&text, at))).is_none_or(|word| raw_names::is_token_of(&text[word], own_name(item)))
             };
+            super::incomplete::check(&asked, &text, item.as_ref().map(|(ws, d)| (*ws, d)), &answer, world.ov, world.conv)?;
             item.filter(|(_, item)| is_own(item)).map_or(Ok(()), |(ws, item)| check_not_written(ws, &item, &answer, (&files, &mut *world.conv)))?;
             answer = self.with_made(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
         }

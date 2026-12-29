@@ -89,7 +89,8 @@ pub(super) fn of_unfinished(msg: &Value, mr: &MultiRootWorkspace, reindex: &Rein
 /// The `-32803` answer to `msg`, which waits for a version of a document, when the build of the unsaved text failed and none is to come, or the file is gone: it
 /// would wait out its time for nothing (prod-code, m=29068).
 pub(super) fn of_failed_session(msg: &Value, mr: &MultiRootWorkspace, ov: &OverlayManager, reindex: &Reindexer, session: &SessionIndexer) -> Option<Value> {
-    let (file, min) = wanted(msg).filter(|_| msg["params"]["minVersion"].is_number())?;
+    // One that waits for the first index is held for any version. The client names the one that it wants.
+    let ((file, _), min) = wanted(msg).zip(msg["params"]["minVersion"].as_i64())?;
     // An edit that the client has still to send is built again.
     let open = ov.get(&file).filter(|open| i64::from(open.version) >= min)?;
     let root = owning_root(mr, reindex, &file)?;

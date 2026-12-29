@@ -156,3 +156,27 @@ fn a_request_for_unsaved_text_ends_when_its_build_failed() {
     errors.sort_by_key(|(id, _)| id.as_u64());
     assert_eq!(errors, [(json!(2), json!("sessionFailed")), (json!(3), json!("sessionFailed"))]);
 }
+
+/// No index is to have the text of a document whose file is gone. The next version can be one that the client did not save.
+#[test]
+fn a_request_for_the_next_version_of_a_document_without_a_file_waits_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(dir.path());
+    package(&root);
+    let mut session = Loop::new(&root);
+    session.lifecycle.reindex.mark_running(&root);
+    let file = root.join("src/lib.rs");
+    let (name, text) = (file.display().to_string(), std::fs::read_to_string(&file).unwrap());
+    session.ov.open_document(&format!("file://{name}"), &name, 1, text);
+    std::fs::remove_file(&file).unwrap();
+    assert!(session.ov.get(&name).unwrap().is_gone());
+    let mut out = Vec::new();
+    for (id, version) in [(2, 1), (3, 2)] {
+        let mut msg = request(&root, id, "textDocument/definition");
+        (msg["params"]["minVersion"], msg["params"]["minVersionTimeoutMs"]) = (json!(version), json!(60_000));
+        assert!(session.intercept(msg, &mut out).is_none(), "it waits");
+    }
+    assert!(session.release(&mut out).is_empty());
+    let refused: Vec<(Value, Value)> = answers(&out).into_iter().map(|answer| (answer["id"].clone(), answer["error"]["data"]["reason"].clone())).collect();
+    assert_eq!(refused, [(json!(2), json!("sessionFailed"))]);
+}

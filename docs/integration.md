@@ -115,8 +115,8 @@ their time and length and reads the ones that changed. So the client need not op
 look, so a client that has just written a file reports it before it asks. New files are found by the `mod` lines that lead to them, and in the folders of
 tests, examples, benchmarks and programs. What a macro makes in such text is not known before the index has it.
 An open document whose file was deleted or moved by another program counts as closed in the answers about other files, unless
-it has unsaved text. It counts again once the file is back. A request that names the document is answered from its text;
-only with `minVersion` it is refused at once (§7), where the index does not have that text, and a diagnostics pull always. Line ends and a byte order mark that
+it has unsaved text. It counts again once the file is back. A request that names the document is answered from its text.
+With `minVersion` it is refused at once (§7) where the index does not have that text, and a diagnostics pull with `minVersion` is refused in any case. Line ends and a byte order mark that
 the editor keeps otherwise than the file are no unsaved text. When the editor takes over what another program wrote, report
 the write with `workspace/didChangeWatchedFiles`, or the text counts as unsaved. `workspace/didDeleteFiles` says that the
 client itself deleted the file: that closes the document, with unsaved text too.

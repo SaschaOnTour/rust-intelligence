@@ -18,6 +18,119 @@ use super::uses_left_out_tests::{assert_renamed_in, project_with};
 use serde_json::json;
 use std::path::Path;
 
+#[test]
+fn inherited_types_in_a_derive_split_between_files() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Base {
+    type State;
+}
+pub trait Middle: Base {}
+pub trait Child: Middle {
+    fn read(state: Self::State);
+}
+pub trait Other {
+    type State;
+    fn own(state: Self::State);
+}
+#[derive(macros::Make)]
+pub struct Row;
+";
+    let macros = "use proc_macro::TokenStream;
+macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*) }; }
+mod child;
+mod other;
+#[proc_macro_derive(Make)]
+pub fn make(_: TokenStream) -> TokenStream {
+    let mut tokens: TokenStream = quote! {
+        impl crate::Base for Row {
+            type State = u8;
+        }
+        impl crate::Middle for Row {}
+    }.parse().unwrap();
+    tokens.extend(child::code());
+    tokens.extend(other::code());
+    tokens
+}
+";
+    let child = "pub fn code() -> proc_macro::TokenStream {
+    quote! {
+        impl crate::Child for Row {
+            fn read(_: Self::State) {}
+        }
+    }.parse().unwrap()
+}
+";
+    let other = "pub fn code() -> proc_macro::TokenStream {
+    quote! {
+        impl crate::Other for Row {
+            type State = u16;
+            fn own(_: Self::State) {}
+        }
+    }.parse().unwrap()
+}
+";
+    let files = [("src/lib.rs", lib), ("macros/src/lib.rs", macros), ("macros/src/child.rs", child), ("macros/src/other.rs", other)];
+    let Some((mut e, paths)) = project_with("ridx_split_derive", &WITH_MACROS, &files) else { return };
+    let renamed = e.renamed(&paths[0].0, "type |State;", "Data");
+    assert_eq!(renamed[&paths[1].0], macros.replace("type State", "type Data"));
+    assert_eq!(renamed[&paths[3].0], other);
+    assert_eq!(renamed[&paths[2].0], child.replacen("Self::State", "Self::Data", 1));
+}
+
+#[test]
+fn a_derive_that_only_implements_the_subtrait() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Base { type State; }
+pub trait Child: Base { fn read(_: Self::State); }
+#[derive(macros::Make)]
+pub struct Row;
+impl Base for Row { type State = u8; }
+";
+    let macros = "use proc_macro::TokenStream;
+macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*) }; }
+#[proc_macro_derive(Make)]
+pub fn make(_: TokenStream) -> TokenStream {
+    quote!(impl crate::Child for Row { fn read(_: Self::State) {} }).parse().unwrap()
+}
+";
+    let files = [("src/lib.rs", lib), ("macros/src/lib.rs", macros)];
+    let Some((mut e, paths)) = project_with("ridx_subtrait_derive", &WITH_MACROS, &files) else { return };
+    let renamed = e.renamed(&paths[0].0, "type |State;", "Data");
+    assert_eq!(renamed[&paths[1].0], macros.replace("Self::State", "Self::Data"));
+}
+
+#[test]
+fn a_derive_with_an_unattributed_projection_refuses_rename() {
+    let _lock = lock_indexer_test();
+    let lib = "pub trait Base {
+    type State;
+    fn use_it(x: Self::State);
+}
+#[derive(macros::Make)]
+pub struct Row;
+";
+    let macros = "use proc_macro::TokenStream;
+macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*) }; }
+mod fragment;
+#[proc_macro_derive(Make)]
+pub fn make(_: TokenStream) -> TokenStream {
+    let code = quote! {
+        impl crate::Base for Row {
+            type State = u8;
+            fn use_it(_: NAME) {}
+        }
+    };
+    code.replace(\"NAME\", fragment::argument()).parse().unwrap()
+}
+";
+    let fragment = "pub fn argument() -> &'static str { quote! { Self::State } }";
+    let files = [("src/lib.rs", lib), ("macros/src/lib.rs", macros), ("macros/src/fragment.rs", fragment)];
+    let Some((mut e, paths)) = project_with("ridx_unknown_projection", &WITH_MACROS, &files) else { return };
+    let answer = e.ask("textDocument/rename", &paths[0].0, "type |State", json!({"newName":"Data"}));
+    assert_eq!(answer["error"]["code"], -32803, "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("writes the name"), "{answer}");
+}
+
 /// The macro is one of the workspace, and has the items of the trait in code: a rename changes them there too.
 #[test]
 fn a_name_in_the_code_of_a_derive_of_the_workspace() {

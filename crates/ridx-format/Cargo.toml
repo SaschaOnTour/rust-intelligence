@@ -12,6 +12,7 @@ keywords = ["index", "mmap", "zero-copy", "lsp", "code-intelligence"]
 categories = ["development-tools", "encoding"]
 
 [dependencies]
+ridx-syntax = { version = "0.7.1", path = "../ridx-syntax" }
 memmap2 = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

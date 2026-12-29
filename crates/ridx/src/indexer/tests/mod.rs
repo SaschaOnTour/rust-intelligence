@@ -162,6 +162,7 @@ mod names_by_macros_tests;
 mod names_for_two_tests;
 mod names_in_macro_code_tests;
 mod names_in_macros_tests;
+mod names_in_quoted_impls_tests;
 mod names_in_strings_tests;
 mod names_of_others_tests;
 mod new_file_tests;

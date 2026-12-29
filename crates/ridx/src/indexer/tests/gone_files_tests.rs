@@ -38,7 +38,8 @@ impl Project {
     fn with(name: &str, files: &[(&str, &str)]) -> Option<Self> {
         let driver = find_driver_binary()?;
         let dir = new_test_dir(name);
-        let root = dir.0.canonicalize().unwrap().join("ws");
+        // As the answers have it: on Windows a canonical path starts with `\\?\`.
+        let root = PathBuf::from(uri_to_path(&path_to_uri(dir.0.canonicalize().unwrap().to_str().unwrap()))).join("ws");
         write(&root, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
         files.iter().for_each(|(file, text)| write(&root, file, text));
         let project = Self { cas: dir.0.join("cas"), _dir: dir, root, driver };

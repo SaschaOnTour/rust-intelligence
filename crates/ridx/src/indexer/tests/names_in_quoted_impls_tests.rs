@@ -95,7 +95,16 @@ pub struct Row;
             fn next(&mut self) -> Option<Self::Item> { None }
         }
 ";
-    for (case, path, extra) in [("full", "::app_traits::Made", ""), ("bare", "Made", ""), ("iterator", "::app_traits::Made", iterator)] {
+    let bare_iterator = iterator.replace("::core::iter::Iterator", "Iterator");
+    let into_iter =
+        "impl<'a> IntoIterator for &'a Row { type Item = u8; type IntoIter = std::iter::Once<Self::Item>; fn into_iter(self) -> Self::IntoIter { std::iter::once(1) } }";
+    for (case, path, extra) in [
+        ("full", "::app_traits::Made", ""),
+        ("bare", "Made", ""),
+        ("iterator", "::app_traits::Made", iterator),
+        ("iter_import", "Made", bare_iterator.as_str()),
+        ("intoiter", "Made", into_iter),
+    ] {
         let macros = "use proc_macro::TokenStream;
 macro_rules! quote { ($($t:tt)*) => { stringify!($($t)*) }; }
 #[proc_macro_derive(Make)]

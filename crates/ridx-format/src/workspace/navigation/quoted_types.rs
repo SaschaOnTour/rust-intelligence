@@ -47,7 +47,13 @@ fn implemented<'a>(header: &[Token], source: &'a str) -> Option<&'a str> {
             "for" => return name,
             _ => {
                 let mut start = i;
-                while start >= 3 && header[start - 1].text(source) == ":" && header[start - 2].text(source) == ":" {
+                // In `#g ::app::Trait` the leading separator starts a new path.
+                while start >= 3
+                    && header[start - 1].text(source) == ":"
+                    && header[start - 2].text(source) == ":"
+                    && header[start - 3].end == header[start - 2].start
+                    && header[start - 3].text(source).starts_with(|c: char| c == '_' || c.is_alphabetic())
+                {
                     start -= 3;
                 }
                 if start > 0 && header[start - 1].text(source) == "#" {
@@ -123,7 +129,9 @@ pub(super) fn projections(source: &str, item: &str, direct: Option<&str>, includ
     };
     uses.into_iter()
         .filter_map(|(id, t)| {
-            let keep = *owners.entry(id).or_insert_with(|| id.map_or_else(|| include(None), |id| belongs(&bodies[id])));
+            // A separate fragment can go with the one possible owner in this file.
+            let fragment = || include(None) || !bodies.is_empty() && bodies.iter().all(&belongs);
+            let keep = *owners.entry(id).or_insert_with(|| id.map_or_else(fragment, |id| belongs(&bodies[id])));
             let line = starts.partition_point(|&start| start <= t.start as usize) - 1;
             keep.then_some((line, t.start as usize - starts[line]..t.end as usize - starts[line]))
         })
@@ -180,8 +188,18 @@ impl WorkspaceIndex {
     pub(super) fn projection_of(&self, item: &ResolvedDefinition<'_>, owner: &str) -> Option<bool> {
         let declared = self.find_trait_item_declaration(item);
         let item = declared.as_ref().unwrap_or(item);
-        // An unqualified name can be an alias at the expansion site.
-        let (_, name) = owner.rsplit_once("::")?;
+        let name = owner.rsplit("::").next()?;
+        if name == owner {
+            let prelude = matches!(owner, "Iterator" | "IntoIterator" | "IntoFuture" | "Future" | "FromIterator" | "TryFrom" | "TryInto" | "Fn" | "FnMut" | "FnOnce");
+            let indexed = self.exact_symbols_by_name(owner);
+            let mut traits = indexed.iter().filter(|s| s.kind == DefKind::Trait);
+            if prelude && traits.clone().all(|s| matches!(s.crate_name, "core" | "std" | "alloc")) {
+                return Some(false);
+            }
+            if traits.next().is_none() || traits.next().is_some() {
+                return None;
+            }
+        }
         if owner.starts_with('#') {
             let (_, suffix) = owner.split_once("::")?;
             let target = self.interpolated_trait(suffix)?;
@@ -222,6 +240,27 @@ impl WorkspaceIndex {
 #[cfg(test)]
 mod tests {
     use super::projections;
+
+    #[test]
+    fn a_leading_separator_after_impl_generics_starts_a_path() {
+        for prefix in ["#g ", "<'a> "] {
+            let src = format!("quote! {{ impl {prefix}::app_traits::Made for X {{type Item = ();}} impl {prefix}::core::iter::Iterator for X {{type Item = ();}} }}");
+            let found = projections(&src, "Item", Some("Made"), |owner| {
+                assert_eq!(owner, Some("app_traits::Made"));
+                true
+            });
+            assert_eq!(found.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_fragment_needs_an_unambiguous_impl() {
+        let fragment = "let f = quote! { type Item = (); fn f() -> Self::Item {} };";
+        let made = format!("{fragment} quote! {{ impl app_traits::Made for X {{ #f }} }}");
+        let mixed = format!("{made} quote! {{ impl Other for Y {{ #f }} }}");
+        let count = |src: &str| projections(src, "Item", Some("Made"), |owner| owner == Some("app_traits::Made")).len();
+        assert_eq!([count(fragment), count(&made), count(&mixed)], [0, 2, 0]);
+    }
 
     #[test]
     fn the_enclosing_quoted_impl_owns_the_projection() {

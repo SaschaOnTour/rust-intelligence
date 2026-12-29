@@ -7,6 +7,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 
 - Renaming a `macro_rules!` variable changes the matcher and uses in its arm. It leaves identically named modules and other arms alone. In `quote! { let x = 0; #x }`, references and rename now resolve `#x` at the macro call.
+- Macro variables named after Rust keywords, such as `$type`, `$fn` and `$self`, can be renamed. The special path root `$crate` stays unchanged.
 
 ## [0.7.1] - 2026-12-28
 

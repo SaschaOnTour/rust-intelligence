@@ -369,3 +369,33 @@ fn a_document_outlives_a_panic_in_its_types() {
     overlay.update(3, two.replace('2', "3"));
     assert!(overlay.dirty_fn_at_position(2, 5).is_some());
 }
+
+/// The document is as its file was when it was opened, and the index has the text of a library source from then.
+#[test]
+fn a_write_that_is_reported_leaves_a_document_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.rs");
+    let file = path.to_str().unwrap();
+    let (one, two) = ("fn a() {}\n", "// New.\nfn a() {}\n");
+    let mut mgr = OverlayManager::new();
+    for recorded in [None, Some(normalized_source_hash(one.as_bytes()))] {
+        for is_taken_over in [false, true] {
+            std::fs::write(&path, one).unwrap();
+            mgr.open_with_source_hash("file:///a.rs", file, 1, one.to_string(), recorded);
+            std::fs::write(&path, two).unwrap();
+            mgr.look_at_disk(file);
+            assert_eq!(mgr.map_compiled_line_to_live(file, 1), Some(1));
+            assert_eq!(mgr.get(file).unwrap().disk_text.as_deref(), Some(one));
+            if is_taken_over {
+                mgr.update(file, 2, two.to_string());
+            }
+            std::fs::remove_file(&path).unwrap();
+            mgr.look_at_disk(file);
+            assert!(mgr.get(file).unwrap().is_gone(), "{recorded:?}, {is_taken_over}");
+            // What was undone in the editor is not on disk any more.
+            mgr.update(file, 3, one.to_string());
+            assert_eq!(mgr.get(file).unwrap().is_gone(), !is_taken_over, "{recorded:?}");
+            mgr.close(file);
+        }
+    }
+}

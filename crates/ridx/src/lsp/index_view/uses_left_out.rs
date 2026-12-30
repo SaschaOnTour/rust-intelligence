@@ -67,6 +67,7 @@ impl IndexView {
     /// The answer of `handler` to a question about the uses of a name, with those in code that is left out. `left`: gets the places that a rename
     /// does not change, as it is not known what is there.
     pub(super) fn all_uses(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>, left: &mut Left) -> LspResult<Value> {
+        (self.declared, self.is_gone) = (Vec::new(), false);
         // A question about a use is one about its item, and that is known where the index has it.
         if let Some((question, is_of_library)) = self.about_item(msg, &mut world) {
             let mut answer = self.all_uses(&question, world, handler, left)?;
@@ -234,6 +235,7 @@ impl IndexView {
             return error.map_or(Ok(found.value), Err);
         }
         left.name = name;
+        self.declared.extend(found.declared);
         Ok(found.value)
     }
 

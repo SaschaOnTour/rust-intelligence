@@ -22,7 +22,7 @@ mod macros_by_place;
 pub mod meta;
 mod mod_lines;
 mod module_items;
-mod new_files;
+pub(crate) mod new_files;
 mod other_crate;
 mod parent_files;
 mod parsed;

@@ -16,7 +16,7 @@ use super::givers::{other_names, Givers};
 use super::macro_bodies::NamesInMacros;
 use super::places::{nowhere, position, Place, Walk};
 use super::target::{Item, Target};
-use super::typed::{can_be_hidden, is_member, Same, Texts, Uses};
+use super::typed::{can_be_hidden, file_of, is_member, Same, Texts, Uses};
 use super::uses::{has_self, is_keyword, uri_of};
 use super::{byte_at, Answer, Asked, World};
 use crate::lsp::editing::alias_again::range_of;
@@ -28,15 +28,15 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
 /// The answer for the indexed texts, with its places in the text of now and the uses in new text.
-pub(super) fn now(
-    msg: &Value,
+pub(super) fn now<'m>(
+    msg: &'m Value,
     (asked, at, text): (&Asked, Place, &str),
     question: &Value,
     ws: &WorkspaceIndex,
     answer: Answer,
     world: &World<'_>,
     in_macros: &mut NamesInMacros,
-) -> LspResult<Value> {
+) -> LspResult<Found<'m>> {
     let Answer { value, files, mut conv } = answer;
     let value = value?;
     let moved = |uri: &str| files.get(&uri_to_path(uri)).map(|moved| &**moved);
@@ -61,12 +61,13 @@ pub(super) fn now(
     let mut def_at = |file: &str, place: Place| ws.find_definition_at(file, place.0 + 1, conv.utf16_col_to_char_col(file, place.0 + 1, place.1));
     // Asked in code that no crate compiles, the other places of the name tell what it is.
     let def = def_at(&of.file, place).or_else(|| places.iter().filter(|_| found.is_rename()).find_map(|(file, place)| def_at(file, *place)));
-    let Some(def) = def else { return Ok(found.value) };
+    let Some(def) = def else { return Ok(found) };
     let kind = def.kind;
     let name = def.name.rsplit("::").next().unwrap_or(def.name).to_string();
     // The name asked about can be one that a `use … as` gives. A rename is about that one alone.
     let given = written.filter(|written| *written != name && !is_keyword(written) && can_be_hidden(kind));
     let is_about_given = found.is_rename() && given.is_some();
+    found.is_gone = !is_about_given && files.get(&file_of(&def)).is_some_and(|moved| moved.now.is_empty());
     let mut names: Vec<String> = if is_about_given { given.into_iter().collect() } else { std::iter::once(name).chain(given).collect() };
     // It can be given to another item since.
     let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| !ws.is_same_declaration(item, &def));
@@ -122,7 +123,7 @@ pub(super) fn now(
             found.add((file, &uri_of(file, world.ov), moved), kind, name, names)?;
         }
     }
-    Ok(found.value)
+    Ok(found)
 }
 
 /// The edits that a rename makes of a use: with the name of the field in front where the braces of a struct had only one name for both.

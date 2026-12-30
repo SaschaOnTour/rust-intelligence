@@ -137,6 +137,7 @@ pub mod feature_seed_unindexed_tests;
 pub mod format_name_tests;
 mod gated_dependency_tests;
 pub mod gated_tests;
+mod gone_files_tests;
 mod hierarchy_identity_tests;
 mod impl_choice_tests;
 pub mod inlay_shift_tests;

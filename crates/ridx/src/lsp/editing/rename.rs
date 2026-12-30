@@ -150,6 +150,10 @@ fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &Overlay
                     let decl_uri = path_to_uri(decl_str);
                     let decl_ov = overlay_mgr.get(decl_str);
                     if let Some(dov) = decl_ov {
+                        // A file that is gone, and with it the text that was indexed.
+                        if dov.text.is_empty() {
+                            return Err(LspError::declaration_moved());
+                        }
                         if dov.is_dirty() && dov.imports_changed_for(target_name) {
                             return Err(LspError::request_failed("Cannot rename symbol in file with modified imports; save document first"));
                         }
@@ -287,6 +291,8 @@ fn rename(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &Overlay
                         _ => {
                             if r.is_macro_expansion
                                 || span_covers_other_identifier(ref_ov.is_none().then_some(r_str), (r.span.start_line(), r.span.start_col(), r.span.end_line(), r.span.end_col()))
+                                // A file that is gone, and with it the text that was indexed.
+                                || ref_ov.is_some_and(|open| open.text.is_empty())
                             {
                                 continue;
                             }

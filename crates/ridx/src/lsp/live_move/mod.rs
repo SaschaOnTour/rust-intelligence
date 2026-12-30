@@ -50,6 +50,8 @@ struct Moved {
 #[derive(Default)]
 pub(crate) struct Moves {
     changed: BTreeSet<PathBuf>,
+    /// The files whose documents are gone from disk.
+    gone: BTreeSet<PathBuf>,
     sources: BTreeMap<PathBuf, Source>,
     clients: BTreeMap<PathBuf, Source>,
     deferred: BTreeSet<PathBuf>,
@@ -68,6 +70,12 @@ impl Moves {
         if self.sources.get(file).is_none_or(|src| src.doc.content_hash != hash) {
             self.changed.insert(file.to_owned());
         }
+    }
+
+    /// `gone`: the files whose documents do not count for the question of now.
+    pub fn set_gone(&mut self, gone: BTreeSet<PathBuf>) {
+        self.changed.extend(self.gone.symmetric_difference(&gone).cloned());
+        self.gone = gone;
     }
 
     // Coalesce notifications by path. Parse only a bounded batch on the request path.

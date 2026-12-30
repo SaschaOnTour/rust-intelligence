@@ -86,16 +86,22 @@ pub(super) fn of_unfinished(msg: &Value, mr: &MultiRootWorkspace, reindex: &Rein
     Some(response(&msg["id"], -32803, format!("the first index of {} is still being built", root.display()), data))
 }
 
-/// The `-32803` answer to `msg`, which waits for a version of a document, when the build of the unsaved text failed and none is to come: it
+/// The `-32803` answer to `msg`, which waits for a version of a document, when the build of the unsaved text failed and none is to come, or the file is gone: it
 /// would wait out its time for nothing (prod-code, m=29068).
 pub(super) fn of_failed_session(msg: &Value, mr: &MultiRootWorkspace, ov: &OverlayManager, reindex: &Reindexer, session: &SessionIndexer) -> Option<Value> {
-    let (file, min) = wanted(msg).filter(|_| msg["params"]["minVersion"].is_number())?;
+    // One that waits for the first index is held for any version. The client names the one that it wants.
+    let ((file, _), min) = wanted(msg).zip(msg["params"]["minVersion"].as_i64())?;
     // An edit that the client has still to send is built again.
-    ov.get(&file).filter(|open| i64::from(open.version) >= min)?;
+    let open = ov.get(&file).filter(|open| i64::from(open.version) >= min)?;
     let root = owning_root(mr, reindex, &file)?;
+    let answer = |error: &str| {
+        let data = json!({ "reason": "sessionFailed", "root": root.display().to_string(), "error": error });
+        Some(response(&msg["id"], -32803, format!("the unsaved text of {} was not compiled: {error}", root.display()), data))
+    };
+    if open.is_gone() {
+        return answer("the file of the document is gone from disk");
+    }
     let is_index_coming = reindex.status_of(&root).0 || reindex.brings_index(&root) || reindex.receiving_changes(Some(&root)) || reindex.queued_roots().contains(&root);
     let (is_building, error) = session.activity(&root);
-    let error = error.filter(|_| !is_building && !is_index_coming)?;
-    let data = json!({ "reason": "sessionFailed", "root": root.display().to_string(), "error": error });
-    Some(response(&msg["id"], -32803, format!("the unsaved text of {} was not compiled: {error}", root.display()), data))
+    answer(&error.filter(|_| !is_building && !is_index_coming)?)
 }

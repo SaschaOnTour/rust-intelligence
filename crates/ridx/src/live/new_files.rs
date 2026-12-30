@@ -49,6 +49,12 @@ pub(super) fn place_of(file: &Path) -> Option<(&Path, &str)> {
     Some((place.parent()?, place.file_stem()?.to_str()?))
 }
 
+/// The other file that the `mod` line of `file` can lead to: `src/made/mod.rs` for `src/made.rs`, and the other way round.
+pub(crate) fn other_place_of(file: &Path) -> Option<PathBuf> {
+    let (folder, name) = place_of(file)?;
+    Some(if file.ends_with("mod.rs") { folder.join(format!("{name}.rs")) } else { folder.join(name).join("mod.rs") })
+}
+
 /// The `mod` line of a module: the text that has it, and the byte of the name there. Each `#[cfg]` can have one.
 type Line = (Arc<CachedParsed>, Vec<u32>);
 
@@ -384,6 +390,9 @@ mod tests {
     fn a_file_has_its_place() {
         for (file, place) in [("src/made.rs", ("src", "made")), ("src/made/mod.rs", ("src", "made")), ("src/a/b.rs", ("src/a", "b"))] {
             assert_eq!(place_of(Path::new(file)), Some((Path::new(place.0), place.1)), "{file}");
+        }
+        for (one, other) in [("src/made.rs", "src/made/mod.rs"), ("src/my_mod.rs", "src/my_mod/mod.rs")] {
+            assert_eq!([one, other].map(|file| other_place_of(Path::new(file))), [other, one].map(|file| Some(PathBuf::from(file))));
         }
         for (file, folder) in [("tests/api.rs", Some("tests")), ("examples/demo/main.rs", Some("examples")), ("tests/common/mod.rs", None), ("src/bin/tool.rs", Some("src/bin"))] {
             assert_eq!(folder_of_target(Path::new(file)), folder.map(Path::new), "{file}");

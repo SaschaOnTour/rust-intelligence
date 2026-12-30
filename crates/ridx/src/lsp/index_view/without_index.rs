@@ -55,6 +55,10 @@ impl IndexView {
     pub(super) fn rename_in_texts(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>, is_made: bool) -> LspResult<Value> {
         let mut left = Left::default();
         let answer = self.all_uses(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
+        // The edits of the uses alone would leave the declaration with its old name.
+        if self.is_gone && self.declared.is_empty() {
+            return Err(LspError::declaration_moved());
+        }
         let answer = self.with_alternatives(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, &mut left)?;
         let mut answer = self.with_visibilities(msg, answer, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv })?;
         for (file, at) in modules_in(&answer, &mut world) {

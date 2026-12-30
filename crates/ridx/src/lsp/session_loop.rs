@@ -144,9 +144,9 @@ pub(crate) fn restore_libraries(session: &SessionIndexer, reindex: &super::reind
     });
 }
 
-/// Whether every buffer of `buffers` is still open as it was taken (the same opening).
+/// Whether every buffer of `buffers` is still open as it was taken (the same opening), and its file did not go meanwhile.
 fn still_open(buffers: &[Snapshot], ov: &crate::overlay::OverlayManager) -> bool {
-    buffers.iter().all(|b| ov.get(&b.key).is_some_and(|o| o.instance == b.instance))
+    buffers.iter().all(|b| ov.get(&b.key).is_some_and(|o| o.instance == b.instance && !o.is_gone()))
 }
 
 fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay::OverlayManager, root: &Path) -> bool {
@@ -167,7 +167,7 @@ fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay
 
 /// The open buffers under `root` whose text is not the file's on disk: every edited one, not only those changed since
 /// the last session index (that one compiled the others from their buffers too); and those as saved a request waits
-/// for the diagnostics of (`wanted`).
+/// for the diagnostics of (`wanted`). Not one that is gone from disk: a file that was moved would be there twice.
 fn edited_buffers(ov: &crate::overlay::OverlayManager, root: &Path, wanted: &dyn Fn(&Path) -> bool) -> Vec<Snapshot> {
     let mut out = Vec::new();
     for key in ov.open_file_paths() {
@@ -176,6 +176,9 @@ fn edited_buffers(ov: &crate::overlay::OverlayManager, root: &Path, wanted: &dyn
             continue;
         }
         let Some(o) = ov.get(&key) else { continue };
+        if o.is_gone() {
+            continue;
+        }
         if wanted(&path) || std::fs::read_to_string(&path).ok().as_deref() != Some(o.text.as_str()) {
             out.push(Snapshot { text: o.text.clone(), instance: o.instance, key, path });
         }
@@ -245,6 +248,22 @@ mod tests {
             by_link.open_with_provenance("file:///link.rs", &link.to_string_lossy(), 1, "x".into(), true);
             assert_eq!(edited_buffers(&by_link, &root, &|p| session.is_wanted(&root, p)).len(), 1);
         }
+    }
+
+    /// The compiler found the module of a file that was moved from `a.rs` to `a/mod.rs` at both places, and said so (`E0761`).
+    #[test]
+    fn test_a_saved_buffer_whose_file_is_gone_is_not_compiled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("a.rs").to_string_lossy().to_string();
+        std::fs::write(&path, "x").unwrap();
+        let mut ov = crate::overlay::OverlayManager::new();
+        ov.open_with_provenance("file:///a.rs", &path, 1, "x".into(), true);
+        std::fs::remove_file(&path).unwrap();
+        assert!(edited_buffers(&ov, &root, &|_| false).is_empty());
+        assert!(edited_buffers(&ov, &root, &|_| true).is_empty(), "asked about");
+        ov.update_document(&path, 2, "y".into());
+        assert_eq!(edited_buffers(&ov, &root, &|_| false).len(), 1, "not saved");
     }
 
     /// Review of 88fe53d0: a build of a buffer closed or opened again since is not installed.

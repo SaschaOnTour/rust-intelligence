@@ -11,7 +11,7 @@
 //! The uses of a name: references, highlights and rename. The index knows those in the indexed texts, new text is searched for more.
 
 use super::closed::add_changed;
-use super::found::Found;
+use super::found::{starts, Found};
 use super::given::{given, item_before, rename_new, Given};
 use super::givers::other_names;
 use super::in_library::highlights;
@@ -33,7 +33,7 @@ use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use ridx_syntax::SyntaxKind;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 impl IndexView {
@@ -144,7 +144,10 @@ impl IndexView {
         if is_unindexed && !is_known && is_nothing(&answer.value) {
             return self.uses_of_new(msg, &asked, (at, &text), answer.files, world, handler);
         }
-        now(msg, (&asked, at, &text), &question, ws, answer, &world, &mut self.in_macros)
+        let found = now(msg, (&asked, at, &text), &question, ws, answer, &world, &mut self.in_macros)?;
+        self.declared.extend(found.declared);
+        self.is_gone |= found.is_gone;
+        Ok(found.value)
     }
 
     /// The uses of an item that new text declares. The index has none.
@@ -207,6 +210,13 @@ impl IndexView {
         }
         if found.value["changes"].as_object().is_some_and(|changes| changes.is_empty()) {
             return known;
+        }
+        if let (Target::New(new), true) = (&target, found.is_rename()) {
+            let mut renamed = HashSet::new();
+            starts(&found.value, &asked.uri, &mut renamed);
+            if self.sources.has_uses_left(texts, (name, new), &renamed, world.conv) {
+                return Err(LspError::declaration_moved());
+            }
         }
         Ok(found.value)
     }

@@ -11,7 +11,7 @@
 //! Every answer for a moved declaration is projected from the same set of locations.
 use super::*;
 use crate::lsp::{
-    error::{LspError, LspResult, CONTENT_MODIFIED},
+    error::{LspError, LspResult},
     protocol::{lsp_completion_kind, lsp_symbol_kind, PositionConverter},
     MultiRootWorkspace,
 };
@@ -85,9 +85,7 @@ impl Moves {
         let Some((m, file, hit)) = self.selected(msg) else { return Ok(Value::Null) };
         let method = msg["method"].as_str().unwrap_or_default();
         match method {
-            "textDocument/rename" | "textDocument/prepareRename" | "ridx/safeDelete" => {
-                Err(LspError::new(CONTENT_MODIFIED, "The declaration moved. Retry the edit once the index covers the new files."))
-            }
+            "textDocument/rename" | "textDocument/prepareRename" | "ridx/safeDelete" => Err(LspError::declaration_moved()),
             "textDocument/hover" => Ok(json!({"contents":{"kind":"markdown","value":format!("```rust\n{}\n```",m.item.signature)},"range":file.range(hit.start,hit.end)})),
             "textDocument/references" | "textDocument/documentHighlight" | "textDocument/implementation" => {
                 let highlight = method == "textDocument/documentHighlight";

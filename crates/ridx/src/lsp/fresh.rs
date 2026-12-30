@@ -103,7 +103,9 @@ pub(super) fn unavailable(msg: &Value, cov: &Coverage) -> Option<Value> {
 impl Coverage<'_> {
     pub(super) fn needs_compile(&self, msg: &Value) -> Option<String> {
         let (file, min) = wanted(msg)?;
-        if waits_for_first_index(msg) || i64::from(self.ov.get(&file)?.version) < min {
+        let open = self.ov.get(&file)?;
+        // No session reads a file that is gone.
+        if waits_for_first_index(msg) || i64::from(open.version) < min || open.is_gone() {
             return None;
         }
         let pending = if is_diagnostic(msg) { (self.diagnostics)(&file) == Readiness::Pending } else { !self.is_covered(&file, min) };

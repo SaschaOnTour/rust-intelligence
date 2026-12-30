@@ -104,6 +104,10 @@ pub struct DocumentOverlay {
     pub text: String,
     pub compiled_text: Option<String>,
     pub disk_text: Option<String>,
+    /// The hash of the text that the file had when it was read last.
+    disk_hash: Option<u64>,
+    /// The hash of the last text that the document and its file had both.
+    saved_hash: Option<u64>,
     /// The index recorded no source hash for this file (a std or dependency source): its text on disk is what was
     /// indexed. A workspace file whose hash does not match is stale instead, and has no baseline.
     pub unhashed_source: bool,
@@ -120,6 +124,15 @@ pub struct DocumentOverlay {
     pub dirty_tracker: ridx_syntax::ty_infer::DirtyFileTracker,
     /// This opening of the document, never reused: a build of the buffer before a close is not of one opened again.
     pub instance: u64,
+}
+
+/// Whether `found`, the answer for the path of a source, says that no file is there: nothing, a folder, or a path through a file.
+pub(crate) fn has_no_file(found: &std::io::Result<std::fs::Metadata>) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match found {
+        Ok(meta) => !meta.is_file(),
+        Err(error) => matches!(error.kind(), NotFound | NotADirectory),
+    }
 }
 
 fn next_instance() -> u64 {
@@ -152,6 +165,8 @@ impl DocumentOverlay {
             text,
             compiled_text: None,
             disk_text: None,
+            disk_hash: None,
+            saved_hash: None,
             unhashed_source: false,
             line_starts: Vec::new(),
             symbols: Vec::new(),
@@ -184,7 +199,9 @@ impl DocumentOverlay {
             content_hash,
             text,
             compiled_text,
-            disk_text,
+            disk_text: None,
+            disk_hash: None,
+            saved_hash: None,
             unhashed_source: false,
             line_starts: Vec::new(),
             symbols: Vec::new(),
@@ -195,6 +212,7 @@ impl DocumentOverlay {
             dirty_tracker,
             instance: next_instance(),
         };
+        overlay.set_disk_text(disk_text);
         overlay.reparse();
         overlay
     }
@@ -217,7 +235,9 @@ impl DocumentOverlay {
             content_hash,
             text,
             compiled_text,
-            disk_text,
+            disk_text: None,
+            disk_hash: None,
+            saved_hash: None,
             unhashed_source: expected_hash.is_none(),
             line_starts: Vec::new(),
             symbols: Vec::new(),
@@ -228,6 +248,7 @@ impl DocumentOverlay {
             dirty_tracker,
             instance: next_instance(),
         };
+        overlay.set_disk_text(disk_text);
         overlay.reparse();
         overlay
     }
@@ -243,7 +264,27 @@ impl DocumentOverlay {
         self.version = version;
         self.content_hash = normalized_source_hash(text.as_bytes());
         self.text = text;
+        self.note_saved();
         self.reparse();
+    }
+
+    pub(crate) fn set_disk_text(&mut self, text: Option<String>) {
+        if let Some(text) = &text {
+            self.saw_on_disk(text);
+        }
+        self.disk_text = text;
+    }
+
+    /// The file was read, and has `text`. An editor can keep line ends and a byte order mark otherwise.
+    pub(crate) fn saw_on_disk(&mut self, text: &str) {
+        self.disk_hash = Some(if *text == self.text { self.content_hash } else { normalized_source_hash(text.as_bytes()) });
+        self.note_saved();
+    }
+
+    fn note_saved(&mut self) {
+        if self.disk_hash == Some(self.content_hash) {
+            self.saved_hash = self.disk_hash;
+        }
     }
 
     /// The version that the client knows this document by. A file that it does not have open has none.
@@ -261,6 +302,11 @@ impl DocumentOverlay {
     #[allow(dead_code)]
     pub fn is_synced_with_disk(&self) -> bool {
         self.disk_text.as_deref() == Some(&self.text)
+    }
+
+    /// Whether the file was deleted or moved on disk, and the buffer has nothing that was not saved.
+    pub fn is_gone(&self) -> bool {
+        self.saved_hash == Some(self.content_hash) && has_no_file(&std::fs::metadata(&self.file_path))
     }
 
     /// Advances the compiled index baseline when a newly built index is published.
@@ -327,6 +373,7 @@ impl DocumentOverlay {
             }
         }
         self.content_hash = normalized_source_hash(self.text.as_bytes());
+        self.note_saved();
         self.reparse();
     }
 

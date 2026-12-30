@@ -10,6 +10,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - Rename refuses partial edits when it finds an unedited macro input in the same file, a builder field without its matching struct field or a re-export that a macro expansion in another target may use.
 - Renaming a `macro_rules!` variable changes the matcher and uses in its arm. It leaves identically named modules and other arms alone. In `quote! { let x = 0; #x }`, references and rename now resolve `#x` at the macro call.
 - Macro variables named after Rust keywords, such as `$type`, `$fn` and `$self`, can be renamed. The special path root `$crate` stays unchanged.
+- An open file that another program moved or deleted no longer counts in the answers about other files. References listed the use in `src/caller.rs` beside the one in `src/caller/mod.rs`, a rename edited the file that was gone, and diagnostics of another edited file reported the module at both places (`E0761`). A document with unsaved text stays, and a file that is written again counts again. The client need not report the change. A rename that would miss the declaration or some of the uses, as that of a method, a field or a nested module in such a file, is refused with `-32801` until the index has the new file.
+- Go to definition finds an item whose file another program moved from `src/caller.rs` to `src/caller/mod.rs`, or back, before the index has the new file; until now it found nothing, which lasted as long as a syntax error anywhere in the crate. Methods, fields and other associated items are found once the index has the file. On `mod caller;` whose file was deleted it stays at that line. It led to `file:///src/caller.rs`, which is outside of the project.
 
 ## [0.7.1] - 2026-12-28
 

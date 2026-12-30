@@ -17,16 +17,19 @@ use super::names_left_out::{stamp, Stamp};
 use super::places::{byte_of, place, Place};
 use super::typed::{name_of, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of};
+use super::uses_left_out::Left;
 use super::without_index::name_to_look_for;
 use super::{byte_at, edited, Asked, Files, IndexView, World};
+use crate::live::new_files::other_place_of;
 use crate::lsp::editing::declared_files::has_word;
 use crate::lsp::in_threads::in_threads;
 use crate::lsp::is_new_file;
+use crate::lsp::navigation::handle_references;
 use crate::lsp::position_converter::{Moved, OnDisk, PositionConverter};
 use crate::overlay::OverlayManager;
 use ridx_format::{join_resolving_overlap, raw_names, WorkspaceIndex};
 use ridx_syntax::{use_leaves, SyntaxKind};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -78,6 +81,11 @@ impl Changed {
     /// The files that have another text now.
     pub fn files(&self) -> impl Iterator<Item = &String> {
         self.moved.iter().map(|(file, _)| file).chain(self.unknown.iter().map(|(file, _)| file))
+    }
+
+    /// Whether `file` took the place of one that is gone: `caller/mod.rs` that of `caller.rs`, or the other way round. The same `mod` line leads to both.
+    fn has_moved_to(&self, file: &str) -> bool {
+        other_place_of(Path::new(file)).is_some_and(|other| self.moved.iter().any(|(of, moved)| moved.now.is_empty() && Path::new(of) == other))
     }
 
     /// Whether the same files have the same texts in `other`.
@@ -173,7 +181,7 @@ fn new_targets(ws: &WorkspaceIndex, known: &[(String, u64)], conv: &mut Position
     files.filter(|file| file.extension().is_some_and(|extension| extension == "rs") && is_new(file)).collect()
 }
 
-fn has_name(text: &str, name: &str) -> bool {
+pub(super) fn has_name(text: &str, name: &str) -> bool {
     raw_names::places(text, name).next().is_some()
 }
 
@@ -203,6 +211,25 @@ impl IndexView {
         self.sources.look_again();
     }
 
+    /// The question about the uses of what `msg` asks for the definition of, where a file that was indexed is gone: another can declare it now.
+    pub(in crate::lsp) fn of_gone(&mut self, msg: &Value, world: World<'_>) -> Option<Value> {
+        self.sources.begin();
+        let ws = world.mr.find_workspace_for_path(Path::new(&Asked::of(msg).file))?;
+        self.sources.changed(ws, world.conv).moved.iter().any(|(_, moved)| moved.now.is_empty()).then(|| {
+            let mut msg = msg.clone();
+            msg["method"] = json!("textDocument/references");
+            msg
+        })
+    }
+
+    /// The one place where new text declares the item that `question` asks the uses of.
+    pub(in crate::lsp) fn declared_now(&mut self, question: &Value, world: World<'_>) -> Value {
+        let found = self.all_uses(question, world, &|msg, mr, ov, conv| Ok(handle_references(msg, mr.doc_ws(msg), ov, conv)), &mut Left::default());
+        let mut declared = std::mem::take(&mut self.declared);
+        declared.dedup();
+        found.ok().and(<[Value; 1]>::try_from(declared).ok()).map_or(Value::Null, |[place]| place)
+    }
+
     /// The files that are not open and have a name that `msg` is about in a text that the index does not have: those that were saved since, and new
     /// ones. They are to be open while the question is answered.
     pub(in crate::lsp) fn unread(&mut self, msg: &Value, world: World<'_>) -> Vec<String> {
@@ -222,8 +249,8 @@ impl IndexView {
         let mut found: BTreeSet<String> = named.map(|(file, _)| file).filter(is_closed).cloned().collect();
         for name in &names {
             let others = self.left_out.files(ws, &mut self.sources, name);
-            // Not a module for another platform.
-            let is_new = |file: &String| self.left_out.is_new(file) && is_new_file(ws, file, world.ov);
+            // Not a module for another platform. The line of one that was moved is indexed, too.
+            let is_new = |file: &String| self.left_out.is_new(file) && (changed.has_moved_to(file) || is_new_file(ws, file, world.ov));
             found.extend(others.into_iter().filter(|file| is_closed(&file) && is_new(file)));
         }
         // A line that nobody saved can lead to a file that the index does not have.

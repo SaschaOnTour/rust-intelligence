@@ -55,6 +55,7 @@ mod through_crates;
 mod twins;
 mod typed;
 mod uses;
+mod uses_left_behind;
 mod uses_left_out;
 mod uses_now;
 mod visibilities;
@@ -156,6 +157,9 @@ pub struct IndexView {
     sources: closed::Sources,
     in_macros: macro_bodies::NamesInMacros,
     left_out: names_left_out::NamesLeftOut,
+    /// Where new text declares the item that is asked about, and whether the file is gone that did.
+    declared: Vec<Value>,
+    is_gone: bool,
     /// What the client is to show the user, after the answer.
     messages: Vec<String>,
 }

@@ -13,10 +13,9 @@
 use super::editing::shorthand::Shorthands;
 use super::in_threads::in_threads;
 use crate::overlay::imports::ChangedImports;
-use crate::overlay::LineMap;
+use crate::overlay::{has_no_file, LineMap};
 use ridx_format::{is_source_of, WorkspaceIndex};
 use std::collections::{BTreeSet, HashMap};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -145,8 +144,8 @@ impl PositionConverter {
     /// The same, where the hash is known that the index has of `file`.
     pub(crate) fn on_disk_beside(&mut self, ws: &WorkspaceIndex, file: &str, recorded: u64) -> OnDisk {
         let meta = match std::fs::metadata(file) {
+            meta if has_no_file(&meta) => None,
             Ok(meta) => Some(meta),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
             // It is there, and cannot be read now.
             Err(_) => return OnDisk::Indexed,
         };
@@ -157,8 +156,9 @@ impl PositionConverter {
         }
         if meta.is_none() {
             self.invalidate(file);
-            let indexed = ws.source_snapshot(Some(std::path::Path::new(file)), recorded);
-            let gone = indexed.map_or(OnDisk::Indexed, |indexed| OnDisk::Moved(Arc::new(Moved::new(indexed, String::new()))));
+            // Without the text that was indexed too: no place in it is anywhere now.
+            let indexed = ws.source_snapshot(Some(std::path::Path::new(file)), recorded).unwrap_or_default();
+            let gone = OnDisk::Moved(Arc::new(Moved::new(indexed, String::new())));
             self.on_disk.insert(file.to_string(), (stamp, gone.clone()));
             return gone;
         }

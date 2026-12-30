@@ -156,6 +156,7 @@ pub fn dispatch_lsp_message<W: Write>(
         reload_changed_index(writer, lifecycle, mr, ov)?;
     }
 
+    lifecycle.closed_files.set_gone_aside(&msg, mr, ov);
     lifecycle.closed_files.open(&msg, mr, ov, &mut lifecycle.conv);
     if super::off_token::POSITION_METHODS.contains(&msg["method"].as_str().unwrap_or("")) {
         super::off_token::snap_to_word(&mut msg, ov, &mut lifecycle.conv);
@@ -289,7 +290,9 @@ pub fn dispatch_lsp_message<W: Write>(
             // and the client's refresh; a reload here would take the change from it.
             conv.clear();
             for change in msg["params"]["changes"].as_array().into_iter().flatten() {
-                conv.invalidate(&uri_to_path(change["uri"].as_str().unwrap_or_default()));
+                let file = uri_to_path(change["uri"].as_str().unwrap_or_default());
+                ov.look_at_disk(&file);
+                conv.invalidate(&file);
             }
             lifecycle.index_view.look_again();
             lifecycle.reindex.watched(&msg, mr, lifecycle.flycheck.clone());
@@ -304,8 +307,18 @@ pub fn dispatch_lsp_message<W: Write>(
             return Ok(true);
         }
 
-        "textDocument/definition" => Ok(handle_definition(&msg, mr.doc_ws(&msg), ov, conv)),
-        "textDocument/declaration" => Ok(handle_declaration(&msg, mr.doc_ws(&msg), ov, conv)),
+        "textDocument/definition" | "textDocument/declaration" => {
+            let find = if method == "textDocument/definition" { handle_definition } else { handle_declaration };
+            let found = find(&msg, mr.doc_ws(&msg), ov, conv);
+            // It can be in a file that took the place of the one that was indexed.
+            let question = if found.is_null() { lifecycle.index_view.of_gone(&msg, World { mr, ov, conv }) } else { None };
+            question.map_or(Ok(found), |question| {
+                lifecycle.closed_files.open(&question, mr, ov, conv);
+                let unread = lifecycle.index_view.unread(&question, World { mr, ov, conv });
+                lifecycle.closed_files.open_beside(unread, mr, ov, conv);
+                Ok(lifecycle.index_view.declared_now(&question, World { mr, ov, conv }))
+            })
+        }
         "textDocument/documentSymbol" => Ok(handle_document_symbol(&msg, ov, conv)),
         "workspaceSymbol/resolve" | "workspace/symbol/resolve" => Ok(handle_workspace_symbol_resolve(&msg, mr.all_workspaces(), conv)),
         "textDocument/hover" => handle_hover(&msg, mr.doc_ws(&msg), ov, conv),
@@ -340,6 +353,7 @@ pub fn dispatch_lsp_message<W: Write>(
         "codeAction/resolve" => handle_code_action_resolve(&msg, mr.resolve_code_action_ws(&msg), ov),
         "workspace/executeCommand" => {
             if let Some(res) = try_dispatch_apply_edits_command(&msg, ov, lifecycle, writer, &mut id)? {
+                lifecycle.closed_files.close(ov);
                 return Ok(res);
             }
             handle_execute_command(&msg, ov)

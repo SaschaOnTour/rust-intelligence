@@ -348,9 +348,24 @@ fn two_methods_in_the_same_moved_file_do_not_share_their_uses() {
     let mut server = Server::start(&project.root);
     let col = caller.lines().nth(3).unwrap().find("call").unwrap() as u32;
     let answer = project.answer(&mut server, "rename", "src/caller/mod.rs", (3, col));
-    let edits = &answer["result"]["changes"][project.uri("src/caller/mod.rs")];
-    assert_eq!(edits.as_array().map(Vec::len), Some(1), "{answer}");
-    assert_eq!(edits[0]["range"]["start"]["line"], 3);
+    let uri = project.uri("src/caller/mod.rs");
+    let edit = json!({"newText":"goal","range":{"start":{"line":3,"character":col},"end":{"line":3,"character":col+4}}});
+    assert_eq!(answer["result"]["changes"], json!({uri: [edit]}), "{answer}");
+}
+
+#[test]
+fn a_call_to_a_different_function_does_not_block_a_trait_method_rename() {
+    let _lock = lock_indexer_test();
+    let lib = "pub mod caller;\nmod other { pub fn call() -> u8 { 1 } }\npub fn inv() -> u8 {\n    caller::Has::call(&1u8)\n}\n";
+    let caller = "pub trait Has {\n    fn call(&self) -> u8 { 2 }\n}\nimpl Has for u8 {}\n";
+    let Some(project) = Project::with("ridx_trait_replaced", &[("src/lib.rs", lib), ("src/caller.rs", caller)]) else { return };
+    project.move_caller();
+    write(&project.root, "src/lib.rs", &lib.replace("caller::Has::call(&1u8)", "other::call()"));
+    let mut server = Server::start(&project.root);
+    let answer = project.answer(&mut server, "rename", "src/caller/mod.rs", (1, 7));
+    let uri = project.uri("src/caller/mod.rs");
+    let edit = json!({"newText":"goal","range":{"start":{"line":1,"character":7},"end":{"line":1,"character":11}}});
+    assert_eq!(answer["result"]["changes"], json!({uri:[edit]}), "{answer}");
 }
 
 #[test]

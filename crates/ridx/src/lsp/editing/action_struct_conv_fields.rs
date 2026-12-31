@@ -13,6 +13,7 @@
 use super::action_parse_decl::next_ident_token;
 use super::action_struct_conv_deref::tuple_index_start;
 use super::action_struct_conv_helpers::receiver_is_proven_owner;
+use super::action_struct_conv_named::coverage::owns_self;
 use ridx_format::raw_names;
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +47,7 @@ pub(crate) fn field_access_edits(
     reaches_struct: &dyn Fn(usize) -> bool,
 ) -> Option<Vec<RawEdit>> {
     let mb = masked_doc.as_bytes();
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
     let mut out = Vec::new();
     let mut d = mod_lo;
     while d + 1 < mod_hi {
@@ -74,9 +76,9 @@ pub(crate) fn field_access_edits(
                             Some(_) if tuple_index_start(&masked_doc[mod_lo..d]).is_some_and(|t| !reaches_struct(mod_lo + t)) => return None,
                             Some(_) => {}
                             None => {
-                                let in_impl = impl_spans.iter().any(|&(bo, bc)| d > bo && d < bc);
-                                if !receiver_is_proven_owner(masked_doc, mod_lo, d, in_impl, known_locals) {
-                                    return None;
+                                if !receiver_is_proven_owner(masked_doc, mod_lo, d, || owns_self(&tree, d, impl_spans), known_locals)? {
+                                    d = f_end;
+                                    continue;
                                 }
                             }
                         }

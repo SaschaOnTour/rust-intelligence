@@ -26,10 +26,11 @@ pub(super) fn is_named(kind: DefKind) -> bool {
 }
 
 impl WorkspaceIndex {
-    /// A change to a named field cannot rewrite a derive's generated code or the body of
-    /// a macro compiled by another target. Look up the field as each unit spells it.
-    pub fn macro_uses_fields(&self, file: &str, item: &LocationReferences<'_>, fields: &[&str]) -> bool {
-        let owners: HashSet<_> = self.resolved_reader_file_ids(file).into_iter().map(|(i, _)| i).chain(item.target_reader_idx).collect();
+    /// A derive on the struct itself runs again on the new fields. Other macros can still
+    /// name the old fields or call the old constructor. Look up each unit's spelling.
+    pub fn macro_uses_fields(&self, file: &str, header: std::ops::Range<(u32, u32)>, item: &LocationReferences<'_>, fields: &[&str]) -> bool {
+        let files = self.resolved_reader_file_ids(file);
+        let owners: HashSet<_> = files.iter().map(|&(i, _)| i).chain(item.target_reader_idx).collect();
         let units: HashSet<_> = owners.iter().map(|&i| self.readers[i].unit_key()).filter(|u| !u.is_empty()).chain(item.target_unit_key).collect();
         let full = self.complete_path(item.target_reader_idx, item.target_path);
         let mut paths: Vec<_> = fields.iter().map(|field| (format!("{full}::{field}"), DefKind::Field)).collect();
@@ -44,7 +45,9 @@ impl WorkspaceIndex {
             let uses = |path: &str, kind: DefKind| {
                 let same = |r: &crate::RefEntry| {
                     let unit = reader.get_str(r.target_unit_offset());
-                    r.kind == kind as u8 && (unit.is_empty() || units.contains(unit))
+                    let span = r.span();
+                    let here = header.contains(&(span.start_line(), span.start_col())) && (span.end_line(), span.end_col()) <= header.end && files.contains(&(i, span.file_id()));
+                    !here && r.kind == kind as u8 && (unit.is_empty() || units.contains(unit))
                 };
                 reader.names_in_macros_of(path).iter().any(same) || reader.references_by_macros(path).into_iter().any(same)
             };

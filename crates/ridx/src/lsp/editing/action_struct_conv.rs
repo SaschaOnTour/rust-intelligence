@@ -21,6 +21,7 @@ use super::action_struct_conv_helpers::{
     is_isolated_leaf_module, parse_named_fields_clean, receiver_is_proven_owner, skip_optional_turbofish, to_lsp_edits,
 };
 use super::action_struct_conv_index::{byte_to_line_col, field_name_bytes, indexed_field_refs, struct_name_byte, struct_ref_sites, FieldRefs};
+use super::action_struct_conv_named::coverage::owns_self;
 use super::action_struct_conv_outside::{convert_outside, doc_outside_edits, StructAt};
 use super::action_struct_conv_tuple_fields::{named_field_decl, parse_tuple_fields_clean};
 use ridx_format::{raw_names, WorkspaceIndex};
@@ -92,7 +93,8 @@ pub fn build_convert_to_tuple_struct(
             (field_refs, struct_refs.join().ok().flatten())
         });
         // A failed proof must block the text-only fallback as well.
-        if struct_refs.as_ref().is_some_and(|refs| ws.macro_uses_fields(file, refs, &names)) {
+        let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
+        if struct_refs.as_ref().is_some_and(|refs| ws.macro_uses_fields(file, header, refs, &names)) {
             return None;
         }
         match (field_refs, struct_refs) {
@@ -123,7 +125,7 @@ pub fn build_convert_to_tuple_struct(
         return None;
     }
 
-    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name);
+    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
     let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
@@ -152,6 +154,7 @@ pub fn build_convert_to_tuple_struct(
     raw_edits.push((name_end, *end_byte, decl));
 
     let reaches_struct = |at: usize| ws.is_some_and(|ws| super::action_struct_conv_deref::tuple_field_reaches_struct(ws, file, doc_text, starts, at, &item.name));
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
     let mut field_edits =
         field_access_edits(doc_text, masked_doc, (mod_lo, mod_hi), (item.decl_start_byte, *end_byte), &field_index, indexed.as_ref(), &impl_spans, &known_locals, &reaches_struct)?;
 
@@ -165,8 +168,7 @@ pub fn build_convert_to_tuple_struct(
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
             if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
                 let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                let in_impl = impl_spans.iter().any(|&(bo, bc)| i > bo && i < bc);
-                if (tok == item.name || (tok == "Self" && in_impl)) && !(i > 0 && mb[i - 1] == b'.') {
+                if (tok == item.name || (tok == "Self" && owns_self(&tree, i, &impl_spans) == Some(true))) && !(i > 0 && mb[i - 1] == b'.') {
                     let (_, after_tf) = skip_optional_turbofish(doc_text, masked_doc, tok_end);
                     let mut k = after_tf;
                     while k < mod_hi && mb[k].is_ascii_whitespace() {
@@ -237,7 +239,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
 
-    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name);
+    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
     let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
@@ -256,8 +258,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
             if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
                 let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                let in_impl = impl_spans.iter().any(|&(bo, bc)| i > bo && i < bc);
-                if (tok == item.name || (tok == "Self" && in_impl)) && !(i > 0 && mb[i - 1] == b'.') {
+                if (tok == item.name || (tok == "Self" && owns_self(&tree, i, &impl_spans) == Some(true))) && !(i > 0 && mb[i - 1] == b'.') {
                     let (_, after_tf) = skip_optional_turbofish(doc_text, masked_doc, tok_end);
                     let mut k = after_tf;
                     while k < mod_hi && mb[k].is_ascii_whitespace() {
@@ -301,11 +302,9 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
             if k > num_start && (k == mod_hi || !is_ident_byte(mb[k])) {
                 if let Ok(idx) = doc_text[num_start..k].parse::<usize>() {
                     if idx < fields.len() {
-                        let in_impl = impl_spans.iter().any(|&(bo, bc)| d > bo && d < bc);
-                        if !receiver_is_proven_owner(masked_doc, mod_lo, d, in_impl, &known_locals) {
-                            return None;
+                        if receiver_is_proven_owner(masked_doc, mod_lo, d, || owns_self(&tree, d, &impl_spans), &known_locals)? {
+                            raw_edits.push((num_start, k, format!("field{}", idx + 1)));
                         }
-                        raw_edits.push((num_start, k, format!("field{}", idx + 1)));
                         d = k;
                         continue;
                     }

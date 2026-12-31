@@ -64,6 +64,36 @@ fn a_constructor_rewrite_must_include_the_access_it_encloses() {
 }
 
 #[test]
+fn an_associated_type_is_not_a_nested_impl() {
+    let code = "struct Wrap(u8);\ntrait Go { type Wrap; }\nimpl Go for Wrap { type Wrap = u8; }";
+    let after = converted(code, None, None).unwrap();
+    assert!(after.contains("type Wrap = u8;") && after.contains("field1: u8"), "{after}");
+    assert_rustc_compiles(&after, "associated type named like the struct");
+}
+
+#[test]
+fn nested_impl_keeps_its_own_self_type_and_fields() {
+    let code = "fn run() {
+    struct Wrap(i64);
+    impl Wrap {
+        fn get(self) -> i64 {
+            struct Visitor(i64);
+            impl Visitor {
+                fn new(x: i64) -> Self { Self(x) }
+                fn read(self) -> i64 { self.0 }
+            }
+            Visitor::new(self.0).read()
+        }
+    }
+    let _ = Wrap(2).get();
+}";
+    let after = converted(code, None, None).unwrap();
+    assert!(after.contains("Visitor::new(self.field1)"), "{after}");
+    assert!(after.contains("Self(x)") && after.contains("{ self.0 }"), "{after}");
+    assert_rustc_compiles(&after, "nested impl");
+}
+
+#[test]
 fn a_qualified_variant_is_never_the_tuple_constructor() {
     let code = "struct Wrap(u8);\nenum Choice { Wrap(u8) }\nfn run() -> Choice { Choice::Wrap(1) }";
     assert!(converted(code, None, None).is_none(), "no indexed proof of the constructor");

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(super) mod cond_head;
-mod coverage;
+pub(super) mod coverage;
 pub(super) mod fields;
 
 /// A file the conversion edits: the document itself or another one.
@@ -170,6 +170,11 @@ pub fn build_convert_to_named_struct_indexed(
             let mb = m.as_bytes();
             let bo = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{'))?;
             let bc = skip_balanced(mb, bo, b'{', b'}')?;
+            if coverage::ambiguous_body(&m[bo..bc], &item.name) {
+                return None;
+            }
+            let nested = coverage::may_nest(&m[bo..bc]);
+            let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(src));
             let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
             for (p, _) in m[bo..bc].match_indices("Self").map(|(p, s)| (bo + p, s)) {
                 // `-> Self {` returns the type; its brace opens the body.
@@ -177,6 +182,9 @@ pub fn build_convert_to_named_struct_indexed(
                     continue;
                 }
                 let k = p + 4 + m[p + 4..].len() - m[p + 4..].trim_start().len();
+                if nested && !coverage::owns_self(&tree, p, &[(bo, bc)])? {
+                    continue;
+                }
                 match mb.get(k) {
                     Some(b'(') => w.ctors.push((p + 4, k)),
                     Some(b'{') => w.records.push(k),
@@ -255,13 +263,14 @@ pub fn build_convert_to_named_struct_indexed(
 /// `Convert to named struct`: through the index when it knows every reference, else within the struct's module.
 pub(crate) fn convert_to_named(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem, ws: &WorkspaceIndex, file: &str) -> Option<ConversionEdits> {
     // A visible named field needs a doc comment where the crate denies `missing_docs`; a tuple field does not.
-    if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), .. } = &item.kind {
+    if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), open_delim_byte, .. } = &item.kind {
         let fields = parse_tuple_fields_clean(raw)?;
         let (line, col) = byte_to_line_col(doc_text, starts, item.name_byte);
         if let Some(target) = ws.find_direct_references_at(file, line, col) {
             let numbers: Vec<_> = (0..fields.len()).map(|i| i.to_string()).collect();
             let names: Vec<_> = numbers.iter().map(String::as_str).collect();
-            if ws.macro_uses_fields(file, &target, &names) {
+            let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
+            if ws.macro_uses_fields(file, header, &target, &names) {
                 return None;
             }
         }

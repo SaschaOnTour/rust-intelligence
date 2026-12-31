@@ -16,10 +16,17 @@ use ridx_format::writer::{IndexWriter, PlaceInMacro, RawDefinition, RawReference
 use ridx_format::{DefKind, WorkspaceIndex, Written};
 
 fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
+    offer_at(body, field, target_unit, named, None)
+}
+
+fn offer_at(body: bool, field: &str, target_unit: &str, named: bool, local_derive: Option<&str>) -> bool {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("lib.rs");
     let path = file.to_str().unwrap();
-    let source = if named { "struct S(u8);\n" } else { "pub struct S { pub x: u8 }\n" };
+    let decl = if named { "struct S(u8);\n" } else { "pub struct S { pub x: u8 }\n" };
+    let src = format!("#[derive(Debug)]\n{decl}#[derive(Clone)]\nstruct Mirror;\n");
+    let source = src.as_str();
+    let line = 2;
     std::fs::write(path, source).unwrap();
     let other = tmp.path().join("test.rs");
     let code = if body { "macro_rules! read { ($p:expr) => { $p.x } }" } else { "#[derive(FromArgs)] struct Args;" };
@@ -30,7 +37,7 @@ fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
         if named && name == "x" {
             continue;
         }
-        let col = source.find(name).unwrap() as u32 + 1;
+        let col = decl.find(name).unwrap() as u32 + 1;
         writer.add_definition(RawDefinition {
             def_id: id,
             kind,
@@ -40,25 +47,28 @@ fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
             file: path.into(),
             path: full.into(),
             signature: None,
-            start_line: 1,
+            start_line: line,
             start_col: col,
-            end_line: 1,
+            end_line: line,
             end_col: col + 1,
         });
     }
-    let col = code.rfind(if body { "x" } else { "FromArgs" }).unwrap() as u32 + 1;
+    let (origin, at, col) = match local_derive {
+        Some(name) => (&file, if name == "Debug" { 1 } else { 3 }, 10),
+        None => (&other, 1, code.rfind(if body { "x" } else { "FromArgs" }).unwrap() as u32 + 1),
+    };
     let edge = RawReference {
-        file: other.to_string_lossy().into_owned(),
-        start_line: 1,
+        file: origin.to_string_lossy().into_owned(),
+        start_line: at,
         start_col: col,
-        end_line: 1,
-        end_col: col + if body { 1 } else { 8 },
+        end_line: at,
+        end_col: col + local_derive.map_or(if body { 1 } else { 8 }, |n| n.len() as u32),
         target_def_id: None,
         target_path: field.into(),
         target_file: Some(path.into()),
         target_unit: Some(target_unit.into()),
-        target_line: 1,
-        target_col: source
+        target_line: line,
+        target_col: decl
             .find(if !named {
                 "x"
             } else if field == "sample::S" {
@@ -85,11 +95,24 @@ fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
     let mut ov = OverlayManager::new();
     ov.open_document(&uri, path, 1, source.to_string());
     let title = if named { "Convert to named struct" } else { "Convert to tuple struct" };
-    query_deferred_and_resolve(&uri, 0, source.find('S').unwrap() as u32, &ws, &ov).iter().any(|(t, _)| t == title)
+    query_deferred_and_resolve(&uri, line - 1, decl.find('S').unwrap() as u32, &ws, &ov).iter().any(|(t, _)| t == title)
 }
 
 fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
     offer(body, field, target_unit, false)
+}
+
+#[test]
+fn the_structs_own_derive_follows_its_new_shape() {
+    assert!(offer_at(false, "sample::S::0", "unit", true, Some("Debug")));
+    assert!(offer_at(false, "sample::S", "unit", true, Some("Debug")));
+    assert!(offer_at(false, "sample::S::x", "unit", false, Some("Debug")));
+}
+
+#[test]
+fn a_derive_on_another_item_in_the_same_file_keeps_its_fields() {
+    assert!(!offer_at(false, "sample::S::0", "unit", true, Some("Clone")));
+    assert!(!offer_at(false, "sample::S::x", "unit", false, Some("Clone")));
 }
 
 #[test]

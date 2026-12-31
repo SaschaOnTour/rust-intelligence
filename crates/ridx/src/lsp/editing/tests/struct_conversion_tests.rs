@@ -29,6 +29,48 @@ const TUPLE: &str = "Convert to tuple struct";
 const NAMED: &str = "Convert to named struct";
 
 #[test]
+fn an_opaque_or_shadowing_nested_impl_does_not_borrow_the_outer_fields() {
+    let shadow = "struct S(u8);
+impl S {
+    fn get(self) -> u8 {
+        struct S(u8);
+        impl S { fn read(self) -> u8 { self.0 } }
+        self.0
+    }
+}";
+    assert!(conversion(shadow, NAMED).is_none());
+    let opaque = "macro_rules! pass { ($item:item) => { $item } }
+struct S(u8);
+impl S {
+    fn get(self) -> u8 {
+        struct Other(u8);
+        pass! { impl Other { fn read(self) -> u8 { self.0 } } }
+        self.0
+    }
+}";
+    assert!(conversion(opaque, NAMED).is_none());
+}
+
+#[test]
+fn nested_named_impl_keeps_its_constructor_and_field() {
+    let code = "struct S { x: u8 }
+impl S {
+    fn get(self) -> u8 {
+        struct Inner { x: u8 }
+        impl Inner {
+            fn new(x: u8) -> Self { Self { x } }
+            fn read(self) -> u8 { self.x }
+        }
+        Inner::new(self.x).read()
+    }
+}";
+    let out = conversion(code, TUPLE).unwrap();
+    assert!(out.contains("Inner::new(self.0)"), "{out}");
+    assert!(out.contains("Self { x }") && out.contains("{ self.x }"), "{out}");
+    assert_rustc_compiles(&out, "nested named impl");
+}
+
+#[test]
 fn conversion_calls_a_field_as_a_value() {
     let src = "struct S(fn(u8) -> u8);\nimpl S { fn apply(&self, x: u8) -> u8 { self.0(x) } }";
     let out = conversion(src, NAMED).unwrap();

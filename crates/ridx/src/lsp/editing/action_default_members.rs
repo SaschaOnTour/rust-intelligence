@@ -138,7 +138,7 @@ pub fn build_implement_default_members(
     let trait_shadowed = if resolved_trait.same_module { HashSet::new() } else { trait_shadowed_prelude(&resolved_trait.masked, resolved_trait.body_open) };
     let trait_module = resolved_trait.def_path.as_deref().and_then(|p| p.rsplit_once("::")).map(|(m, _)| m);
     let shadow_paths = shadowed_paths(&resolved_trait.masked, resolved_trait.body_open, &trait_shadowed, trait_module, &dest_crate);
-    let impl_sees = |t: &str| !std_trait && (doc_scope.contains(t) || hdr_heads.contains(t));
+    let impl_sees = |t: &str| !std_trait && doc_scope.contains(t) && super::action_default_shadow::imported_together(&masked_doc[mod_lo..mod_hi], simple_clean, t);
     let unshadow_scope: HashSet<String> = doc_scope.difference(&trait_shadowed).cloned().collect();
     allowed_idents.extend(shadow_paths.values().filter_map(|p| p.split("::").next()).map(str::to_string));
     // The trait's file is located among the index's units once for all its members.

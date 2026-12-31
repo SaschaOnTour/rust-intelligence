@@ -45,7 +45,7 @@ pub fn explicit_type_action(doc: &str, uri: &str, range: &Value, doc_version: Op
     let complete = binding_type_complete(ws, ov, &file, line0 + 1, name_start as u32 + 1)?;
     let ty = type_label::full_type(&complete)?;
     let at = doc.split_inclusive('\n').take(line0 as usize).map(str::len).sum::<usize>() + name_end;
-    if !nameable(&ty, doc, line0 as usize) || !names_the_items(&ty, &complete, ws, ov, (&file, at)) {
+    if !nameable(&ty, doc, line0 as usize) || !names_the_items(&ty, &complete, ws, ov, (&file, at), doc) {
         return None;
     }
     let edit = json!({ "range": { "start": { "line": line0, "character": name_end }, "end": { "line": line0, "character": name_end } }, "newText": format!(": {ty}") });
@@ -106,18 +106,43 @@ fn nameable(ty: &str, doc: &str, line0: usize) -> bool {
     })
 }
 
+/// A use of a derive macro does not put a type of that name in scope.
+fn derive_name(doc: &str, name: &str) -> bool {
+    if !doc.contains("derive") {
+        return false;
+    }
+    let tree = ridx_syntax::parse(doc);
+    let mut attrs = tree.descendants(tree.root()).filter(|&n| tree.kind(n) == ridx_syntax::SyntaxKind::Attr);
+    attrs.any(|attr| {
+        let text = super::action_parse::mask_comments_and_strings(tree.text(attr));
+        let mut attributes = raw_names::places(&text, "derive");
+        attributes.any(|at| {
+            let Some(list) = text[at.end..].trim_start().strip_prefix('(') else { return false };
+            let Some((list, _)) = list.split_once(')') else { return false };
+            list.split(',').any(|item| raw_names::is_token_of(item.trim(), name))
+        })
+    })
+}
+
 /// Whether the names of `ty`, written after the name of a binding that ends at the byte `at` of `file`, stand there for the
 /// items of the type, which `complete` has with their complete paths. Beside a `Config` of its own a file cannot write
 /// `Config` for `config::Config`, nor `Result<String, VarError>` below `type Result<T> = …`.
-fn names_the_items(ty: &str, complete: &str, ws: &WorkspaceIndex, ov: &OverlayManager, (file, at): (&str, usize)) -> bool {
+fn names_the_items(ty: &str, complete: &str, ws: &WorkspaceIndex, ov: &OverlayManager, (file, at): (&str, usize), doc: &str) -> bool {
     let written = format!(": {ty}");
-    let names: Vec<(u32, Vec<&str>)> =
-        words(&written).map(|(at, name)| (at as u32, words(complete).map(|(_, path)| path).filter(|p| p.ends_with(&format!("::{name}"))).collect())).collect();
-    let places: Vec<u32> = names.iter().map(|&(at, _)| at).collect();
+    let names: Vec<_> = words(&written).collect();
+    let places: Vec<u32> = names.iter().map(|&(at, _)| at as u32).collect();
     let targets = live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).name_targets_if_written(ws, file, at as u32, &written, &places, Some(ov));
-    // What the resolution of names does not tell, the text of the file has told.
-    let known = names.iter().zip(targets.unwrap_or_default()).filter_map(|((_, paths), target)| Some((paths, target?)));
-    known.into_iter().all(|(paths, target)| paths.iter().all(|path| is_the_item(&target, path, ws)))
+    let targets = targets.unwrap_or_default();
+    names.iter().enumerate().all(|(i, &(_, name))| {
+        let suffix = format!("::{name}");
+        let mut paths = words(complete).map(|(_, path)| path).filter(|p| p.ends_with(&suffix)).peekable();
+        let target = targets.get(i).and_then(Option::as_ref);
+        // Only fall back to a textual import if it cannot be the name of a derive alone.
+        if target.is_none_or(|t| t.indexed.is_none()) && paths.peek().is_some() && derive_name(doc, name) {
+            return false;
+        }
+        target.is_none_or(|t| paths.all(|path| is_the_item(t, path, ws)))
+    })
 }
 
 /// Whether `c` is part of a name or path of a type; the `#` is that of a `r#type`.
@@ -136,6 +161,9 @@ fn is_the_item(target: &NameTarget, path: &str, ws: &WorkspaceIndex) -> bool {
     let Some(def) = target.indexed.and_then(|(idx, number)| ws.definition_by_number(idx, number)) else {
         return recorded.is_none(); // typed since the index was built, both of them
     };
+    if def.kind == ridx_format::DefKind::Macro {
+        return false;
+    }
     let place = |d: &ResolvedDefinition<'_>| (d.file.to_string(), d.start_line, d.start_col);
     let full = ws.full_path(&def);
     match recorded {
@@ -224,6 +252,15 @@ mod tests {
         assert_eq!(untyped_let_name_end("    let x;"), None, "no initializer");
         assert_eq!(["let r#gen = 1;", "let mut r#type = 1;", "let r = 1;"].map(untyped_let_name_end), [Some(9), Some(14), Some(5)]);
         assert_eq!(untyped_let_name_end("let r#type: u8 = 1;"), None);
+    }
+
+    #[test]
+    fn derive_import_does_not_prove_a_short_type_exists() {
+        let doc = "use std::io;\nuse thiserror::Error;\n#[derive(Error, Debug)]\nstruct E;\nfn f() { let io = io::Error::other(\"bad\"); }";
+        let (temp, ws, ov, _) = crate::lsp::editing::tests::setup_test_editing();
+        let path = temp.join("src/error.rs");
+        assert!(!names_the_items("Error", "std::io::Error", &ws, &ov, (path.to_str().unwrap(), doc.find(" = io").unwrap()), doc));
+        assert!(nameable("Error", "use std::io::Error;\nfn f() {}", 1));
     }
 
     #[test]

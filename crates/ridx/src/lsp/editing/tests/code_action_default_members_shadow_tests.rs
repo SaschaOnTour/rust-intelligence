@@ -192,4 +192,6 @@ fn test_default_members_find_the_trait_name_after_the_impl_generics() {
     let at = trait_name_at(hdr, 0, hdr.len() - 1, "Write").unwrap();
     assert_eq!(&hdr[at - 5..at], "fmt::");
     assert_eq!(trait_name_at("impl io::Write for X where X: fmt::Write {", 0, 41, "Write"), Some(9));
+    let hdr = "impl 模块::Write for X {";
+    assert_eq!(trait_name_at(hdr, 0, hdr.len() - 1, "Write"), hdr.find("Write"));
 }

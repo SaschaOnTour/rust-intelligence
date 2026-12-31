@@ -19,6 +19,18 @@ use super::action_parse::is_ident_byte;
 use super::action_parse_decl::next_ident_token;
 use std::collections::{HashMap, HashSet};
 
+/// A local alias can stay bare if both names are explicitly imported from the same module.
+/// An unrelated Result declared at the destination is no evidence for it.
+pub(crate) fn imported_together(items: &str, trait_name: &str, name: &str) -> bool {
+    use super::action_default_use::find_imported_path_for;
+    let parent = |s: &str| {
+        let hit = find_imported_path_for(items, s)?;
+        let suffix = hit.suffix?;
+        Some((hit.root_crate, hit.is_local_rel, suffix.rsplit_once("::").map(|(p, _)| p.to_string())))
+    };
+    parent(name).is_some_and(|base| Some(base) == parent(trait_name))
+}
+
 /// The prelude names the module holding the trait body (opened at `body_open` of `masked`) defines or imports.
 pub(crate) fn trait_shadowed_prelude(masked: &str, body_open: usize) -> HashSet<String> {
     let (lo, hi) = enclosing_module_span(masked, body_open);
@@ -29,7 +41,9 @@ pub(crate) fn trait_shadowed_prelude(masked: &str, body_open: usize) -> HashSet<
 /// The path each shadowed name is written as from crate `dest_crate`, for the names the trait's module (`module`, its
 /// complete path) declares `pub` or re-exports with `pub use`; names reached by no known public path are left out.
 pub(crate) fn shadowed_paths(masked: &str, body_open: usize, shadowed: &HashSet<String>, module: Option<&str>, dest_crate: &str) -> HashMap<String, String> {
-    let Some(module) = module else { return HashMap::new() };
+    // Other crates may re-export a trait from a private module. For those, only use
+    // the paths that qualify_member_paths could verify through the index.
+    let Some(module) = module.filter(|m| matches!(m.split("::").next(), Some("std" | "core"))) else { return HashMap::new() };
     let (lo, hi) = enclosing_module_span(masked, body_open);
     let items = &masked[lo..hi];
     shadowed.iter().filter(|n| publicly_declared(items, n)).filter_map(|n| Some((n.clone(), path_from(dest_crate, "", &format!("{module}::{n}"))?))).collect()
@@ -106,8 +120,32 @@ pub(crate) fn bare_uses<'a>(masked: &'a str, pick: &dyn Fn(&str) -> bool) -> Vec
 /// `src` (masked as `masked`) with each bare shadowed name the impl does not see written as its path in `paths`.
 pub(crate) fn write_shadowed(src: &str, masked: &str, paths: &HashMap<String, String>, impl_sees: &dyn Fn(&str) -> bool) -> String {
     let mut out = src.to_string();
-    for (lo, hi, tok) in bare_uses(masked, &|t| paths.contains_key(t) && !impl_sees(t)).into_iter().rev() {
+    let uses = bare_uses(masked, &|t| paths.contains_key(t) && !impl_sees(t));
+    if uses.is_empty() {
+        return out;
+    }
+    let tree = ridx_syntax::parse(src);
+    // A parameter or local item of the same name precludes a textual substitution.
+    if tree.descendants(tree.root()).any(|id| tree.kind(id) == ridx_syntax::SyntaxKind::Name && paths.contains_key(ridx_syntax::sema_fn::norm_ident(tree.text(id)))) {
+        return out;
+    }
+    for (lo, hi, tok) in uses.into_iter().rev() {
         out.replace_range(lo..hi, &paths[tok]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_generics_and_unrelated_aliases_are_not_module_items() {
+        let paths = HashMap::from([("Result".to_string(), "std::io::Result".to_string())]);
+        let method = "fn make<Result>(r: Result) -> Result { r }";
+        assert_eq!(write_shadowed(method, method, &paths, &|_| false), method);
+        assert!(!imported_together("use a::Decoder; type Result = u16;", "Decoder", "Result"));
+        assert!(!imported_together("use a::Decoder; use b::Result;", "Decoder", "Result"));
+        assert!(imported_together("use crate::tokenizer::{Decoder, Result};", "Decoder", "Result"));
+    }
 }

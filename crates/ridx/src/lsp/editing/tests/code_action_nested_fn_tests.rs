@@ -110,3 +110,14 @@ fn test_nested_fn_with_impl_trait_params_or_used_in_an_attribute_stays() {
     assert!(updated.contains("let twice = |x: usize| -> usize"), "{updated}");
     assert_rustc_compiles(&updated, TITLE);
 }
+
+#[test]
+fn a_derive_can_use_an_item_declared_later() {
+    let (temp, ws, mut ov, _) = setup_test_editing();
+    let path = temp.join("src/default.rs");
+    let uri = format!("file://{}", path.display());
+    let src = "fn run() {\n    #[derive(FromArgs)]\n    struct Args { # [argh(option, default = \"fill()\")] s: String }\n    fn fill() -> String { String::new() }\n}";
+    ov.open_document(&uri, path.to_str().unwrap(), 1, src.to_string());
+    let acts = query_deferred_and_resolve(&uri, 3, 8, &ws, &ov);
+    assert!(!acts.iter().any(|(t, _)| t == TITLE));
+}

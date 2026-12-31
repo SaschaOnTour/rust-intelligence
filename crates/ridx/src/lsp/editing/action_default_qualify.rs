@@ -120,7 +120,8 @@ fn public_std_path(ws: &WorkspaceIndex, path: &str, dest_std: bool) -> Option<St
     }
     let tail = if segs.len() == 2 { segs[1].to_string() } else { format!("{}::{}", segs[1], segs[segs.len() - 1]) };
     let roots: &[&str] = if dest_std { &["std", "core"] } else { &["core"] };
-    roots.iter().map(|r| format!("{r}::{tail}")).find(|c| ws.find_definition_by_path(c).is_some_and(|d| d.path == c)).or_else(|| {
+    let mut public = roots.iter().filter(|&&r| r != "core" || !CORE_LACKS.contains(&segs[1])).map(|r| format!("{r}::{tail}"));
+    public.find(|c| ws.find_definition_by_path(c).is_some_and(|d| d.path == c)).or_else(|| {
         // `std::io` re-exports what `core::io` holds (`SeekFrom`): the index records the item at its definition only.
         (dest_std && segs[0] == "core" && segs.len() > 2 && segs[1] == "io").then(|| format!("std::{tail}"))
     })

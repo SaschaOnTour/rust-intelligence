@@ -6,6 +6,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Implement default members now looks up the trait named by the impl and keeps its return types, including `fmt::Result` and `io::Result`. Code actions also check for captures in derives, private constructor arguments, existing conversions in macros and names shared by types and attributes.
 - A rename no longer takes a minute when a test without an index uses the name many times. In syn, renaming the field `span` from `tests/test_expr.rs` took 73 seconds in 0.7.2.
 - Renaming an import alias such as `use … as test` leaves the `test` in `#[cfg(test)]`, `cfg!(test)` and lint attributes alone. Before, the edit turned the condition into another one and the tests were no longer built.
 - If the settings of a build replace a function with one of another crate, as in `#[cfg(feature = "colors")] pub use console::style;`, a rename of the function is refused. The code in use names the other one.

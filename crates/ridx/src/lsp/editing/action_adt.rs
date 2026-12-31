@@ -89,6 +89,9 @@ pub fn build_generate_new(doc_text: &str, masked_doc: &str, starts: &[usize], fi
     let unsized_params = collect_unsized_type_params(generics_src, where_src);
     let type_params: HashSet<String> = parse_generics_list(generics_src).into_iter().map(|g| g.name).collect();
     let (params_joined, ctor_expr) = build_struct_new_signature_and_body(fields_kind, &unsized_params, &type_params)?;
+    if !item.vis_prefix.is_empty() && super::action_constructor_visibility::exposes_private_type(doc_text, item, &params_joined, &type_params) {
+        return None;
+    }
 
     let indent = &item.indent;
     let vis = &item.vis_prefix;

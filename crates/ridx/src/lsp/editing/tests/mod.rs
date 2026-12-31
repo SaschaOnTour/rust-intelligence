@@ -23,6 +23,7 @@ mod code_action_nested_fn_tests;
 pub mod code_action_resolve_tests;
 pub mod code_action_struct_where_tests;
 pub mod code_action_tests;
+mod constructor_safety_tests;
 pub mod format_tests;
 pub mod formatting_unit_tests;
 pub mod ident_validation_tests;

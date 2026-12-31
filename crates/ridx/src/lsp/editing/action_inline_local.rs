@@ -75,7 +75,9 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
     }
     // A use inside an attribute (a derive helper's `default = "f()"`, an attribute macro's input) ends up in a
     // generated item, which cannot capture the closure (E0434).
-    if nested_cfg::name_in_attrs(doc_text, masked_doc, *bc, blk_close, &item.name) {
+    if nested_cfg::name_in_attrs(doc_text, masked_doc, blk_open + 1, item.first_attr_byte, &item.name)
+        || nested_cfg::name_in_attrs(doc_text, masked_doc, *bc, blk_close, &item.name)
+    {
         return None;
     }
 

@@ -87,14 +87,17 @@ pub(crate) fn name_in_attrs(text: &str, masked: &str, lo: usize, hi: usize, name
     let b = masked.as_bytes();
     let mut i = lo;
     while i + 1 < hi {
-        let open = match (b[i], b[i + 1], b.get(i + 2)) {
-            (b'#', b'[', _) => i + 1,
-            (b'#', b'!', Some(b'[')) => i + 2,
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
+        if b[i] != b'#' {
+            i += 1;
+            continue;
+        }
+        let rest = masked[i + 1..].trim_start();
+        let rest = rest.strip_prefix('!').unwrap_or(rest).trim_start();
+        if !rest.starts_with('[') {
+            i += 1;
+            continue;
+        }
+        let open = masked.len() - rest.len();
         // An attribute that cannot be delimited is taken as a use: decline rather than guess.
         let Some(end) = skip_balanced(b, open, b'[', b']') else { return true };
         if has_word(&text[open..end.min(text.len())], name) {

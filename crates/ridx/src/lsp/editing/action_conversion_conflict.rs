@@ -13,6 +13,50 @@
 use super::action_generics_sub::{parse_generics_list, GenKind};
 use super::action_parse::is_ident_byte;
 use super::action_parse_items::{contains_word, skip_balanced};
+use std::collections::{HashMap, HashSet};
+
+/// Follow forwarding macro calls back to every wrapper that can emit a conversion.
+pub(crate) fn from_macros(masked: &str) -> HashSet<&str> {
+    let mut found = HashSet::new();
+    if !masked.contains("macro_rules") {
+        return found;
+    }
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut work = Vec::new();
+    for word in ridx_format::raw_names::places(masked, "macro_rules") {
+        let Some(tail) = masked[word.end..].trim_start().strip_prefix('!') else { continue };
+        let Some((name, end)) = super::action_parse_decl::next_ident_token(masked, masked.len() - tail.len()) else { continue };
+        let open = masked.len() - masked[end..].trim_start().len();
+        let b = masked.as_bytes();
+        let close = match b.get(open) {
+            Some(b'{') => skip_balanced(b, open, b'{', b'}'),
+            Some(b'(') => skip_balanced(b, open, b'(', b')'),
+            Some(b'[') => skip_balanced(b, open, b'[', b']'),
+            _ => None,
+        };
+        let Some(close) = close else {
+            work.push(name);
+            continue;
+        };
+        let body = &masked[open..close];
+        if contains_word(body, "From") || contains_word(body, "TryFrom") {
+            work.push(name);
+        }
+        for (at, _) in body.match_indices('!') {
+            let before = body[..at].trim_end();
+            let start = ridx_format::raw_names::typed_start(before);
+            if start != before.len() && body[at + 1..].trim_start().starts_with(['(', '[', '{']) {
+                callers.entry(&before[start..]).or_default().push(name);
+            }
+        }
+    }
+    while let Some(name) = work.pop() {
+        if found.insert(name) {
+            work.extend(callers.remove(name).unwrap_or_default());
+        }
+    }
+    found
+}
 
 /// A type as the index names it, with every path cut to its last segment and whitespace dropped (`::std::sync::Arc<a::B>`
 /// → `Arc<B>`).

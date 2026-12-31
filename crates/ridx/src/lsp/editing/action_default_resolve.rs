@@ -162,7 +162,7 @@ fn trait_from_index(
 /// names `fmt::Write`, not the bound's trait.
 pub(crate) fn trait_name_at(masked: &str, header_start: usize, body_open: usize, simple: &str) -> Option<usize> {
     let b = masked.as_bytes();
-    let word_at = |p: usize, w: &str| masked[p..body_open].starts_with(w) && !is_ident_byte(b[p - 1]) && b.get(p + w.len()).is_none_or(|c| !is_ident_byte(*c));
+    let word_at = |p: usize, w: &str| b[p..body_open].starts_with(w.as_bytes()) && !is_ident_byte(b[p - 1]) && b.get(p + w.len()).is_none_or(|c| !is_ident_byte(*c));
     // Bracketed text (the impl's generics, the trait's arguments) never holds the trait's own name.
     let mut depth = 0i32;
     let mut found = None;

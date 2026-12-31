@@ -142,3 +142,24 @@ fn test_a_block_with_an_import_of_the_name_stays() {
     let out = run(&same.replace("std::fmt::Write::write_str(w, \"g\")", "std::fmt::Wri|te::write_str(w, \"g\")")).unwrap();
     assert!(out.ends_with("    use std::fmt::Write;\n    Write::write_str(w, \"g\").ok();\n}\n"), "{out}");
 }
+
+/// Two faults of 0.7.2 in published crates: schemars and anyhow, salsa and petgraph.
+#[test]
+fn test_a_path_of_a_macro_and_one_under_a_condition_stay() {
+    let body = "macro_rules! a {\n    () => { $crate::ty|pes::Row };\n}\n";
+    assert_eq!(run(body), None);
+    assert_eq!(run(&body.replace("ty|pes::Row", "types::R|ow")), None);
+    // The places beside it change, and that of the macro stays.
+    let both = run("macro_rules! a {\n    () => { $crate::types::Row };\n}\nfn f(_: crate::types::R|ow) {}\n").unwrap();
+    assert!(both.contains("$crate::types::Row") && both.contains("fn f(_: Row)"), "{both}");
+    for under in [
+        "#[cfg_attr(feature = \"a\", derive(std::has|h::Hash))]\nstruct Row;\n",
+        "#[cfg(feature = \"a\")]\nimpl std::has|h::Hash for Row {}\n",
+        "fn f() {\n    #[cfg(feature = \"a\")]\n    std::pro|cess::abort();\n}\n",
+    ] {
+        assert_eq!(run(under), None, "{under}");
+    }
+    // Another place without the condition needs the import anyway, and the condition of a module holds for its `use` too.
+    assert!(run("#[cfg(unix)]\nfn f(_: std::fs::Fi|le) {}\nfn g(_: std::fs::File) {}\n").is_some());
+    assert!(run("#[cfg(test)]\nmod tests {\n    fn f(_: std::fs::Fi|le) {}\n}\n").is_some());
+}

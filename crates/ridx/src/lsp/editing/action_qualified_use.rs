@@ -19,7 +19,7 @@
 //! Offered only where the result surely compiles: the path starts at a crate root (`std`, `core`, `alloc`, `crate`, a
 //! dependency) or at a module that the module has by its name (`shapes::area` below `mod shapes;`), names no associated
 //! item (no segment before the last is a type), carries no generic arguments and is no macro; the name it brings in is
-//! not already used unqualified in the module, nor imported from elsewhere.
+//! not already used unqualified in the module, nor imported from elsewhere, and a `cfg` does not decide about all of its places.
 
 use super::action_parse::{line_starts_of, mask_comments_and_strings, utf16_pos_to_byte};
 use super::action_raw_string::build_multi_edits_workspace_edit;
@@ -31,6 +31,7 @@ use crate::lsp::navigation::live_db_for;
 use crate::lsp::protocol::uri_to_path;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, WorkspaceIndex};
+use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree};
 use serde_json::{json, Value};
 use std::ops::Range;
 
@@ -101,7 +102,11 @@ pub(crate) fn qualified_use_edits(doc: &str, line0: u32, col: u32, crates_at: &C
     let mut is_crate = crates_at(&path[0], &places).into_iter();
     places.retain(|_| is_crate.next().unwrap_or(false));
     let ours: Vec<Range<usize>> = last_names.into_iter().filter(|(at, _)| places.contains(at)).map(|(at, name)| at..name.start).collect();
-    if !places.contains(&start) || name_in_use(&masked, name, &ours, &|at| sees_imports_of(&masked, module, module_of(at), name)) {
+    let tree = ridx_syntax::parse(doc);
+    if !places.contains(&start)
+        || places.iter().all(|&at| is_conditional(&tree, at))
+        || name_in_use(&masked, name, &ours, &|at| sees_imports_of(&masked, module, module_of(at), name))
+    {
         return None;
     }
     let mut edits: Vec<Value> =
@@ -119,6 +124,21 @@ pub(crate) fn qualified_use_edits(doc: &str, line0: u32, col: u32, crates_at: &C
     Some(edits)
 }
 
+/// Whether a `cfg` or a `cfg_attr` in the module decides about the code at the byte `at`: `serde::Serialize` in `#[cfg_attr(feature = "serde",
+/// derive(serde::Serialize))]`. A `use` at the top of the module would be there without that feature too, and the crate is not.
+fn is_conditional(tree: &SyntaxTree<'_>, at: usize) -> bool {
+    let node = tree.covering(at);
+    let around = std::iter::once(node).chain(tree.ancestors(node)).take_while(|&node| tree.kind(node) != K::Module);
+    let has_cfg = |attribute: NodeId| tree.tokens_of(attribute).iter().any(|token| matches!(token.text(tree.src), "cfg" | "cfg_attr"));
+    let is_so = |node: NodeId| match tree.kind(node) {
+        // Those of the file are true for the `use` as well.
+        K::SourceFile => false,
+        K::Attr => has_cfg(node),
+        _ => tree.children(node).any(|part| tree.kind(part) == K::Attr && has_cfg(part) && !tree.text(part).contains("cfg_attr")),
+    };
+    around.into_iter().any(is_so)
+}
+
 /// The path under the cursor that the assist imports, with the byte it starts at: its names, as the index spells them,
 /// through the cursor's one, or all of them when the cursor is on the first. `None` unless at least two remain.
 fn path_at(masked: &str, cursor: usize) -> Option<(usize, Vec<String>)> {
@@ -132,7 +152,8 @@ fn path_at(masked: &str, cursor: usize) -> Option<(usize, Vec<String>)> {
         names.insert(0, named(&segment));
         start = segment.start;
     }
-    if masked[..start].ends_with(['>', '.']) {
+    // `$crate::Name` in a macro is no path that a `use` can have.
+    if masked[..start].ends_with(['>', '.', '$']) {
         return None;
     }
     let mut end = token.end;
@@ -162,7 +183,8 @@ fn occurrences(masked: &str, path: &[String]) -> Vec<(usize, Range<usize>)> {
     let Some((first, rest)) = path.split_first() else { return Vec::new() };
     let whole = |first: Range<usize>| {
         let last = rest.iter().try_fold(first.clone(), |before, name| next_name(masked, before.end).filter(|next| raw_names::is_token_of(&masked[next.clone()], name)))?;
-        let is_whole = !masked[..first.start].ends_with("::") && !masked[last.end..].starts_with("::<") && !in_use_item(masked, first.start);
+        let is_whole =
+            !masked[..first.start].ends_with("::") && !masked[..first.start].ends_with('$') && !masked[last.end..].starts_with("::<") && !in_use_item(masked, first.start);
         is_whole.then_some((first.start, last))
     };
     raw_names::places(masked, first).filter_map(whole).collect()

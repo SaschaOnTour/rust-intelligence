@@ -26,7 +26,7 @@ pub(crate) fn paren_start(tree: &SyntaxTree<'_>, open: usize) -> Option<usize> {
     for node in tree.ancestors(call) {
         match tree.kind(node) {
             K::IfExpr | K::WhileExpr | K::ForExpr | K::MatchExpr => return Some(tree.range(call).start),
-            K::ArgList | K::ArrayExpr | K::TupleExpr | K::ParenExpr | K::BlockExpr | K::MatchArm | K::MatchGuard | K::RecordExpr => return None,
+            K::ArgList | K::ArrayExpr | K::TupleExpr | K::ParenExpr | K::BlockExpr | K::MatchArm | K::MatchGuard | K::RecordExpr | K::ReturnExpr => return None,
             K::IndexExpr if tree.children(node).next() != Some(child) => return None,
             _ => child = node,
         }

@@ -50,3 +50,17 @@ outer!(Wrapper);
     let other = src.replace("outer!(Wrapper);", "pub struct Other(u8); outer!(Other);");
     assert_rustc_compiles(&action(&other, "Generate single field `From`").unwrap(), "other wrapper");
 }
+
+#[test]
+fn a_field_from_helper_already_writes_the_conversion() {
+    const T: &str = "Generate single field `From`";
+    for src in [
+        "#[derive(Debug, Error)]\n#[error(transparent)]\nstruct Wrapper(#[from] std::io::Error);",
+        "#[derive(Debug, Error)]\nstruct Wrapper { #[ r#from ] source: std::io::Error }",
+        "#[derive(Debug, Error)]\nstruct Wrapper(#[cfg_attr(all(), cfg_attr(all(), from))] std::io::Error);",
+    ] {
+        assert!(action(src, T).is_none(), "{src}");
+    }
+    let harmless = "struct Wrapper { #[doc = \"from\"] #[doc(alias = \"from\")] source: std::io::Error }";
+    assert_rustc_compiles(&action(harmless, T).unwrap(), "harmless field attribute");
+}

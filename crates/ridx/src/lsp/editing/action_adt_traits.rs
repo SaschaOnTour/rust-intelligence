@@ -40,7 +40,7 @@ pub fn build_single_field_from(doc_text: &str, masked_doc: &str, starts: &[usize
     let (param_name, fty, ctor_expr) = match fields_kind {
         AdtFieldsKind::Named(raw) => {
             let mf = mask_comments_and_strings(raw);
-            if contains_word(&mf, "cfg") || contains_word(&mf, "cfg_attr") || mf.contains('$') {
+            if contains_word(&mf, "cfg") || contains_word(&mf, "cfg_attr") || mf.contains('$') || has_from_helper_attr(&mf) {
                 return None;
             }
             let entries: Vec<String> = split_top_level_commas(raw).into_iter().filter(|e| !e.trim().is_empty()).collect();
@@ -62,7 +62,7 @@ pub fn build_single_field_from(doc_text: &str, masked_doc: &str, starts: &[usize
         }
         AdtFieldsKind::Tuple(raw) => {
             let mf = mask_comments_and_strings(raw);
-            if contains_word(&mf, "cfg") || contains_word(&mf, "cfg_attr") || mf.contains('$') {
+            if contains_word(&mf, "cfg") || contains_word(&mf, "cfg_attr") || mf.contains('$') || has_from_helper_attr(&mf) {
                 return None;
             }
             let entries: Vec<String> = split_top_level_commas(raw).into_iter().filter(|e| !e.trim().is_empty()).collect();
@@ -289,6 +289,17 @@ fn doc_already_implements_or_derives_default(doc_text: &str, masked_doc: &str, b
     let sfx = format!("::{base_name}::default");
     let exact = format!("{base_name}::default");
     ws.exact_symbols_by_name("default").into_iter().any(|s| s.path == exact || s.path.ends_with(&sfx))
+}
+
+/// A field attribute headed by `from` (`#[from]`, `#[ r#from ]`) is a derive helper such as thiserror's, whose
+/// derive already writes `From` for the field type, so a second impl is `E0119`. `cfg_attr` fields (nested or not)
+/// are declined before this; other attributes, even with a `from` argument or string, are left alone.
+fn has_from_helper_attr(masked_fields: &str) -> bool {
+    masked_fields.match_indices("#[").any(|(at, _)| {
+        let head = masked_fields[at + 2..].trim_start();
+        let head = head.strip_prefix("r#").unwrap_or(head);
+        head.bytes().take_while(|&b| is_ident_byte(b)).count() == 4 && head.starts_with("from")
+    })
 }
 
 /// The value of a `PhantomData` field's type (`PhantomData<&'a ()>` → `PhantomData`, `core::marker::PhantomData<T>` →

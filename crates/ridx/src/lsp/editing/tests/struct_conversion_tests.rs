@@ -29,6 +29,73 @@ const TUPLE: &str = "Convert to tuple struct";
 const NAMED: &str = "Convert to named struct";
 
 #[test]
+fn an_opaque_or_shadowing_nested_impl_does_not_borrow_the_outer_fields() {
+    let shadow = "struct S(u8);
+impl S {
+    fn get(self) -> u8 {
+        struct S(u8);
+        impl S { fn read(self) -> u8 { self.0 } }
+        self.0
+    }
+}";
+    assert!(conversion(shadow, NAMED).is_none());
+    let opaque = "macro_rules! pass { ($item:item) => { $item } }
+struct S(u8);
+impl S {
+    fn get(self) -> u8 {
+        struct Other(u8);
+        pass! { impl Other { fn read(self) -> u8 { self.0 } } }
+        self.0
+    }
+}";
+    assert!(conversion(opaque, NAMED).is_none());
+}
+
+#[test]
+fn nested_named_impl_keeps_its_constructor_and_field() {
+    let code = "struct S { x: u8 }
+impl S {
+    fn get(self) -> u8 {
+        struct Inner { x: u8 }
+        impl Inner {
+            fn new(x: u8) -> Self { Self { x } }
+            fn read(self) -> u8 { self.x }
+        }
+        Inner::new(self.x).read()
+    }
+}";
+    let out = conversion(code, TUPLE).unwrap();
+    assert!(out.contains("Inner::new(self.0)"), "{out}");
+    assert!(out.contains("Self { x }") && out.contains("{ self.x }"), "{out}");
+    assert_rustc_compiles(&out, "nested named impl");
+}
+
+#[test]
+fn conversion_calls_a_field_as_a_value() {
+    let src = "struct S(fn(u8) -> u8);\nimpl S { fn apply(&self, x: u8) -> u8 { self.0(x) } }";
+    let out = conversion(src, NAMED).unwrap();
+    assert!(out.contains("(self.field1)(x)"), "{out}");
+    assert_rustc_compiles(&out, "function-valued field");
+    let commented = src.replace(".0(", ".0 /* call */ (");
+    assert_rustc_compiles(&conversion(&commented, NAMED).unwrap(), "comment after a callable field");
+}
+
+#[test]
+fn conversion_changes_numeric_labels_in_patterns_and_literals() {
+    let src = "struct S(u8, u8);\nfn copy(value: S) -> S { let S { 1: x, .. } = value; S { 1: x, 0: 0 } }";
+    let out = conversion(src, NAMED).unwrap();
+    assert!(out.contains("S { field2: x, .. }"), "{out}");
+    assert!(out.contains("S { field2: x, field1: 0 }"), "{out}");
+    assert_rustc_compiles(&out, "named tuple syntax");
+    let nested = "struct S(Option<Box<S>>);\nfn f() -> S { S(Some(Box::new(S { 0: None }))) }";
+    let out = conversion(nested, NAMED).unwrap();
+    assert!(out.contains("S { field1: None }"), "{out}");
+    assert_rustc_compiles(&out, "nested numeric label");
+    let pattern = "struct S(u8);\nfn f(values: Vec<S>) { for S { 0: x } in values { drop(x); } }";
+    assert_rustc_compiles(&conversion(pattern, NAMED).unwrap(), "numeric label in a for pattern");
+}
+
+#[test]
 fn fields_with_shape_dependent_attributes_stay_named() {
     for src in [
         "#[derive(Deserialize)]\nstruct S { #[serde(flatten)] rest: Map }",
@@ -95,4 +162,20 @@ fn tuple_arguments_keep_the_evaluation_order() {
     assert!(conversion(src, TUPLE).is_none());
     let src = "struct S { x: u8, y: u8 }\nfn f() -> S { S { y: 1, x: 2 } }";
     assert_rustc_compiles(&conversion(src, TUPLE).unwrap(), "reordered constants");
+}
+
+#[test]
+fn brace_literals_in_condition_heads_get_parentheses() {
+    let src = "#![deny(unused_parens)]\n#[derive(PartialEq, PartialOrd, Clone, Copy)]\nstruct S(u32, u32);\n\
+impl S {\n    fn small(self) -> bool { if self < Self(9, 0) { true } else { false } }\n}\n\
+pub fn f(v: S, o: Option<S>) -> u32 {\n    let mut n = u32::from(v.small());\n    if v >= S(1, 59) { n += 1; }\n\
+    while v < S(0, n) { n += 1; }\n    match S(2, 0) { S(a, _) if a > n => n += a, _ => {} }\n\
+    if (v > S(3, 0)) { n += 1; }\n    if v == crate::S(5, 5) && o.is_some() { n += 1; }\n\
+    if let S(a, _) = v { n += a; }\n    while let Some(S(a, _)) = o { n += a; break; }\n\
+    for S(a, b) in [v] { n += a + b; }\n    for x in [S(4, 0)] { n += u32::from(x == v); }\n    if [S(6, 0)].contains(&v) { n += 1; }\n    n\n}\n";
+    let out = conversion(src, NAMED).expect("conversion offered");
+    for head in ["if self < (Self {", "if v >= (S {", "while v < (S {", "match (S {", "if (v > S {", "if v == (crate::S {", "if let S {", "for S {", "for x in [S {", "if [S {"] {
+        assert!(out.contains(head), "{head}:\n{out}");
+    }
+    assert_rustc_compiles(&out, "struct literals in condition heads");
 }

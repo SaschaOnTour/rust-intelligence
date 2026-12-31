@@ -10,6 +10,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
+- Converting a tuple struct now writes `(self.field1)(x)` for a callable field and replaces numeric field names in patterns and literals. The action stays hidden when a macro supplies the constructor.
+- Struct conversions leave `Self` and `self` in a nested implementation of another type alone. A derive on the struct itself can now read fields that change shape.
 - Struct conversions now check field names supplied by derives and by macro bodies in other targets. They also skip Serde remote mirrors. "Generate single field From" skips fields marked `#[from]`, where a derive supplies the conversion already.
 - "Inline into all callers" is not offered when a caller has a variable, import or item with a name that the function takes from outside. The inlined body would have used that one. A `return` of a closure in the body stays a `return`.
 - "Inline into all callers" is not offered when a string names the function, as in `#[serde(default = "make")]`, or when a call stands in a macro definition or under another configuration. It writes the types of all parameters, and parentheses only where the block needs them.

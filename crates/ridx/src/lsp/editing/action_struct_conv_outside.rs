@@ -37,6 +37,8 @@ pub(crate) struct StructAt<'a> {
     pub ws: Option<&'a ridx_format::WorkspaceIndex>,
     /// Whether every field is private to the struct's module.
     pub private_fields: bool,
+    /// A rest pattern can match from another module without seeing the private fields.
+    pub restricted: bool,
 }
 
 /// The literals and patterns of the struct to rewrite in the converted document outside its module, as
@@ -78,7 +80,11 @@ pub(crate) fn convert_outside(
             if aliases(&doc_masked, b) {
                 return None;
             }
-            doc_literals.extend(shape_sites(at.doc, &doc_masked, b));
+            let sites = shape_sites(at.doc, &doc_masked, b)?;
+            if at.restricted && !sites.is_empty() {
+                return None;
+            }
+            doc_literals.extend(sites);
             continue;
         }
         let canon = canon?;
@@ -91,7 +97,11 @@ pub(crate) fn convert_outside(
         if aliases(m, b) && !harmless_alias(at, &doc_masked, m, b) {
             return None;
         }
-        literals.entry(canon).or_default().extend(shape_sites(&of.src, m, b));
+        let sites = shape_sites(&of.src, m, b)?;
+        if at.restricted && !sites.is_empty() {
+            return None;
+        }
+        literals.entry(canon).or_default().extend(sites);
     }
     let mut out = BTreeMap::new();
     for (path, of) in files {
@@ -263,7 +273,7 @@ pub(super) fn needs_field_name(masked: &str, field: usize) -> bool {
 }
 
 /// Whether byte `b` lies in the arguments of a macro call (`name!(..)`, `name![..]`, `name! {..}`).
-fn in_macro_call(masked: &str, b: usize) -> bool {
+pub(crate) fn in_macro_call(masked: &str, b: usize) -> bool {
     let mut at = b;
     while let Some(open) = enclosing_open(masked, at) {
         if masked[..open].trim_end().ends_with('!') {
@@ -287,31 +297,38 @@ pub(crate) fn is_impl_header(masked: &str, b: usize) -> bool {
 
 /// The literals or patterns to rewrite for the reference at `b`: itself when it builds or destructures the struct,
 /// or each `Self { .. }` in the impl it heads, as `(edit start, opening brace)`.
-fn shape_sites(src: &str, masked: &str, b: usize) -> Vec<(usize, usize)> {
+fn shape_sites(src: &str, masked: &str, b: usize) -> Option<Vec<(usize, usize)>> {
     let mb = masked.as_bytes();
     let name_end = raw_names::typed_at(masked, b).end;
     if is_impl_header(masked, b) {
-        let Some(bo) = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{')) else { return Vec::new() };
-        let Some(bc) = skip_balanced(mb, bo, b'{', b'}') else { return Vec::new() };
-        return self_literals(src, masked, bo + 1, bc - 1);
+        let bo = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{'))?;
+        let bc = skip_balanced(mb, bo, b'{', b'}')?;
+        if super::action_struct_conv_named::coverage::ambiguous_body(&masked[bo..bc], raw_names::of_token(&masked[b..name_end])) {
+            return None;
+        }
+        return Some(self_literals(src, masked, bo + 1, bc - 1));
     }
     let (_, after_tf) = skip_optional_turbofish(src, masked, name_end);
     let k = masked.len() - masked[after_tf..].trim_start().len();
     if mb.get(k) == Some(&b'{') && is_brace_struct_literal_or_pat(masked, 0, b, k, &[]) {
-        vec![(after_tf, k)]
+        Some(vec![(after_tf, k)])
     } else {
-        Vec::new()
+        Some(Vec::new())
     }
 }
 
 /// `Self { .. }` literals and patterns in the impl body `[lo, hi)`.
 fn self_literals(src: &str, masked: &str, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+    use super::action_struct_conv_named::coverage::{may_nest, owns_self};
     let mb = masked.as_bytes();
+    let nested = may_nest(&masked[lo..hi]);
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(src));
     let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     masked[lo..hi]
         .match_indices("Self")
         .map(|(p, _)| lo + p)
         .filter(|&p| !is_id(mb[p - 1]) && mb.get(p + 4).is_some_and(|&c| !is_id(c)) && !masked[..p].trim_end().ends_with("::"))
+        .filter(|&p| !nested || owns_self(&tree, p, &[(lo - 1, hi)]) == Some(true))
         .filter_map(|p| {
             let (_, after_tf) = skip_optional_turbofish(src, masked, p + 4);
             let k = after_tf + masked[after_tf..].len() - masked[after_tf..].trim_start().len();
@@ -334,13 +351,13 @@ mod tests {
     fn test_finds_literals_patterns_and_self_literals_of_impls() {
         let s = "fn f() -> Name { let n = Name { a: 1 }; let Name { a } = n; m::Name::<u8> { a } }\nimpl<T> Tr for Name<T> where T: Copy { fn g() -> Self { Self { a: 0 } } }";
         let at = |needle: &str, nth: usize| s.match_indices(needle).nth(nth).unwrap().0;
-        assert!(shape_sites(s, s, at("Name", 0)).is_empty(), "a return type is not a literal");
-        assert_eq!(shape_sites(s, s, at("Name", 1)), vec![(at("Name", 1) + 4, at("Name", 1) + 5)]);
-        assert_eq!(shape_sites(s, s, at("Name", 2)).len(), 1);
-        assert_eq!(shape_sites(s, s, at("Name", 3)), vec![(at("Name", 3) + 10, at("Name", 3) + 11)]);
+        assert!(shape_sites(s, s, at("Name", 0)).unwrap().is_empty(), "a return type is not a literal");
+        assert_eq!(shape_sites(s, s, at("Name", 1)).unwrap(), vec![(at("Name", 1) + 4, at("Name", 1) + 5)]);
+        assert_eq!(shape_sites(s, s, at("Name", 2)).unwrap().len(), 1);
+        assert_eq!(shape_sites(s, s, at("Name", 3)).unwrap(), vec![(at("Name", 3) + 10, at("Name", 3) + 11)]);
         let imp = at("Name", 4);
         assert!(is_impl_header(s, imp));
-        assert_eq!(shape_sites(s, s, imp), vec![(s.rfind("Self {").unwrap() + 4, s.rfind("Self {").unwrap() + 5)]);
+        assert_eq!(shape_sites(s, s, imp).unwrap(), vec![(s.rfind("Self {").unwrap() + 4, s.rfind("Self {").unwrap() + 5)]);
     }
 
     #[test]

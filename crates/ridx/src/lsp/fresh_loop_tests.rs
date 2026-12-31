@@ -368,6 +368,7 @@ fn test_a_held_pull_follows_its_file_to_a_new_workspace() {
     let ready = release_waiting(&mut l.gate, &mut out, &mut l.lifecycle, &mut l.mr, &mut l.ov, &l.session, &l.cancelled).unwrap();
     assert!(ready.is_empty() && !l.gate.waiting.is_empty(), "still held");
     assert!(l.session.is_wanted(&nested, &file), "the nested workspace compiles it now");
+    assert_eq!(super::super::dispatch::workspace_root_of(&l.mr, &l.lifecycle.reindex, &file), Some(nested.clone()));
     assert!(l.session.state_of(&nested).0, "a session of it is due");
 }
 

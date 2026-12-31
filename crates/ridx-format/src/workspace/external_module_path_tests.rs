@@ -163,8 +163,7 @@ fn readers_of(mut ids: Vec<(usize, u32)>) -> Vec<usize> {
 /// reader must not hide the literal one (step 1b used to return early).
 #[test]
 fn parent_spelling_does_not_hide_a_literal_absolute_spelling() {
-    let own = |_: &Path| STORED.to_string();
-    let (_dir, ws, base) = spelled(|b| [vec![own(b)], vec!["src/lib.rs".into()], vec![b.join("ws/shared/x.rs").to_str().unwrap().to_string()], vec!["src/lib.rs".into()]]);
+    let (_dir, ws, base) = spelled(|b| [vec![STORED.into()], vec!["src/lib.rs".into()], vec![b.join("ws/shared/x.rs").to_str().unwrap().to_string()], vec!["src/lib.rs".into()]]);
     let canonical = base.join("ws/shared/x.rs");
     let canonical = canonical.to_str().unwrap();
     assert_eq!(ws.reader_indices_for_file(canonical), vec![0, 2]);
@@ -186,4 +185,12 @@ fn parent_spellings_of_a_file_inside_another_package_are_all_readers() {
     assert_eq!(readers_of(union_of_queries(&ws, file)), vec![0, 1, 3]);
     // Another file of `a` is only `a`'s.
     assert_eq!(ws.reader_indices_for_file(base.join("ws/a/src/lib.rs").to_str().unwrap()), vec![0]);
+}
+
+#[test]
+fn parent_spelling_from_the_workspace_root_also_names_a_sibling() {
+    let (_dir, ws, base) = spelled(|_| [vec!["src/util.rs".into()], vec!["b/src/../../a/src/util.rs".into()], vec![], vec![]]);
+    let file = base.join("ws/a/src/util.rs");
+    assert_eq!(ws.reader_indices_for_file(file.to_str().unwrap()), vec![0, 1]);
+    assert_eq!(readers_of(ws.resolved_reader_file_ids(file.to_str().unwrap())), vec![0, 1]);
 }

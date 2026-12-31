@@ -197,7 +197,8 @@ fn build_session_index_with(driver: &Path, root: &Path, session_dir: &Path, buff
             let has = |file: &&PathBuf| out.owned.as_ref().map_or_else(|| unit.may_own(file), |owned| owned.contains(*file));
             compiled.add(unit, sources.iter().filter(has).cloned().collect(), told);
             match &out.checked {
-                Some(c) => report.checked.extend(c.iter().filter(|s| s.starts_with(root)).cloned()),
+                // A buffer reached through #[path] or include! can be outside this folder.
+                Some(c) => report.checked.extend(c.iter().filter(|s| s.starts_with(root) || sources.contains(*s)).cloned()),
                 None => report.unchecked.extend(owned()),
             }
             if out.untold {

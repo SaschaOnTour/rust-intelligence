@@ -274,7 +274,15 @@ fn diagnostics_of(
     reindex: &super::reindex::Reindexer,
     file: &str,
 ) -> Readiness {
-    owning_root(mr, reindex, file).map_or(Readiness::Pending, |root| readiness(fc, ov, file, &root))
+    if let Some(root) = owning_root(mr, reindex, file) {
+        if mr.roots().chain(reindex.roots().iter().map(PathBuf::as_path)).any(|r| r == root) {
+            return readiness(fc, ov, file, &root);
+        }
+    }
+    match ov.get(file) {
+        Some(open) if !mr.is_empty() => Readiness::Unavailable(open.version, "notInAnyCrate".into()),
+        _ => Readiness::Pending,
+    }
 }
 
 /// What `initialize` answers in `capabilities.experimental`: the `ridx/*` methods and request options this server
@@ -300,6 +308,9 @@ pub fn experimental_capabilities() -> Value {
 mod fresh_status;
 pub use fresh_status::status;
 
+#[cfg(test)]
+#[path = "external_owner_tests.rs"]
+mod external_owner_tests;
 #[cfg(test)]
 #[path = "fresh_loop_tests.rs"]
 mod index_failed_tests;

@@ -1,0 +1,144 @@
+/*
+ * rust-intelligence — Compiler-backed, mmap-indexed code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Independent roots which include the same source file without a common manifest.
+use super::failed_build_tests::{index_opts, write};
+use super::lsp_server::Server;
+use super::{lock_indexer_test, new_test_dir, EnvGuard, TestDir};
+use crate::indexer::{driver::find_driver_binary, orchestrate::try_run_indexing, session::build_session_index, IndexBuilder};
+use crate::lsp::protocol::path_to_uri;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const SHARED: &str = "pub fn take(x: u8) -> u8 { x }\n";
+const CALL: &str = "#[path = \"../../shared/x.rs\"] pub mod x;\npub fn f() -> u8 { x::take(1) }\n";
+
+fn packages(names: &[&str]) -> Option<(TestDir, PathBuf)> {
+    packages_with(names, |_| CALL)
+}
+
+fn packages_with(names: &[&str], source: impl Fn(&str) -> &'static str) -> Option<(TestDir, PathBuf)> {
+    let driver = find_driver_binary()?;
+    let dir = new_test_dir("ridx_shared_module");
+    let root = dir.0.canonicalize().unwrap();
+    write(&root, "shared/x.rs", SHARED);
+    for name in names {
+        let path = root.join(name);
+        write(&path, "Cargo.toml", &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+        write(&path, "src/lib.rs", source(name));
+        let mut opts = index_opts(&path, &root.join("cas"), &driver);
+        opts.builder = Some(IndexBuilder::Mitts);
+        try_run_indexing(opts).expect("index");
+    }
+    Some((dir, root))
+}
+
+fn uri(path: &Path) -> String {
+    path_to_uri(path.to_str().unwrap())
+}
+
+fn ask(s: &mut Server, method: &str, file: &str, line: u32, declaration: bool) -> Value {
+    let col = if line == 0 { 8 } else { CALL.lines().nth(1).unwrap().find("take").unwrap() as u32 + 1 };
+    s.send(json!({"method":format!("textDocument/{method}"), "params":{
+        "textDocument":{"uri":file},"position":{"line":line,"character":col},"context":{"includeDeclaration":declaration},"newName":"accept"
+    }}))
+}
+
+#[test]
+fn external_module_references_and_rename_follow_both_roots() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a", "b"]) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let shared = uri(&root.join("shared/x.rs"));
+    let a = uri(&root.join("a/src/lib.rs"));
+    let b = uri(&root.join("b/src/lib.rs"));
+    let one = ask(&mut s, "references", &shared, 0, true);
+    assert_eq!(one["result"].as_array().map(Vec::len), Some(2), "{one}");
+    let second = uri(&root.join("b"));
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"added":[{"name":"b","uri":second}],"removed":[]}}}));
+    s.open(&root.join("shared/x.rs"));
+    for (file, line) in [(&shared, 0), (&a, 1), (&b, 1)] {
+        for include in [true, false] {
+            let refs = ask(&mut s, "references", file, line, include);
+            let found = refs["result"].as_array().unwrap();
+            assert_eq!(found.len(), if include { 3 } else { 2 }, "{file} {refs}");
+            for path in [&a, &b] {
+                assert!(found.iter().any(|r| r["uri"] == *path), "{refs}");
+            }
+        }
+        let answer = ask(&mut s, "rename", file, line, true);
+        let changes = &answer["result"]["changes"];
+        for path in [&a, &b, &shared] {
+            assert_eq!(changes[path].as_array().map(Vec::len), Some(1), "{file} {answer}");
+            assert_eq!(changes[path][0]["newText"], "accept");
+        }
+    }
+    // A use in a new line still belongs to the second root.
+    s.open_with(&root.join("b/src/lib.rs"), &format!("// shifted\n{CALL}"));
+    let shifted = ask(&mut s, "rename", &a, 1, true);
+    assert_eq!(shifted["result"]["changes"][&b][0]["range"]["start"]["line"], 2, "{shifted}");
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[{"name":"b","uri":second}],"added":[]}}}));
+    let one = ask(&mut s, "references", &shared, 0, true);
+    assert_eq!(one["result"].as_array().map(Vec::len), Some(2), "{one}");
+}
+
+#[test]
+fn an_external_module_must_not_capture_another_roots_local_name() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a", "b"]) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let b = uri(&root.join("b"));
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"added":[{"name":"b","uri":b}],"removed":[]}}}));
+    let other = "pub fn take(x: u8) -> u8 { x + 1 }\n";
+    s.open_with(&root.join("b/src/lib.rs"), &format!("{CALL}{other}"));
+    let answer = ask(&mut s, "rename", &uri(&root.join("a/src/lib.rs")), 1, true);
+    let changes = &answer["result"]["changes"][uri(&root.join("b/src/lib.rs"))];
+    assert_eq!(changes.as_array().map(Vec::len), Some(1), "{answer}");
+    assert_eq!(changes[0]["range"]["start"]["line"], 1);
+}
+
+#[test]
+fn external_module_buffer_is_checked_by_its_crate() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a"]) else { return };
+    let _cache = EnvGuard::set("RIDX_CACHE_DIR", root.join("cas"));
+    let shared = root.join("shared/x.rs");
+    let a = root.join("a");
+    let buffers = [(shared.clone(), SHARED.replace("take", "accept")), (a.join("src/lib.rs"), CALL.replace("take", "accept"))];
+    let out = build_session_index(&a, &root.join("session"), &buffers).expect("compile the changed buffers");
+    assert!(out.report.checked.contains(&shared), "{:?}", out.report);
+    assert!(!out.report.messages.iter().any(|m| m["level"] == "error"), "{:?}", out.report);
+}
+
+#[test]
+fn external_module_rename_respects_a_conflict_in_the_other_crate() {
+    let _lock = lock_indexer_test();
+    let conflict = "#[path = \"../../shared/x.rs\"] pub mod x;\nuse x::take;\nfn accept() {}\npub fn g() -> u8 { take(2) }\n";
+    let Some((_dir, root)) = packages_with(&["a", "b"], |n| if n == "b" { conflict } else { CALL }) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let b = uri(&root.join("b"));
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"added":[{"name":"b","uri":b}],"removed":[]}}}));
+    let answer = ask(&mut s, "rename", &uri(&root.join("a/src/lib.rs")), 1, true);
+    assert!(answer.get("result").is_none() && answer["error"]["code"] == -32803, "{answer}");
+}
+
+#[test]
+fn external_module_included_as_source_reports_its_own_errors() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages_with(&["a"], |_| "include!(\"../../shared/x.rs\");\npub fn f() -> u8 { take(1) }\n") else { return };
+    let _cache = EnvGuard::set("RIDX_CACHE_DIR", root.join("cas"));
+    let shared = root.join("shared/x.rs");
+    let mut s = Server::start(&root.join("a"));
+    let refs = ask(&mut s, "references", &uri(&shared), 0, true);
+    assert_eq!(refs["result"].as_array().map(Vec::len), Some(2), "{refs}");
+    let buffers = [(shared.clone(), SHARED.replace("{ x }", "{ false }"))];
+    let out = build_session_index(&root.join("a"), &root.join("bad"), &buffers).expect("compile include");
+    assert!(out.report.messages.iter().any(|m| m["code"]["code"] == "E0308"), "{:?}", out.report);
+}

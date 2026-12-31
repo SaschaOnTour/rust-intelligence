@@ -26,6 +26,11 @@ configured for rust-analyzer can start it unchanged.
 
 - On `initialize`, every workspace folder that holds a Cargo workspace without an index is queued, and
   indexing starts on `initialized`.
+- For packages that share a Rust file through `#[path]` or `include!` but have no common Cargo workspace,
+  pass all the package roots in `workspaceFolders` to one server. You can add roots later with
+  `workspace/didChangeWorkspaceFolders`. Wait for each root's index before asking for references or a rename.
+  The server combines uses of the same declaration across loaded roots and refuses incompatible edits.
+  It cannot check callers in a package the client never opened. **available since 0.7.4**
 - While an index is built, the server reports work-done progress with a token starting `ridx-index-`
   (`begin`, `report` naming the roots, `end`). `end` means the **attempts ended**, not that a new index was
   loaded: a run that failed (an invalid `Cargo.toml`) ends it too and leaves the

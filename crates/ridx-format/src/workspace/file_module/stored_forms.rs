@@ -102,19 +102,21 @@ impl WorkspaceIndex {
         let root_rel = root_opt.filter(|_| in_root).and_then(relative_to);
         // A file outside the package that the package includes by `#[path = "../../shared/x.rs"]` is stored relative to the package
         // root with its `..` (`src/../../shared/x.rs`), found by the normalized form of that. Only a reader with such spellings looks.
-        let has_parents = !self.unit_match.is_valid_for_readers(&self.readers) || self.unit_match.reader_has_special(reader_idx);
-        let parents = root_opt.filter(|root| !in_root && has_parents && root.is_absolute()).and_then(|root| Some((Cow::Owned(relative_with_parents(p, root)?), root)));
+        let parents = root_opt
+            .filter(|root| !in_root && root.is_absolute() && self.unit_match.reader_has_special(reader_idx))
+            .and_then(|root| Some((Cow::Owned(relative_with_parents(p, root)?), root)));
         [ws_rel, root_rel, parents]
     }
 
     /// The readers of the workspace packages that store the absolute `p` by a `..` spelling out of their own directory, found by a
     /// table lookup per reader that has such spellings, never by a scan of the files of a reader.
     pub(in crate::workspace) fn parent_spelling_readers(&self, p: &Path) -> Vec<usize> {
+        let Some(readers) = p.file_name().and_then(|name| self.unit_match.parent_files.get(name)) else { return Vec::new() };
         if !p.is_absolute() || !self.unit_match.is_valid_for_readers(&self.readers) {
             return Vec::new();
         }
         let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
-        (0..self.readers.len()).filter(|&i| self.unit_match.reader_has_special(i) && !self.is_reader_dependency(i) && self.lexical_file_id(i, p, p_clean).is_some()).collect()
+        readers.iter().copied().filter(|&i| !self.is_reader_dependency(i) && self.lexical_file_id(i, p, p_clean).is_some()).collect()
     }
 
     /// `found`, when a reader of it compiles `file_path`, plus the readers that reach the absolute `abs` (or its resolved `canon`) by a `..` spelling out of their own
@@ -122,19 +124,24 @@ impl WorkspaceIndex {
     /// stores such a spelling: the file system is not asked then.
     pub(super) fn with_parent_spellings(&self, mut found: Vec<usize>, file_path: &str, abs: Option<&Path>, canon: Option<&Path>) -> Vec<usize> {
         let Some(abs) = abs.filter(|a| a.is_absolute()) else { return found };
+        if self.unit_match.parent_files.is_empty() {
+            return found;
+        }
+        let canonical = canon.map(Path::to_path_buf).unwrap_or_else(|| canonicalize_cached(abs));
+        let mut others = self.parent_spelling_readers(abs);
+        if canonical != abs {
+            others.extend(self.parent_spelling_readers(&canonical));
+        }
+        if others.is_empty() {
+            return found;
+        }
         // A reader that only hashes the file (empty file table) is kept by `or_includers` as the owner over the includers.
         if !found.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some()) {
             return found;
         }
-        if !self.unit_match.is_valid_for_readers(&self.readers) || !(0..self.readers.len()).any(|i| self.unit_match.reader_has_special(i) && !self.is_reader_dependency(i)) {
-            return found;
-        }
-        let canonical = canon.map(Path::to_path_buf).unwrap_or_else(|| canonicalize_cached(abs));
-        for q in [abs, canonical.as_path()] {
-            for i in self.parent_spelling_readers(q) {
-                if !found.contains(&i) {
-                    found.push(i);
-                }
+        for i in others {
+            if !found.contains(&i) {
+                found.push(i);
             }
         }
         found
@@ -161,7 +168,8 @@ impl WorkspaceIndex {
     /// costs no file system call after the first.
     pub(crate) fn lexical_file_id<'p>(&self, reader_idx: usize, p: &'p Path, p_clean: bool) -> Option<(u32, Cow<'p, str>)> {
         let (reader, file) = (self.readers.get(reader_idx)?, p.to_str()?);
-        let mut forms = std::iter::once((Cow::Borrowed(file), None)).chain(self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().map(|(s, base)| (s, Some(base))));
+        let mut forms =
+            std::iter::once((Cow::Borrowed(file), None)).chain(self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().map(|(s, base)| (s, Some(base))));
         let (fid, spelling, base) = forms.find_map(|(s, base)| self.reader_find_file_id(reader_idx, &s).map(|fid| (fid, s, base)))?;
         let stored = Path::new(reader.get_file(fid));
         if stored.components().any(|c| c == Component::ParentDir) {

@@ -269,7 +269,8 @@ fn test_did_change_workspace_folders_routing_switches_after_removal() {
     });
     mr.handle_did_change_workspace_folders(&event);
 
-    assert_eq!(mr.find_workspace_for_path(&target_file).unwrap().readers()[0].crate_name(), "rt1");
+    assert!(mr.find_workspace_for_path(&target_file).is_none(), "removing a folder must not route its files to the other crate");
+    assert_eq!(mr.find_workspace_for_path(&ts1.dir.join("src/lib.rs")).unwrap().readers()[0].crate_name(), "rt1");
 }
 
 #[test]

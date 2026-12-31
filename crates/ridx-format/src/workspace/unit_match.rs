@@ -44,6 +44,8 @@ pub struct UnitMatchIndex {
     pub(crate) file_to_readers: HashMap<String, Vec<(usize, u32)>>,
     /// Stored spellings with `.`, `..`, `//` or a `/` at the end by their lexical reading (`crates/core/src/../../../src/a.rs` as `src/a.rs`).
     pub(crate) dotted_files: HashMap<String, Vec<(usize, u32)>>,
+    /// Candidate readers for files reached by `..`. The lookup still checks the whole path.
+    pub(crate) parent_files: HashMap<std::ffi::OsString, Vec<usize>>,
     reader_has_special_files: Vec<bool>,
     /// Which readers have a `\\` in a stored spelling. On Windows it separates directories too.
     reader_has_backslashes: Vec<bool>,
@@ -94,6 +96,7 @@ impl UnitMatchIndex {
         let mut crate_to_readers: HashMap<String, Vec<usize>> = HashMap::new();
         let mut file_to_readers: HashMap<String, Vec<(usize, u32)>> = HashMap::with_capacity(readers.len() * 2);
         let mut dotted_files: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
+        let mut parent_files: HashMap<std::ffi::OsString, Vec<usize>> = HashMap::new();
         let mut reader_has_special_files: Vec<bool> = Vec::with_capacity(readers.len());
         let mut reader_has_backslashes: Vec<bool> = Vec::with_capacity(readers.len());
         let mut defs_by_pos: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(readers.len());
@@ -129,7 +132,14 @@ impl UnitMatchIndex {
                 // The search through all files takes a `.` at the start for a part of the path.
                 let is_other = f.contains("..") || !f.starts_with("./") && (f.contains("/.") || f.contains("//") || f.ends_with('/'));
                 if is_other {
-                    dotted_files.entry(crate::paths::normalize_path(std::path::Path::new(clean)).to_string_lossy().into_owned()).or_default().push((j, fid));
+                    let normalized = crate::paths::normalize_path(std::path::Path::new(clean));
+                    if let Some(name) = normalized.file_name().filter(|_| f.contains("..")) {
+                        let readers = parent_files.entry(name.to_owned()).or_default();
+                        if readers.last() != Some(&j) {
+                            readers.push(j);
+                        }
+                    }
+                    dotted_files.entry(normalized.to_string_lossy().into_owned()).or_default().push((j, fid));
                 }
                 let vec = file_to_readers.entry(clean.to_string()).or_default();
                 if vec.last().is_none_or(|&(last_r, _)| last_r != j) {
@@ -175,6 +185,7 @@ impl UnitMatchIndex {
             crate_to_readers,
             file_to_readers,
             dotted_files,
+            parent_files,
             reader_has_special_files,
             reader_has_backslashes,
             defs_by_pos,

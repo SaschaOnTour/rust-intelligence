@@ -122,5 +122,9 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
     assert_eq!(cname, Some("ws_crate"), "crate name for 'src/lib.rs' must be ws_crate");
 
     let target_1 = workspace.target_file_for_reader(1, "src/lib.rs");
-    assert_eq!(target_1.as_deref().map(|t| t.replace('\\', "/")).as_deref(), Some(format!("{DRIVE}/workspace/src/lib.rs").as_str()), "ws_crate must resolve 'src/lib.rs' to workspace-anchored path");
+    assert_eq!(
+        target_1.as_deref().map(|t| t.replace('\\', "/")).as_deref(),
+        Some(format!("{DRIVE}/workspace/src/lib.rs").as_str()),
+        "ws_crate must resolve 'src/lib.rs' to workspace-anchored path"
+    );
 }

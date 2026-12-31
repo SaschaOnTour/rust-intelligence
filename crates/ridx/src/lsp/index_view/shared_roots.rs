@@ -1,0 +1,169 @@
+/*
+ * rust-intelligence — Compiler-backed, mmap-indexed code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! A module included by independent Cargo roots is a separate item in each index.
+//! Start at the declaration, even when the first request was at a call in just one crate.
+
+use super::{about, canonicalize_cached, path_to_uri, uri_to_path, Asked, IndexView, LspResult, MultiRootWorkspace, OverlayManager, PositionConverter, World};
+use crate::lsp::editing::rename_alias_mod::build_workspace_edit_json;
+use crate::lsp::error::LspError;
+use ridx_format::{DefKind, WorkspaceIndex};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+struct Anchor {
+    file: PathBuf,
+    line: u32,
+    col: u32,
+    name: String,
+    kind: DefKind,
+}
+
+impl Anchor {
+    fn at(msg: &Value, ws: &WorkspaceIndex, ov: &OverlayManager, conv: &mut PositionConverter) -> Option<Self> {
+        let asked = Asked::of(msg);
+        let (line, column) = asked.at?;
+        let line = line.checked_add(1)?;
+        let (line, col) = if let Some(open) = ov.get(&asked.file) {
+            let col = open.utf16_col_to_char_col(line, column);
+            if open.is_dirty() {
+                open.map_live_to_compiled(line, col)?
+            } else {
+                (line, col)
+            }
+        } else {
+            (line, conv.utf16_col_to_char_col(&asked.file, line, column))
+        };
+        let d = ws.find_definition_at(&asked.file, line, col)?;
+        let file = canonicalize_cached(&d.resolved_path());
+        Some(Self { file, line: d.start_line, col: d.start_col, name: d.name.to_owned(), kind: d.kind })
+    }
+
+    fn matches(&self, ws: &WorkspaceIndex) -> bool {
+        let Some(file) = self.file.to_str() else { return false };
+        ws.find_definition_at(file, self.line, self.col).is_some_and(|d| {
+            d.name == self.name && d.kind == self.kind && (d.start_line, d.start_col) == (self.line, self.col) && canonicalize_cached(&d.resolved_path()) == self.file
+        })
+    }
+
+    fn question(&self, msg: &Value, ov: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
+        let file = self.file.to_str()?;
+        let (uri, line, col) = if let Some(open) = ov.get(file) {
+            let (l, c) = if open.is_dirty() { open.map_compiled_to_live(self.line, self.col)? } else { (self.line, self.col) };
+            (open.uri.clone(), l, open.char_col_to_utf16_col(l, c))
+        } else {
+            (path_to_uri(file), self.line, conv.char_col_to_utf16_col(file, self.line, self.col))
+        };
+        Some(about(msg, &uri, (line.checked_sub(1)?, col)))
+    }
+}
+
+fn incomplete() -> LspError {
+    LspError::request_failed("Cannot rename a shared source: the open workspaces do not agree on every edit".to_string())
+}
+
+fn path(uri: &str) -> PathBuf {
+    canonicalize_cached(Path::new(&uri_to_path(uri)))
+}
+
+fn merge_locations(answers: Vec<(usize, Value)>) -> Value {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, answer) in answers {
+        for loc in answer.as_array().into_iter().flatten() {
+            let Some(uri) = loc["uri"].as_str() else { continue };
+            if seen.insert((path(uri), super::place(&loc["range"]["start"]), super::place(&loc["range"]["end"]))) {
+                out.push(loc.clone());
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+/// If two compilations need different edits to one source, neither edit is safe.
+fn merge_edits(mr: &MultiRootWorkspace, ov: &OverlayManager, mut answers: Vec<(usize, Value)>) -> LspResult<Value> {
+    let mut files = HashMap::<PathBuf, (String, Vec<Value>, BTreeSet<usize>)>::new();
+    for (index, answer) in &answers {
+        let Some(changes) = answer["changes"].as_object() else {
+            // A file move cannot be combined with another root's resource operations.
+            let shared = answer["documentChanges"].as_array().into_iter().flatten().any(|edit| {
+                [edit["textDocument"]["uri"].as_str(), edit["oldUri"].as_str()].into_iter().flatten().any(|uri| mr.owners(&path(uri)).any(|(other, _, _)| other != *index))
+            });
+            return if answers.len() == 1 && !shared { Ok(answer.clone()) } else { Err(incomplete()) };
+        };
+        for (uri, edits) in changes {
+            let edits = edits.as_array().ok_or_else(incomplete)?;
+            let (_, known, owners) = files.entry(path(uri)).or_insert_with(|| (uri.clone(), edits.clone(), BTreeSet::new()));
+            if known.len() != edits.len() || (known != edits && !edits.iter().all(|e| known.contains(e))) {
+                return Err(incomplete());
+            }
+            owners.insert(*index);
+        }
+    }
+    for (file, (_, _, answered)) in &files {
+        if mr.owners(file).any(|(owner, _, _)| !answered.contains(&owner)) {
+            return Err(incomplete());
+        }
+    }
+    if answers.len() == 1 {
+        return Ok(answers.pop().unwrap().1);
+    }
+    let changes = files.into_values().map(|(uri, edits, _)| (uri, edits)).collect();
+    Ok(build_workspace_edit_json(changes, Vec::new(), ov))
+}
+
+impl IndexView {
+    pub(in crate::lsp) fn answer_in_roots(
+        &mut self,
+        msg: &Value,
+        mr: &mut MultiRootWorkspace,
+        ov: &mut OverlayManager,
+        conv: &mut PositionConverter,
+        shows_references: bool,
+    ) -> Option<LspResult<Value>> {
+        let answer = self.answer(msg, World { mr, ov, conv }, shows_references)?;
+        if mr.len() < 2 || !matches!(msg["method"].as_str(), Some("textDocument/references" | "textDocument/rename")) {
+            return Some(answer);
+        }
+        Some(answer.and_then(|first| Self::other_owners(msg, first, mr, ov, conv)))
+    }
+
+    fn other_owners(msg: &Value, first: Value, mr: &mut MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {
+        let Some(ws) = mr.doc_ws(msg) else { return Ok(first) };
+        let rename = msg["method"] == "textDocument/rename";
+        let index = mr.all_workspaces().position(|w| std::ptr::eq(w, ws)).unwrap();
+        let mut answers = vec![(index, first)];
+        if let Some(anchor) = Anchor::at(msg, ws, ov, conv) {
+            let mut others = Vec::new();
+            for (owner, _, other) in mr.owners(&anchor.file).filter(|(i, _, _)| *i != index) {
+                if anchor.matches(other) {
+                    others.push(owner);
+                } else if rename {
+                    return Err(incomplete());
+                }
+            }
+            if !others.is_empty() {
+                let question = anchor.question(msg, ov, conv).ok_or_else(incomplete)?;
+                for owner in others {
+                    let result = mr.in_owner(&anchor.file, owner, |mr| IndexView::default().answer(&question, World { mr, ov, conv }, false).ok_or_else(incomplete)?)?;
+                    answers.push((owner, result));
+                }
+            }
+        }
+        if rename {
+            merge_edits(mr, ov, answers)
+        } else if answers.len() == 1 {
+            Ok(answers.pop().unwrap().1)
+        } else {
+            Ok(merge_locations(answers))
+        }
+    }
+}

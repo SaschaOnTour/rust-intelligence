@@ -41,7 +41,7 @@ pub(super) struct Scan {
 
 /// The text of the string literal `lit` as Rust reads it: raw ones as written, cooked ones with their escapes
 /// decoded (`"body\u{2e}inc"` is `body.inc`: review of 53031a6e); `None` for another literal.
-pub(super) fn string_value(lit: &str) -> Option<String> {
+pub(in crate::lsp) fn string_value(lit: &str) -> Option<String> {
     // Rust reads a CRLF source as LF before lexing, a raw literal's text too (review of 6914b9cf).
     let lit = &lit.replace("\r\n", "\n");
     if let Some(raw) = lit.strip_prefix('r') {

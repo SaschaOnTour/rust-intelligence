@@ -6,7 +6,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
-- "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expand` had the same mistakes.
+- "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.
+- "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expandMacro` had the same mistakes.
 - "Replace qualified path with use" leaves `$crate::Name` in macros alone. It is not offered when a `cfg` decides about every place of the path, because the new `use` would be there without that feature too.
 - A code action request inside of an attribute with a brace in its arguments no longer fails.
 - A rename no longer takes a minute when a test without an index uses the name many times. In syn, renaming the field `span` from `tests/test_expr.rs` took 73 seconds in 0.7.2.

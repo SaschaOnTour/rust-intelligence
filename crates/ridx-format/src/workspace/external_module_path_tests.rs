@@ -80,7 +80,6 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
     (dir, Fixture { ws, base })
 }
 
-#[cfg(unix)]
 #[test]
 fn external_module_path() {
     let (_dir, Fixture { ws, base }) = fixture();
@@ -128,4 +127,63 @@ fn external_module_path_through_a_symlinked_directory() {
     let fid = ws.readers[0].find_file_id(STORED).unwrap();
     let through_link = link.join("x.rs");
     assert_eq!(ws.resolved_reader_file_ids(through_link.to_str().unwrap()), vec![(0, fid)], "a client's name through the link");
+}
+
+/// A workspace of packages `a`..`d` (roots `ws/<name>`); `names(base)` gives the file spellings each shard stores.
+fn spelled(names: impl Fn(&Path) -> [Vec<String>; 4]) -> (tempfile::TempDir, WorkspaceIndex, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["ws/a/src", "ws/b/src", "ws/c/src", "ws/d/src", "ws/shared", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    for f in ["ws/a/src/util.rs", "ws/shared/x.rs"] {
+        std::fs::write(base.join(f), "").unwrap();
+    }
+    let mut shards = Vec::new();
+    for (name, files) in ["a", "b", "c", "d"].into_iter().zip(names(&base)) {
+        let rows: Vec<(&str, &str, u32)> = files.iter().map(|f| (f.as_str(), name, 1)).collect();
+        shards.push((write_shard(&base.join("shards"), name, &rows), base.join("ws").join(name)));
+    }
+    let roots: Vec<_> = shards.iter().map(|(p, r)| (p.clone(), r.to_str(), false)).collect();
+    let ws = workspace(&roots, base.join("ws").to_str().unwrap());
+    (dir, ws, base)
+}
+
+/// Every reader of `file` and its file id, as the union of the per-reader queries.
+fn union_of_queries(ws: &WorkspaceIndex, file: &str) -> Vec<(usize, u32)> {
+    (0..ws.readers.len()).filter_map(|i| ws.target_file_id_for_reader(i, file).map(|fid| (i, fid))).collect()
+}
+
+fn readers_of(mut ids: Vec<(usize, u32)>) -> Vec<usize> {
+    ids.sort_unstable();
+    ids.into_iter().map(|(i, _)| i).collect()
+}
+
+/// A file outside every package root: one unit reaches it by `..`, another stores the same absolute path literally. The `..`
+/// reader must not hide the literal one (step 1b used to return early).
+#[test]
+fn parent_spelling_does_not_hide_a_literal_absolute_spelling() {
+    let own = |_: &Path| STORED.to_string();
+    let (_dir, ws, base) = spelled(|b| [vec![own(b)], vec!["src/lib.rs".into()], vec![b.join("ws/shared/x.rs").to_str().unwrap().to_string()], vec!["src/lib.rs".into()]]);
+    let canonical = base.join("ws/shared/x.rs");
+    let canonical = canonical.to_str().unwrap();
+    assert_eq!(ws.reader_indices_for_file(canonical), vec![0, 2]);
+    assert_eq!(readers_of(ws.resolved_reader_file_ids(canonical)), vec![0, 2]);
+    assert_eq!(readers_of(union_of_queries(&ws, canonical)), vec![0, 2]);
+}
+
+/// A file inside package `a` that `b` and `d` reach by `..` (one with mixed separators): `a`'s own claim and the early
+/// return of `or_includers` must not hide them.
+#[test]
+fn parent_spellings_of_a_file_inside_another_package_are_all_readers() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let (up, mixed) = (format!("src{sep}..{sep}..{sep}a{sep}src{sep}util.rs"), format!("src{sep}../../a/src/util.rs"));
+    let (_dir, ws, base) = spelled(|_| [vec!["src/util.rs".into()], vec![up.clone()], vec!["src/lib.rs".into()], vec![mixed.clone()]]);
+    let file = base.join("ws/a/src/util.rs");
+    let file = file.to_str().unwrap();
+    assert_eq!(ws.reader_indices_for_file(file), vec![0, 1, 3]);
+    assert_eq!(readers_of(ws.resolved_reader_file_ids(file)), vec![0, 1, 3]);
+    assert_eq!(readers_of(union_of_queries(&ws, file)), vec![0, 1, 3]);
+    // Another file of `a` is only `a`'s.
+    assert_eq!(ws.reader_indices_for_file(base.join("ws/a/src/lib.rs").to_str().unwrap()), vec![0]);
 }

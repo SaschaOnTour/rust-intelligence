@@ -109,8 +109,9 @@ impl WorkspaceIndex {
         let abs_p_clean = abs_p.as_ref().is_some_and(|ap| is_clean_posix_bytes(ap.as_os_str().as_encoded_bytes()));
 
         // 1. Longest prefix match against source_roots (fast lexical path, then canonical fallback)
+        let abs_any = if p_is_abs { Some(p) } else { abs_p.as_deref() };
         if let Some(top) = self.match_source_roots(p, file_path, p_clean, abs_p.as_deref(), abs_p_clean, self.workspace_root.as_deref(), false) {
-            return self.or_includers(top, file_path);
+            return self.with_parent_spellings(self.or_includers(top, file_path), file_path, abs_any, None);
         }
         let canon_p_opt = if p_is_abs || abs_p.is_some() {
             let candidate = abs_p.as_deref().unwrap_or(p);
@@ -119,7 +120,7 @@ impl WorkspaceIndex {
             if let Some(canon_str) = canon_p.to_str() {
                 let canon_clean = is_clean_posix_bytes(canon_p.as_os_str().as_encoded_bytes());
                 if let Some(top) = self.match_source_roots(&canon_p, canon_str, canon_clean, None, false, canon_ws.as_deref(), true) {
-                    return self.or_includers(top, file_path);
+                    return self.with_parent_spellings(self.or_includers(top, file_path), file_path, abs_any, Some(&canon_p));
                 }
             }
             Some(canon_p)
@@ -128,8 +129,11 @@ impl WorkspaceIndex {
         };
         // 1b. A package that includes the file from outside its directory by `..` stores it under that spelling.
         if p_is_abs {
-            let found: std::collections::BTreeSet<usize> = std::iter::once(p).chain(canon_p_opt.as_deref()).flat_map(|q| self.parent_spelling_readers(q)).collect();
+            let mut found: std::collections::BTreeSet<usize> = std::iter::once(p).chain(canon_p_opt.as_deref()).flat_map(|q| self.parent_spelling_readers(q)).collect();
             if !found.is_empty() {
+                // Another unit may store the same file literally (step 3): the `..` spelling does not hide it.
+                found.extend(self.readers_storing(file_path));
+                found.extend(canon_p_opt.as_deref().and_then(Path::to_str).filter(|&cs| cs != file_path).into_iter().flat_map(|cs| self.readers_storing(cs)));
                 return found.into_iter().collect();
             }
         }

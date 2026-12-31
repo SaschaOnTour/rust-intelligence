@@ -16,8 +16,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
 
-// Unix: the roots are Unix absolute paths (`/workspace`), and the stored forms use `/`.
-#[cfg(unix)]
+/// The drive that makes `/workspace` absolute on Windows; the stored forms use `/` on every platform.
+const DRIVE: &str = if cfg!(windows) { "C:" } else { "" };
+
 #[test]
 fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -33,7 +34,7 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
         name: "DepHelper".to_string(),
         path: "dep_crate::DepHelper".to_string(),
         signature: None,
-        file: "/deps/dep_crate/src/lib.rs".to_string(),
+        file: format!("{DRIVE}/deps/dep_crate/src/lib.rs"),
         start_line: 1,
         start_col: 1,
         end_line: 5,
@@ -54,7 +55,7 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
         name: "WsRoot".to_string(),
         path: "ws_crate::WsRoot".to_string(),
         signature: None,
-        file: "/workspace/src/lib.rs".to_string(),
+        file: format!("{DRIVE}/workspace/src/lib.rs"),
         start_line: 1,
         start_col: 1,
         end_line: 5,
@@ -93,7 +94,7 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
         meta_mtimes: vec![None, None],
         last_reloaded_files: HashSet::new(),
         root_dir: None,
-        workspace_root: Some(PathBuf::from("/workspace")),
+        workspace_root: Some(PathBuf::from(format!("{DRIVE}/workspace"))),
         manifest_path: None,
         manifest_mtime: None,
         manifest_len: None,
@@ -121,5 +122,5 @@ fn test_relative_path_anchored_to_workspace_root_beats_dependency_suffix_match()
     assert_eq!(cname, Some("ws_crate"), "crate name for 'src/lib.rs' must be ws_crate");
 
     let target_1 = workspace.target_file_for_reader(1, "src/lib.rs");
-    assert_eq!(target_1.as_deref(), Some("/workspace/src/lib.rs"), "ws_crate must resolve 'src/lib.rs' to workspace-anchored path");
+    assert_eq!(target_1.as_deref().map(|t| t.replace('\\', "/")).as_deref(), Some(format!("{DRIVE}/workspace/src/lib.rs").as_str()), "ws_crate must resolve 'src/lib.rs' to workspace-anchored path");
 }

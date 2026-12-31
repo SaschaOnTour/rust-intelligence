@@ -206,6 +206,12 @@ impl UnitMatchIndex {
         self.reader_has_special_files.get(reader_idx).copied().unwrap_or(true)
     }
 
+    /// Whether a stored spelling of the reader has a `\`, which separates directories on Windows.
+    #[inline]
+    pub(crate) fn reader_has_backslashes(&self, reader_idx: usize) -> bool {
+        self.reader_has_backslashes.get(reader_idx).copied().unwrap_or(true)
+    }
+
     #[inline]
     pub fn readers_for_clean_file(&self, file_path: &str) -> Option<&[(usize, u32)]> {
         let clean = file_path.strip_prefix("./").unwrap_or(file_path);

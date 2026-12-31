@@ -117,6 +117,41 @@ impl WorkspaceIndex {
         (0..self.readers.len()).filter(|&i| self.unit_match.reader_has_special(i) && !self.is_reader_dependency(i) && self.lexical_file_id(i, p, p_clean).is_some()).collect()
     }
 
+    /// `found`, when a reader of it compiles `file_path`, plus the readers that reach the absolute `abs` (or its resolved `canon`) by a `..` spelling out of their own
+    /// directory, whichever package holds the file: another package's own claim never hides them. Free when no reader
+    /// stores such a spelling: the file system is not asked then.
+    pub(super) fn with_parent_spellings(&self, mut found: Vec<usize>, file_path: &str, abs: Option<&Path>, canon: Option<&Path>) -> Vec<usize> {
+        let Some(abs) = abs.filter(|a| a.is_absolute()) else { return found };
+        // A reader that only hashes the file (empty file table) is kept by `or_includers` as the owner over the includers.
+        if !found.iter().any(|&i| self.target_file_id_for_reader(i, file_path).is_some()) {
+            return found;
+        }
+        if !self.unit_match.is_valid_for_readers(&self.readers) || !(0..self.readers.len()).any(|i| self.unit_match.reader_has_special(i) && !self.is_reader_dependency(i)) {
+            return found;
+        }
+        let canonical = canon.map(Path::to_path_buf).unwrap_or_else(|| canonicalize_cached(abs));
+        for q in [abs, canonical.as_path()] {
+            for i in self.parent_spelling_readers(q) {
+                if !found.contains(&i) {
+                    found.push(i);
+                }
+            }
+        }
+        found
+    }
+
+    /// The readers whose file table holds `name` as spelled, from the table of spellings; only readers with a `\` in a stored
+    /// spelling (a separator on Windows) are asked, and every reader when the tables are stale or `name` is not plain.
+    pub(super) fn readers_storing(&self, name: &str) -> Vec<usize> {
+        let table = self.unit_match.is_valid_for_readers(&self.readers).then(|| self.unit_match.readers_for_clean_file(name)).flatten();
+        let Some(table) = table else { return (0..self.readers.len()).filter(|&i| self.reader_find_file_id(i, name).is_some()).collect() };
+        let mut out: Vec<usize> = table.iter().map(|&(r, _)| r).collect();
+        out.extend((0..self.readers.len()).filter(|&i| self.unit_match.reader_has_backslashes(i) && self.reader_find_file_id(i, name).is_some()));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The file id of the absolute `p` in the file table of the reader at `reader_idx`, and the spelling that found it:
     /// `p` as stored, else one of its stored forms, compared without the file system. A stored spelling with `..` (a
     /// `#[path]` from outside the package) is taken only when it reaches `p` on the file system: through a symlinked

@@ -6,6 +6,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- With `--builder mitts`, checks for targets with `required-features` no longer fill the shared Mitts store with entries that only one index run can use. Separate feature groups can now compile shared dependencies again. Indexing a new worktree still runs rustc. Thanks to [@jgrund](https://github.com/jgrund) for [#252](https://github.com/alex09x/rust-intelligence/issues/252).
 - When `ridx index` writes to a file or CI log, extra checks for targets with `required-features` respect Cargo's progress settings. The target name stays visible. With Mitts, the editor keeps showing the target until any retry finishes.
 
 ## [0.7.2] - 2026-12-31

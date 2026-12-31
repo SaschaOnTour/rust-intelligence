@@ -21,20 +21,15 @@ use super::extra_dependencies::{self, is_guest};
 use super::extra_libraries::{self, is_on_disk, used_by, Left, Records};
 use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
 use super::not_indexed::Notes;
-use super::required_features::{check_args, SkippedTarget, SkippedTargets};
+use super::required_features::{check_args, SkippedTargets};
 use super::streamed_output::{self, EXTRA_MARK};
 use ridx_format::{EXTRA_DIR, KEEP_RUN_ENV};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::SystemTime;
-
-/// Lets Mitts cache units compiled through a rustc wrapper (off by default: it cannot know the wrapper is deterministic).
-pub(super) const MITTS_WRAPPER_CACHE_ENV: &str = "MITTS_RUSTC_WRAPPER_CACHE";
-/// Namespaces Mitts's wrapper cache.
-const MITTS_WRAPPER_SALT_ENV: &str = "MITTS_RUSTC_WRAPPER_SALT";
 
 /// What the check of the targets left.
 struct Compiled {
@@ -118,22 +113,12 @@ impl SkippedTargets {
         for record in pick_sidecars(&scratch, is_own) {
             let _ = fs::remove_file(record);
         }
-        // The cache is scoped to this run: units cached by an earlier run (the variant was removed, the cache kept)
-        // would be served without running the driver and leave the targets without shards, and the uncached retry
-        // below would find them fresh and not compile them either.
-        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
         let is_of_cargo = check.builder == IndexBuilder::Cargo;
-        // Returns what the builder says when it fails without the cache, and the units Cargo names.
-        let run_once = |args: &[String], cached: bool, label: &str| {
-            let mut cmd = Command::new(check.builder.program());
-            cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
-            cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
+        let run_once = |args: &[String], label: &str| {
+            let mut cmd = check.command(args);
+            cmd.args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
+            cmd.env("RIDX_OUT_DIR", &scratch);
             cmd.envs(Notes::env_behind_features(check.envs));
-            if cached {
-                cmd.env(MITTS_WRAPPER_CACHE_ENV, "1");
-                cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
-            }
             super::kept_files::tell_given(&mut cmd);
             if is_of_cargo {
                 streamed_output::cargo_output(&mut cmd, label)
@@ -141,10 +126,10 @@ impl SkippedTargets {
                 cmd.output()
             }
         };
-        let run = |args: &[String], cached: bool, label: &str| -> (String, Units) {
+        let run = |args: &[String], label: &str| -> (String, Units) {
             // Mitts rejects a command line with an option it does not know (see `check`).
             let is_rejected = |output: &Output| check.builder == IndexBuilder::Mitts && output.status.code() == Some(2);
-            let output = run_once(args, cached, label).and_then(|output| if is_rejected(&output) { run_once(&without_keep_going(args), cached, label) } else { Ok(output) });
+            let output = run_once(args, label).and_then(|output| if is_rejected(&output) { run_once(&without_keep_going(args), label) } else { Ok(output) });
             let output = match output {
                 Ok(output) => output,
                 Err(e) => {
@@ -153,32 +138,12 @@ impl SkippedTargets {
                 }
             };
             let units = is_of_cargo.then(|| Units::read(&output.stdout)).flatten().unwrap_or_default();
-            if output.status.success() || cached {
+            if output.status.success() {
                 return (String::new(), units);
             }
             eprintln!("  warning: check of required-feature targets failed ({}): {}", output.status, args.join(" "));
             (String::from_utf8_lossy(&output.stderr).into_owned(), units)
         };
-        let check_all = |targets: &[SkippedTarget], cached: bool| {
-            let (mut messages, mut units) = (String::new(), Units::default());
-            let all = check_args(targets, manifest_path, &self.features);
-            let count = all.len();
-            for (at, mut args) in all.into_iter().enumerate() {
-                let label = streamed_output::label(&args, at + 1, count);
-                eprintln!("{EXTRA_MARK}{label}");
-                args.extend(check.any_rust_version());
-                let (said, named) = run(&args, cached, &label);
-                messages.push_str(&said);
-                units.extend(named);
-            }
-            (messages, units)
-        };
-        // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
-        // serve the rest from its cache. A cached unit does not run the driver, so a target whose own unit was cached
-        // gets no shard; it is checked again without the cache.
-        if check.builder == IndexBuilder::Mitts {
-            check_all(&self.targets, true);
-        }
         let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
         // Its library is compiled again too, under another name when Mitts names units by their content.
         let is_new = |record: &Value| object_of(record).is_some_and(|shard| shard.starts_with(&scratch));
@@ -186,7 +151,20 @@ impl SkippedTargets {
             let _ = fs::remove_file(record);
         }
         let began = SystemTime::now();
-        let run_all = || check_all(&missing.targets, false);
+        let run_all = || {
+            let (mut messages, mut units) = (String::new(), Units::default());
+            let all = check_args(&missing.targets, manifest_path, &self.features);
+            let count = all.len();
+            for (at, mut args) in all.into_iter().enumerate() {
+                let label = streamed_output::label(&args, at + 1, count);
+                eprintln!("{EXTRA_MARK}{label}");
+                args.extend(check.any_rust_version());
+                let (said, named) = run(&args, &label);
+                messages.push_str(&said);
+                units.extend(named);
+            }
+            (messages, units)
+        };
         let (mut messages, mut units) = run_all();
         let mut lost = self.lost(&units, &scratch, variant_out_dir, taken);
         let dependencies = self.lost_dependencies(&units, &scratch, variant_out_dir);
@@ -198,7 +176,7 @@ impl SkippedTargets {
             let is_unrecorded = |(name, hash): &(String, String)| units.has(hash) && !scratch.join(".deps").join(format!("{name}.json")).is_file();
             extra_dependencies::note_unrecorded(variant_out_dir, dependencies.into_iter().filter(is_unrecorded).map(|(name, _)| name));
         }
-        // The cached pass and any retries belong to the same progress report.
+        // A retry for missing records belongs to the same progress report.
         eprintln!("{EXTRA_MARK}done");
         self.take_back(&units, &scratch, taken);
 

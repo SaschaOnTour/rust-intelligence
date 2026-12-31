@@ -188,7 +188,7 @@ pub(crate) fn process_call_site(
 
     let prev_ch = masked[..call_start].trim_end().as_bytes().last().copied().unwrap_or(b'{');
     let next_ch = masked[call_end..].trim_start().as_bytes().first().copied().unwrap_or(b'}');
-    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}');
+    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}') || super::action_inline_callers_result::is_value_place(masked, call_start);
 
     let inlined = format_inlined_call(recv_expr, self_kind, recv_ty, params, &raw_args, body_src, standalone, recv_in_match, args_at_once);
     Some((call_start, call_end, inlined))

@@ -15,15 +15,20 @@ use super::lock_indexer_test;
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// The text that the action puts in place of the call at `mark` of `file`.
-fn inlined(e: &mut Edited, file: &Path, mark: &str) -> Option<String> {
+/// The action `title` at `mark` of `file`.
+fn action(e: &mut Edited, file: &Path, mark: &str, title: &str) -> Option<Value> {
     let before = &e.texts[file][..e.texts[file].find(&mark.replace('|', ""))? + mark.find('|')?];
     let place = json!({ "line": before.matches('\n').count(), "character": before.rsplit('\n').next()?.len() });
     let more = json!({ "range": { "start": place, "end": place }, "context": { "diagnostics": [] } });
     let answer = e.ask("textDocument/codeAction", file, mark, more);
-    let action = answer["result"].as_array()?.iter().find(|action| action["title"] == "Inline macro")?.clone();
-    let edits = |edit: &Value| edit["changes"].as_object().and_then(|files| files.values().next().cloned());
-    Some(edits(&action["edit"])?[0]["newText"].as_str()?.to_string())
+    answer["result"].as_array()?.iter().find(|action| action["title"] == title).cloned()
+}
+
+/// The text that "Inline macro" puts in place of the call at `mark` of `file`.
+fn inlined(e: &mut Edited, file: &Path, mark: &str) -> Option<String> {
+    let action = action(e, file, mark, "Inline macro")?;
+    let edits = action["edit"]["changes"].as_object()?.values().next()?.clone();
+    Some(edits[0]["newText"].as_str()?.to_string())
 }
 
 #[test]
@@ -44,7 +49,7 @@ fn a_macro_of_another_crate_and_of_the_library_of_a_test() {
         e.texts.keys().find(is_it).unwrap().clone()
     });
     let got = [(&lib, "dep::|of_dep!"), (&lib, "{ |of_app!"), (&test, "app::|of_app!"), (&test, "dep::|of_dep!")].map(|(file, mark)| inlined(&mut e, file, mark));
-    let expected = ["::dep::one()", "crate::one()", "({ ::app::one() })", "({ ::dep::one() })"].map(|text| Some(text.to_string()));
+    let expected = ["::dep::one()", "crate::one()", "{ ::app::one() }", "{ ::dep::one() }"].map(|text| Some(text.to_string()));
     assert_eq!(got, expected);
 }
 
@@ -75,4 +80,32 @@ fn the_type_of_an_inlined_function_stays() {
     assert_eq!(inlined_everywhere("self_with_an_object", object, "fn |new").unwrap(), None);
     let wide = "pub struct U<const N: usize>(pub [u8; N]);\npub fn wide<const N: usize>(a: &[u8]) -> U<N> { U([a[0]; N]) }\nimpl<const N: usize> U<N> {\n    pub fn square(&self) -> Self { wide(&self.0) }\n    pub fn last(&self) -> u8 { let hi = self.square(); hi.0[0] }\n}\n";
     assert_eq!(inlined_everywhere("result_by_use", wide, "fn |square").unwrap(), None);
+}
+
+/// Faults of the second round: http, httparse, serde_with and snafu.
+#[test]
+fn what_an_inlined_body_would_lose_or_not_reach() {
+    let _lock = lock_indexer_test();
+    let square = "fn sq(a: usize) -> usize { let b = a * a; b + 1 }\npub fn f(a: usize) -> usize { let n = sq(a + 1); n }\n";
+    let Some(after) = inlined_everywhere("no_parentheses", square, "fn |sq") else { return };
+    assert!(after.as_ref().is_some_and(|text| text.contains("let n = { let a: usize = a + 1;")), "{after:?}");
+    let joined = "use std::marker::PhantomData;\npub struct J<A>(PhantomData<A>);\nimpl<A> J<A> {\n    pub fn new() -> Self { J(PhantomData) }\n    pub fn n(&self) -> usize { std::mem::size_of::<A>() }\n}\npub fn f() -> usize { J::<u16>::new().n() }\n";
+    assert_eq!(inlined_everywhere("arguments_of_the_type", joined, "fn |new").unwrap(), None);
+    let files = [
+        ("Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "mod inert;\npub use inert::Back;\npub fn f() -> Option<Back> { Some(Back::make()) }\n"),
+        ("src/inert.rs", "pub struct Back(());\nimpl Back {\n    pub fn make() -> Self { Back(()) }\n}\n"),
+        (
+            "src/docs.rs",
+            "macro_rules! constants { ($($(#[$doc:meta])* $name:ident;)*) => { $($(#[$doc])* pub const $name: u8 = 1;)* } }\nconstants! {\n    /// The first.\n    ONE;\n}\n",
+        ),
+    ];
+    let mut files = files.map(|(file, text)| (file, text.to_string()));
+    files[1].1.push_str("pub mod docs;\n");
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).collect();
+    let mut e = Edited::of_files("private_constructor", &files).unwrap();
+    let [inert, docs] = ["src/inert.rs", "src/docs.rs"].map(|end| e.texts.keys().find(|file| file.ends_with(end)).unwrap().clone());
+    // The field of `Back` is private to its module, and the call is in another file.
+    assert_eq!(action(&mut e, &inert, "fn |make", "Inline into all callers"), None);
+    assert_eq!(inlined(&mut e, &docs, "|constants! {"), None);
 }

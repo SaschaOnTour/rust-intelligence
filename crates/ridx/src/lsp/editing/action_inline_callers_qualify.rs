@@ -148,7 +148,7 @@ pub(crate) fn cross_file_paths(
             // The function's own crate seen from a crate that depends on it: public modules or a root re-export, and
             // a struct built here public in every field.
             let builds = masked[e..].trim_start().starts_with(['(', '{']);
-            if builds && def.kind == DefKind::Struct && !struct_field_vis(reader, def.path)?.iter().all(|v| *v == ItemVis::Public) {
+            if builds && matches!(def.kind, DefKind::Struct | DefKind::StructCtor) && !struct_field_vis(reader, def.path)?.iter().all(|v| *v == ItemVis::Public) {
                 return None;
             }
             super::action_default_qualify::path_for(ws, &def, "", true).filter(|p| !p.starts_with("crate::"))?
@@ -177,7 +177,7 @@ pub(crate) fn cross_file_paths(
             // A struct built here (`Name(..)`, `Name { .. }`) needs each field visible too: a private one only inside
             // the struct's module.
             let builds = masked[e..].trim_start().starts_with(['(', '{']);
-            if builds && def.kind == DefKind::Struct {
+            if builds && matches!(def.kind, DefKind::Struct | DefKind::StructCtor) {
                 let parent = rel.rsplit_once("::").map(|(p, _)| p);
                 for vis in struct_field_vis(reader, def.path)? {
                     match (vis, parent) {

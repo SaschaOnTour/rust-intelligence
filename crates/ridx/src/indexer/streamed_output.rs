@@ -26,13 +26,17 @@ pub(super) fn label(args: &[String], number: usize, count: usize) -> String {
 
 /// Cargo writes the JSON we need on stdout. Drain stderr concurrently so neither pipe can fill up.
 pub(super) fn cargo_output(cmd: &mut Command, label: &str) -> io::Result<Output> {
-    cmd.env("CARGO_TERM_PROGRESS_WHEN", "always").env("CARGO_TERM_PROGRESS_WIDTH", "100");
+    // Cargo sees a pipe. A terminal needs the bar, and the LSP already requests it for its log.
+    let terminal = io::stderr().is_terminal();
+    if terminal && std::env::var_os("CARGO_TERM_PROGRESS_WHEN").is_none() {
+        cmd.env("CARGO_TERM_PROGRESS_WHEN", "always").env("CARGO_TERM_PROGRESS_WIDTH", "100");
+    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let pipe = child.stderr.take().expect("piped stderr");
     let label = label.to_owned();
     let reader = std::thread::spawn(move || {
         let mut err = io::stderr();
-        let label = (!err.is_terminal()).then_some(label.as_str());
+        let label = (!terminal).then_some(label.as_str());
         relay(pipe, &mut err, label)
     });
     let output = child.wait_with_output();
@@ -92,5 +96,23 @@ mod tests {
         let mut log = Vec::new();
         assert_eq!(relay(&input[..], &mut log, Some("2/3 pkg example demo")).unwrap(), input);
         assert!(log.starts_with(format!("{EXTRA_MARK}2/3 pkg example demo | ").as_bytes()));
+    }
+
+    #[test]
+    fn an_interrupted_read_still_drains_the_pipe() {
+        struct Interrupted(bool);
+        impl Read for Interrupted {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+        let input = b"part ".as_slice().chain(Interrupted(false)).chain(b"two\n".as_slice());
+        let mut log = Vec::new();
+        assert_eq!(relay(input, &mut log, None).unwrap(), b"part two\n");
+        assert_eq!(log, b"part two\n");
     }
 }

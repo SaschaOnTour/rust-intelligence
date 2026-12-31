@@ -171,9 +171,6 @@ impl SkippedTargets {
                 messages.push_str(&said);
                 units.extend(named);
             }
-            if count > 0 {
-                eprintln!("{EXTRA_MARK}done");
-            }
             (messages, units)
         };
         // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
@@ -201,6 +198,8 @@ impl SkippedTargets {
             let is_unrecorded = |(name, hash): &(String, String)| units.has(hash) && !scratch.join(".deps").join(format!("{name}.json")).is_file();
             extra_dependencies::note_unrecorded(variant_out_dir, dependencies.into_iter().filter(is_unrecorded).map(|(name, _)| name));
         }
+        // The cached pass and any retries belong to the same progress report.
+        eprintln!("{EXTRA_MARK}done");
         self.take_back(&units, &scratch, taken);
 
         // Of the workspace libraries compiled again with the extra features only a program's own joins the variant: all of

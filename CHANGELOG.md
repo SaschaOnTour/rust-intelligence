@@ -4,6 +4,10 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- When `ridx index` writes to a file or CI log, extra checks for targets with `required-features` respect Cargo's progress settings. The target name stays visible. With Mitts, the editor keeps showing the target until any retry finishes.
+
 ## [0.7.2] - 2026-12-31
 
 ### Fixed

@@ -227,6 +227,36 @@ pub(in crate::lsp) fn step(from: &str, word: &str) -> Option<String> {
     }
 }
 
+/// The parts of a text whose words are settings and lints and not names of items: the condition of `cfg(…)`, `cfg!(…)` and `cfg_attr(…, …)`, and what
+/// `allow(…)` has. `words`: all tokens. `is_in_attribute`: whether a byte is in one.
+fn settings(text: &str, words: &[std::ops::Range<usize>], is_in_attribute: impl Fn(usize) -> bool) -> Vec<std::ops::Range<usize>> {
+    let word = |at: usize| words.get(at).map_or("", |word| &text[word.clone()]);
+    let mut found = Vec::new();
+    for (at, start) in words.iter().enumerate().map(|(at, word)| (at, word.start)) {
+        let is_macro = word(at) == "cfg" && word(at + 1) == "!";
+        let is_setting = is_macro || matches!(word(at), "cfg" | "cfg_attr" | "allow" | "warn" | "deny" | "forbid" | "expect") && word(at + 1) == "(" && is_in_attribute(start);
+        if !is_setting {
+            continue;
+        }
+        let (mut depth, open) = (0usize, at + 1 + usize::from(is_macro));
+        for (end, close) in words.iter().enumerate().skip(open) {
+            match word(end) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                // Behind it stands the attribute.
+                "," if depth == 1 && word(at) == "cfg_attr" => depth = 0,
+                _ => {}
+            }
+            if depth == 0 {
+                // The name in front of the brackets can be that of an import: `use std::matches as cfg;`.
+                found.push(words[open].start..close.start);
+                break;
+            }
+        }
+    }
+    found
+}
+
 impl Parsed<'_> {
     /// The paths of the module around `byte` of `file`, one for each crate that has the file.
     pub fn modules_around(&self, ws: &WorkspaceIndex, file: &str, byte: usize) -> Vec<String> {
@@ -251,6 +281,7 @@ impl Parsed<'_> {
     pub(super) fn same_name(&self, name: &str, is_given: impl Fn(&Import) -> bool, is_from_there: impl Fn(&[usize]) -> bool) -> Vec<usize> {
         let text = self.text;
         let words: Vec<_> = self.tree.tokens_of(self.tree.root()).iter().filter(|token| !token.is_trivia()).map(|token| token.range()).collect();
+        let settings = settings(&text.text, &words, |word| self.tree.covering_of(word, SyntaxKind::Attr).is_some());
         let word_at = |at: Option<usize>| at.and_then(|at| words.get(at)).map_or("", |word| &text.text[word.clone()]);
         let is_it = |&(at, word): &(usize, &std::ops::Range<usize>)| {
             if text.plain(word) != name {
@@ -262,7 +293,7 @@ impl Parsed<'_> {
             };
             let is_given_here = || self.closest_imports(name, word.start).iter().any(|import| is_given(import));
             match self.path_before(word.start) {
-                _ if is_another => false,
+                _ if is_another || settings.iter().any(|setting| setting.contains(&word.start)) => false,
                 path if path.is_empty() => is_given_here() && !self.is_variable(word.start),
                 path => is_from_there(&path),
             }

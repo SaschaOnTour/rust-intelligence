@@ -262,7 +262,13 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
                     }
                     if k < mod_hi && mb[k] == b'(' {
                         let paren_end = skip_balanced(mb, k, b'(', b')')?;
-                        let named_init = convert_tuple_init_to_brace(&doc_text[k + 1..paren_end - 1], &masked_doc[k + 1..paren_end - 1], fields.len())?;
+                        let mut named_init = convert_tuple_init_to_brace(&doc_text[k + 1..paren_end - 1], &masked_doc[k + 1..paren_end - 1], fields.len())?;
+                        // A brace literal in an `if`/`while`/`match`/`for` head needs parentheses to parse.
+                        let path_lo = super::action_struct_conv_named::cond_head::path_start(masked_doc, i);
+                        if let Some(p) = super::action_struct_conv_named::cond_head::paren_start(masked_doc, path_lo, paren_end) {
+                            raw_edits.push((p, p, "(".to_string()));
+                            named_init.push(')');
+                        }
                         raw_edits.push((after_tf, paren_end, named_init));
                         i = paren_end;
                         continue;

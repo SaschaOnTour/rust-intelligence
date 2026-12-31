@@ -96,3 +96,19 @@ fn tuple_arguments_keep_the_evaluation_order() {
     let src = "struct S { x: u8, y: u8 }\nfn f() -> S { S { y: 1, x: 2 } }";
     assert_rustc_compiles(&conversion(src, TUPLE).unwrap(), "reordered constants");
 }
+
+#[test]
+fn brace_literals_in_condition_heads_get_parentheses() {
+    let src = "#![deny(unused_parens)]\n#[derive(PartialEq, PartialOrd, Clone, Copy)]\nstruct S(u32, u32);\n\
+impl S {\n    fn small(self) -> bool { if self < Self(9, 0) { true } else { false } }\n}\n\
+pub fn f(v: S, o: Option<S>) -> u32 {\n    let mut n = u32::from(v.small());\n    if v >= S(1, 59) { n += 1; }\n\
+    while v < S(0, n) { n += 1; }\n    match S(2, 0) { S(a, _) if a > n => n += a, _ => {} }\n\
+    if (v > S(3, 0)) { n += 1; }\n    if v == crate::S(5, 5) && o.is_some() { n += 1; }\n\
+    if let S(a, _) = v { n += a; }\n    while let Some(S(a, _)) = o { n += a; break; }\n\
+    for S(a, b) in [v] { n += a + b; }\n    for x in [S(4, 0)] { n += u32::from(x == v); }\n    if [S(6, 0)].contains(&v) { n += 1; }\n    n\n}\n";
+    let out = conversion(src, NAMED).expect("conversion offered");
+    for head in ["if self < (Self {", "if v >= (S {", "while v < (S {", "match (S {", "if (v > S {", "if v == (crate::S {", "if let S {", "for S {", "for x in [S {", "if [S {"] {
+        assert!(out.contains(head), "{head}:\n{out}");
+    }
+    assert_rustc_compiles(&out, "struct literals in condition heads");
+}

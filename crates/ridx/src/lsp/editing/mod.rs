@@ -26,6 +26,8 @@ mod action_default_qualify;
 pub mod action_default_resolve;
 pub mod action_default_safety;
 pub mod action_default_scope;
+mod action_default_shadow;
+mod action_default_text;
 pub mod action_default_ufcs;
 mod action_default_use;
 pub mod action_doc_template;

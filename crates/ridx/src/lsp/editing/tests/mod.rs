@@ -11,6 +11,7 @@
 pub mod code_action_assists_tests;
 pub mod code_action_conversion_inline_tests;
 mod code_action_default_const_tests;
+mod code_action_default_members_shadow_tests;
 pub mod code_action_expanded_tests;
 mod code_action_extract_literal_tests;
 pub mod code_action_inline_callers_args_tests;

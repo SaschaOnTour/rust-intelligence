@@ -85,11 +85,15 @@ const PUBLIC_STD_SUBMODULES: &[&str] = &[
 
 /// The path to write for an item defined in crate `def_crate` with index path `path` (crate-relative for the crate's
 /// own items), seen from crate `dest_crate`; `None` when no written path is known to reach it.
-fn path_from(dest_crate: &str, def_crate: &str, path: &str) -> Option<String> {
+pub(crate) fn path_from(dest_crate: &str, def_crate: &str, path: &str) -> Option<String> {
     let (root, _) = path.split_once("::").unwrap_or((path, ""));
     let full = match root {
         "core" | "std" => {
             let segs: Vec<&str> = path.split("::").collect();
+            // `core::io` is unstable and `core` has no `collections`, `rc` or `path`: those are `std`'s modules.
+            if root == "core" && segs.len() > 2 && CORE_LACKS.contains(&segs[1]) {
+                return None;
+            }
             let public = segs.len() == 2
                 || (segs.len() == 3 && PUBLIC_STD_MODULES.contains(&segs[1]))
                 || (segs.len() == 4 && PUBLIC_STD_SUBMODULES.contains(&format!("{}::{}", segs[1], segs[2]).as_str()));
@@ -116,8 +120,14 @@ fn public_std_path(ws: &WorkspaceIndex, path: &str, dest_std: bool) -> Option<St
     }
     let tail = if segs.len() == 2 { segs[1].to_string() } else { format!("{}::{}", segs[1], segs[segs.len() - 1]) };
     let roots: &[&str] = if dest_std { &["std", "core"] } else { &["core"] };
-    roots.iter().map(|r| format!("{r}::{tail}")).find(|c| ws.find_definition_by_path(c).is_some_and(|d| d.path == c))
+    roots.iter().map(|r| format!("{r}::{tail}")).find(|c| ws.find_definition_by_path(c).is_some_and(|d| d.path == c)).or_else(|| {
+        // `std::io` re-exports what `core::io` holds (`SeekFrom`): the index records the item at its definition only.
+        (dest_std && segs[0] == "core" && segs.len() > 2 && segs[1] == "io").then(|| format!("std::{tail}"))
+    })
 }
+
+/// Modules `std` has public that `core` lacks or has unstable.
+const CORE_LACKS: &[&str] = &["io", "collections", "rc", "path"];
 
 /// The path to write in crate `dest_crate` for the item `def`: `crate::…` for the crate's own items (their visibility
 /// is the caller's to check), a public standard library path, or another crate's item through public modules or a
@@ -301,6 +311,8 @@ mod tests {
         assert_eq!(path_from("serde", "core", "core::fmt").as_deref(), Some("core::fmt"));
         assert_eq!(path_from("serde", "core", "core::marker::PhantomData").as_deref(), Some("core::marker::PhantomData"));
         assert_eq!(path_from("tokio", "core", "core::io::io_slice::IoSlice"), None);
+        assert_eq!(path_from("dest", "core", "core::io::SeekFrom"), None, "`core::io` is unstable");
+        assert_eq!(path_from("dest", "std", "std::io::SeekFrom").as_deref(), Some("std::io::SeekFrom"));
         assert_eq!(path_from("serde", "alloc", "alloc::string::String"), None);
     }
 

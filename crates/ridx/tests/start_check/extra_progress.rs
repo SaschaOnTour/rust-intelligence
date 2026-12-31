@@ -12,14 +12,10 @@
 
 use super::{find_driver_binary, Duration, Instant, Server};
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 
-#[test]
-fn a_check_behind_a_feature_reports_its_target_before_it_finishes() {
-    if find_driver_binary().is_none() {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("app");
+fn project(root: &Path) {
     for folder in ["src", "tests"] {
         fs::create_dir_all(root.join(folder)).unwrap();
     }
@@ -38,6 +34,16 @@ required-features = ["extra"]
     fs::write(root.join("Cargo.toml"), manifest).unwrap();
     fs::write(root.join("src/lib.rs"), "pub fn one() -> u8 { 1 }\n").unwrap();
     fs::write(root.join("tests/behind.rs"), "#[test] fn check() { assert_eq!(app::one(), 1); }\n").unwrap();
+}
+
+#[test]
+fn a_check_behind_a_feature_reports_its_target_before_it_finishes() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    project(&root);
     // Only the second check waits for the client. A buffered notification cannot release it.
     let script = r#"fn main() {
     if std::env::var_os("CARGO_FEATURE_EXTRA").is_some() {
@@ -67,4 +73,53 @@ required-features = ["extra"]
     assert!(seen, "progress: {:?}, status: {status}", server.progress);
     assert_eq!(status["indexed"], true, "{status}");
     assert_eq!(status["notIndexed"], serde_json::json!([]), "{status}");
+}
+
+fn redirected(dir: &Path, builder: &str) -> String {
+    let root = dir.join("app");
+    let log = dir.join("stderr");
+    let status = Command::new(env!("CARGO_BIN_EXE_ridx"))
+        .args(["index", ".", "--builder", builder])
+        .current_dir(&root)
+        .env("RIDX_CACHE_DIR", dir.join("cache"))
+        .env("MITTS_CACHE_DIR", dir.join("mitts"))
+        .env("CARGO_TERM_PROGRESS_WHEN", "never")
+        .env("CARGO_TERM_COLOR", "never")
+        .stderr(fs::File::create(&log).unwrap())
+        .status()
+        .unwrap();
+    let stderr = fs::read_to_string(log).unwrap();
+    assert!(status.success(), "{stderr}");
+    stderr
+}
+
+#[test]
+fn redirected_cargo_keeps_the_target_without_terminal_progress() {
+    if find_driver_binary().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    project(&root);
+    // Cargo normally waits half a second before drawing a progress bar.
+    fs::write(root.join("build.rs"), "fn main() { if cfg!(feature = \"extra\") { std::thread::sleep(std::time::Duration::from_millis(900)); } }").unwrap();
+    let log = redirected(dir.path(), "cargo");
+    assert!(log.contains("1/1 app test behind"), "{log}");
+    assert!(!log.contains("Building ["), "{log}");
+}
+
+#[test]
+fn redirected_mitts_finishes_only_after_the_retry() {
+    if find_driver_binary().is_none() || Command::new("mitts").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    project(&root);
+    // A syntax error leaves no shard. Mitts has to try the target again without the cache.
+    fs::write(root.join("tests/behind.rs"), "fn broken( {\n").unwrap();
+    let log = redirected(dir.path(), "mitts");
+    let (checks, rest) = log.split_once("Extra check    : done").unwrap_or_else(|| panic!("{log}"));
+    assert_eq!(checks.matches("1/1 app test behind").count(), 2, "{log}");
+    assert!(!rest.contains("Extra check"), "{log}");
 }

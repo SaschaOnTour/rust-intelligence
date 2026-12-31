@@ -19,6 +19,8 @@ use ridx_format::{DefKind, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use std::collections::HashSet;
 
+mod visible;
+
 /// Where a member body sits: the trait file's text and path, the file's `(reader, file id)` pairs in the index (from
 /// `resolved_reader_file_ids`, located once for all members), and the body's byte offset in it.
 pub(crate) struct MemberOrigin<'a> {
@@ -175,7 +177,8 @@ fn std_use_path(src: &str, name: &str, crate_root: Option<&str>) -> Option<Strin
 
 /// Rewrites `src` (a member taken from `origin`) so names outside `visible` resolve as they did in the trait's file.
 /// Returns the new text and the crate roots it introduced (`core`, other crates), which the safety check must accept.
-/// `dest_std` tells whether the impl's crate links `std`.
+/// `dest_std` tells whether the impl's crate links `std`. `None` withholds the member: a name it uses is reachable only
+/// through a private module, or `Type::f` calls an associated function the impl's module cannot see.
 pub(crate) fn qualify_member_paths(
     src: &str,
     origin: &MemberOrigin<'_>,
@@ -183,7 +186,7 @@ pub(crate) fn qualify_member_paths(
     dest_crate: &str,
     dest_std: bool,
     visible: &dyn Fn(&str) -> bool,
-) -> (String, HashSet<String>) {
+) -> Option<(String, HashSet<String>)> {
     let masked = mask_comments_and_strings(src);
     let b = masked.as_bytes();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -245,6 +248,16 @@ pub(crate) fn qualify_member_paths(
             continue;
         }
         if let Some(p) = path_for(ws, &def, dest_crate, dest_std) {
+            let p = visible::visible_crate_path(ws, &def, dest_crate, p).ok()?;
+            // `Type::f(…)`: the function must be visible outside the type's module too.
+            let tail = masked[end..].trim_start();
+            if let Some((f, _)) = tail.strip_prefix("::").and_then(|t| next_ident_token(t, t.len() - t.trim_start().len())) {
+                let lower = f.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+                let hidden = |t: String| visible::assoc_fn_hidden(&t, name, ridx_format::raw_names::of_token(f), p.starts_with("crate::"));
+                if lower && std::fs::read_to_string(def.resolved_path()).is_ok_and(hidden) {
+                    return None;
+                }
+            }
             roots.insert(p.split("::").next().unwrap_or_default().to_string());
             edits.push((i, end, p));
         }
@@ -253,7 +266,7 @@ pub(crate) fn qualify_member_paths(
     for (lo, hi, text) in edits.into_iter().rev() {
         out.replace_range(lo..hi, &text);
     }
-    (out, roots)
+    Some((out, roots))
 }
 
 /// Names that start a path in `src` (an impl header): `E: de::Error` makes `E` and `de` visible, not `Error`.

@@ -186,6 +186,55 @@ fn test_default_members_write_a_reexported_io_result_with_its_argument() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A crate whose `model.rs` holds `model_src` with the trait `Annotate` on line 3 and the type `type_name` on `ty_line`
+/// (a reference to it on `ref_line`), and whose root implements `Annotate`: the resulting impl, if offered.
+fn implemented_from_model(tag: &str, model_src: &str, type_name: &str, type_path: &str, ty_line: u32, ref_line: u32) -> Option<String> {
+    let root = temp_root(tag);
+    fs::create_dir_all(root.join("src/model")).unwrap();
+    let lib = root.join("src/lib.rs");
+    let model = root.join("src/model.rs");
+    let (l, m) = (lib.to_str().unwrap(), model.to_str().unwrap());
+    let code = "pub mod model;\npub struct X;\nimpl model::Annotate for X {\n    fn id(&self) -> u8 { 0 }\n}\n";
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+    fs::write(&lib, code).unwrap();
+    fs::write(&model, model_src).unwrap();
+    fs::write(root.join("src/model/tool.rs"), "pub struct Note;\n").unwrap();
+    let mut builder = FixtureIndexBuilder::new("fx", "0.1.0");
+    builder.add_def("X", "fx::X", DefKind::Struct, l, 2, 12, 2, 13);
+    let tr = builder.add_def("Annotate", "fx::model::Annotate", DefKind::Trait, m, 3, 11, 3, 19);
+    builder.add_ref("fx::model::Annotate", l, 3, 12, 3, 20, Some(tr), Some(m), 3, 11, DefKind::Trait);
+    let (def_file, line, col) = (if type_path.contains("tool") { root.join("src/model/tool.rs") } else { model.clone() }, ty_line, 12);
+    let df = def_file.to_str().unwrap().to_string();
+    let ty = builder.add_def(type_name, type_path, DefKind::Struct, &df, line, col, line, col + type_name.len() as u32);
+    let ref_col = model_src.lines().nth(ref_line as usize - 1).unwrap().rfind(type_name).unwrap() as u32 + 1;
+    builder.add_ref(type_path, m, ref_line, ref_col, ref_line, ref_col + type_name.len() as u32, Some(ty), Some(&df), line, col, DefKind::Struct);
+    let ridx = root.join("index.ridx");
+    builder.write_to_file(&ridx);
+    let mut ws = WorkspaceIndex::open(&ridx).unwrap();
+    ws.set_workspace_root(Some(root.clone()));
+    let out = implemented(code, &format!("file://{l}"), 3, &ws, &OverlayManager::new());
+    let _ = fs::remove_dir_all(&root);
+    out
+}
+
+#[test]
+fn test_default_members_never_write_a_private_module_or_associated_function() {
+    // The type lives in a private module its parent re-exports: the copy names the re-export.
+    let reexported = "mod tool;\npub use tool::Note;\npub trait Annotate {\n    fn id(&self) -> u8;\n    fn note(&self) -> Option<Note> { None }\n}\n";
+    let updated = implemented_from_model("reexp", reexported, "Note", "fx::model::tool::Note", 1, 5).expect("`note` reaches `Note` through `model`");
+    assert!(updated.contains("Option<crate::model::Note>") && !updated.contains("tool::"), "{updated}");
+    // No visible path at all: the member is withheld.
+    let hidden = "mod tool;\npub trait Annotate {\n    fn id(&self) -> u8;\n    fn note(&self) -> Option<Note> { None }\n}\nuse tool::Note;\n";
+    assert_eq!(implemented_from_model("hidden", hidden, "Note", "fx::model::tool::Note", 1, 4), None);
+    // `Pair::new` is private to `model`: copying the call elsewhere would not compile.
+    let pair = |vis: &str| {
+        format!("pub struct Pair;\nimpl Pair {{ {vis}fn new() -> Self {{ Pair }} }}\npub trait Annotate {{\n    fn id(&self) -> u8;\n    fn pair(&self) -> u8 {{ let _p = Pair::new(); 0 }}\n}}\n")
+    };
+    assert_eq!(implemented_from_model("private_new", &pair(""), "Pair", "fx::model::Pair", 1, 5), None);
+    let public = implemented_from_model("pub_new", &pair("pub "), "Pair", "fx::model::Pair", 1, 5).expect("a public `new` is callable");
+    assert!(public.contains("crate::model::Pair::new()"), "{public}");
+}
+
 #[test]
 fn test_default_members_find_the_trait_name_after_the_impl_generics() {
     let hdr = "impl<W: io::Write, F: for<'a> Fn(&'a dyn io::Write)> fmt::Write for Out<W, F> {";

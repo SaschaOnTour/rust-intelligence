@@ -170,7 +170,12 @@ pub fn build_implement_default_members(
                         || m.fn_gen_names.contains(t)
                         || trait_gen_names.contains(t)
                 };
-                let (src, roots) = qualify_member_paths(&m.fn_src, &origin, ws, &dest_crate, dest_std, &visible);
+                let Some((src, roots)) = qualify_member_paths(&m.fn_src, &origin, ws, &dest_crate, dest_std, &visible) else {
+                    if std_trait {
+                        continue;
+                    }
+                    return None;
+                };
                 let src = write_shadowed(&src, &mask_comments_and_strings(&src), &shadow_paths, &impl_sees);
                 // Methods the body calls that the index resolves to something reachable from the impl.
                 let trait_in_scope = |t: &str| is_rust_kw_or_prelude(t) || (!std_trait && (doc_scope.contains(t) || hdr_heads.contains(t)));

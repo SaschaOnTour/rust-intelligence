@@ -4,13 +4,15 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-31
+
 ### Changed
 
 - "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body has no `?` and calls only macros of the standard library, and whose calls are all in its own module of its own file. Attributes such as `#[salsa::tracked]` rule it out too. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
 
 ### Fixed
 
-- Struct conversions now stop when the index knows the struct but cannot account for its uses. A function or enum variant with the same name keeps its own syntax. A struct literal in a closure after `return` no longer gets redundant parentheses.
+- Struct conversions now stop when the index knows the struct but cannot account for its uses. When the index identifies a function or enum variant with the same name, the conversion leaves it alone. A struct literal in a closure after `return` no longer gets redundant parentheses.
 - Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
 - Converting a tuple struct now writes `(self.field1)(x)` for a callable field and replaces numeric field names in patterns and literals. The action stays hidden when a macro supplies the constructor.
 - Struct conversions leave `Self` and `self` in a nested implementation of another type alone. A derive on the struct itself can now read fields that change shape.
@@ -28,7 +30,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 - A code action request inside of an attribute with a brace in its arguments no longer fails.
 - Struct conversions now skip cases where the edit would reorder a borrow or call, break a derive or miss a constructor or tuple field in a macro definition.
 - Implement default members now looks up the trait named by the impl and keeps its return types, including `fmt::Result` and `io::Result`. Code actions also check for captures in derives, private constructor arguments, existing conversions in macros and names shared by types and attributes.
-- A rename no longer takes a minute when a test without an index uses the name many times. In syn, renaming the field `span` from `tests/test_expr.rs` took 73 seconds in 0.7.2.
+- Rename now checks shared files before resolving repeated uses in an unindexed test. In two runs on Apple Silicon, renaming `span` from `tests/test_expr.rs` in syn took 2.6 and 2.8 seconds on the [#260](https://github.com/alex09x/rust-intelligence/pull/260) branch, down from over 73 seconds on 0.7.2.
 - Renaming an import alias such as `use … as test` leaves the `test` in `#[cfg(test)]`, `cfg!(test)` and lint attributes alone. Before, the edit turned the condition into another one and the tests were no longer built.
 - If the settings of a build replace a function with one of another crate, as in `#[cfg(feature = "colors")] pub use console::style;`, a rename of the function is refused. The code in use names the other one.
 - A module that a derive creates, as `#[snafu(module)]` does, cannot be renamed at its uses.

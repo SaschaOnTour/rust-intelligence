@@ -1,6 +1,6 @@
 [package]
 name = "ridx-format"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2021"
 description = "Fast, compact, zero-copy binary index format for Rust Intelligence"
 authors = ["Alexander Panasenko <alex@prod.codes>"]
@@ -12,7 +12,7 @@ keywords = ["index", "mmap", "zero-copy", "lsp", "code-intelligence"]
 categories = ["development-tools", "encoding"]
 
 [dependencies]
-ridx-syntax = { version = "0.7.2", path = "../ridx-syntax" }
+ridx-syntax = { version = "0.7.3", path = "../ridx-syntax" }
 memmap2 = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

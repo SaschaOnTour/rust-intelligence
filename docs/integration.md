@@ -205,8 +205,15 @@ rust-analyzer), `generate_impl`, `generate_new`, `generate_single_field_struct_f
 `inline_into_callers`, `inline_local_variable`, `inline_macro`, `inline_type_alias_uses`, `make_raw_string`,
 `make_usual_string`, `promote_local_to_const`, `remove_hash`, `replace_qualified_name_with_use`,
 `wrap_return_type_in_option`, `wrap_return_type_in_result`; ridx's own: `organize_imports`, `prefix_with_underscore`,
-`remove_unnecessary_mut`. An action is never asked for by its place in the list. Where ridx offers an assist in fewer places than
-rust-analyzer, it is where the result would not compile: `auto_import` takes a name rustc does not find in scope and offers
+`remove_unnecessary_mut`. Use the action id to identify an action. The order of the list can change.
+
+Since 0.7.3, `inline_into_callers` requires all calls to be in the function's own file and module.
+It skips functions with a receiver, type parameters, a borrowed return value or a body that uses `?`.
+A caller that would change what a name in the body refers to can also rule out the edit.
+Both struct conversions stop if the index knows the struct but cannot account for its uses.
+A missing action can mean that ridx could not verify the edit.
+
+`auto_import` takes a name rustc does not find in scope and offers
 the items of that name which the crate can import there, by a path that can be written there; `inline_local_variable` inlines a binding used once, as
 a value copied where it goes (an argument, a `let` by value, a returned, tupled, cast or arithmetic operand, a
 block's value; not a scrutinee a `ref` pattern borrows, a comparison, a receiver or a borrow, through parentheses
@@ -402,7 +409,7 @@ does the same. The variable works for every command.
   two built last. **available**, and the copies are kept since 0.5.2
   Checks for targets with `required-features` use the same uncached wrapper mode as the main check.
   Downloaded sources remain available offline. Separate feature groups can compile the same dependencies
-  more than once. A new worktree can reuse dependency index shards but still runs the compiler. **next release**
+  more than once. A new worktree can reuse dependency index shards but still runs the compiler. **available since 0.7.3**
 - `RIDX_CARGO` names the Cargo to run in place of the `cargo` in `PATH`, for the index and for the check of saved files.
   `CARGO` is not read: Cargo sets it for all that it starts, to the program of one toolchain, and the index needs the
   toolchain of `ridx-driver`. **available since 0.6.0**

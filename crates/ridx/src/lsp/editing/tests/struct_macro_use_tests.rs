@@ -58,8 +58,17 @@ fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
         target_file: Some(path.into()),
         target_unit: Some(target_unit.into()),
         target_line: 1,
-        target_col: source.find(if named { "u8" } else { "x" }).unwrap() as u32 + 1,
-        kind: DefKind::Field,
+        target_col: source
+            .find(if !named {
+                "x"
+            } else if field == "sample::S" {
+                "S"
+            } else {
+                "u8"
+            })
+            .unwrap() as u32
+            + 1,
+        kind: if field == "sample::S" { DefKind::StructCtor } else { DefKind::Field },
         is_write: false,
         is_macro_expansion: !body,
     };
@@ -87,6 +96,12 @@ fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
 fn another_types_derive_reads_the_tuple_field() {
     assert!(!offer(false, "sample::S::0", "unit", true));
     assert!(offer(false, "sample::Other::0", "unit", true));
+}
+
+#[test]
+fn a_macro_emits_a_call_to_the_constructor() {
+    assert!(!offer(false, "sample::S", "unit", true));
+    assert!(offer(false, "sample::S", "different", true));
 }
 
 #[test]

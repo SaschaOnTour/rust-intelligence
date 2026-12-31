@@ -242,6 +242,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
     let mut constructors = Vec::new();
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
     let named_defs: Vec<String> = fields.iter().enumerate().map(|(idx, f)| named_field_decl(idx, f)).collect();
     raw_edits.push((*open_delim_byte, *end_byte, format!(" {{ {} }}", named_defs.join(", "))));
 
@@ -265,8 +266,8 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
                     if k < mod_hi && mb[k] == b'(' {
                         let paren_end = skip_balanced(mb, k, b'(', b')')?;
                         constructors.push((after_tf, k, paren_end));
-                        i = paren_end;
-                        continue;
+                    } else if k < mod_hi && mb[k] == b'{' {
+                        super::action_struct_conv_named::fields::record(&tree, k, fields.len(), &mut raw_edits)?;
                     } else if tok == item.name && is_bare_value_ctor_fn_ref(masked_doc, mod_lo, i, after_tf) {
                         return None;
                     }
@@ -315,8 +316,10 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
     }
 
     // A constructor can enclose a field read, e.g. Self(self.0). Rewrite the read first.
-    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
-    for (after_tf, k, end) in constructors {
+    if raw_edits.iter().any(|e| masked_doc[e.1..].trim_start().starts_with('(')) {
+        super::action_struct_conv_named::fields::callable(&tree, masked_doc, &mut raw_edits)?;
+    }
+    for (after_tf, k, end) in constructors.into_iter().rev() {
         let inside = |e: &(usize, usize, String)| k < e.0 && e.1 < end;
         let nested: Vec<_> = raw_edits.iter().filter(|e| inside(e)).cloned().collect();
         raw_edits.retain(|e| !inside(e));

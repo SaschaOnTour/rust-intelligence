@@ -32,27 +32,31 @@ impl WorkspaceIndex {
         let owners: HashSet<_> = self.resolved_reader_file_ids(file).into_iter().map(|(i, _)| i).chain(item.target_reader_idx).collect();
         let units: HashSet<_> = owners.iter().map(|&i| self.readers[i].unit_key()).filter(|u| !u.is_empty()).chain(item.target_unit_key).collect();
         let full = self.complete_path(item.target_reader_idx, item.target_path);
-        let paths: Vec<_> = fields.iter().map(|field| format!("{full}::{field}")).collect();
+        let mut paths: Vec<_> = fields.iter().map(|field| (format!("{full}::{field}"), DefKind::Field)).collect();
+        // A proc macro may build the tuple without naming a single field.
+        if fields.first() == Some(&"0") {
+            paths.push((full.to_string(), DefKind::StructCtor));
+        }
         self.readers.iter().enumerate().any(|(i, reader)| {
             if self.is_reader_external(i) {
                 return false;
             }
-            let uses = |path: &str| {
+            let uses = |path: &str, kind: DefKind| {
                 let same = |r: &crate::RefEntry| {
                     let unit = reader.get_str(r.target_unit_offset());
-                    r.kind == DefKind::Field as u8 && (unit.is_empty() || units.contains(unit))
+                    r.kind == kind as u8 && (unit.is_empty() || units.contains(unit))
                 };
                 reader.names_in_macros_of(path).iter().any(same) || reader.references_by_macros(path).into_iter().any(same)
             };
-            paths.iter().any(|p| {
-                if uses(p) {
+            paths.iter().any(|(p, kind)| {
+                if uses(p, *kind) {
                     return true;
                 }
                 if !owners.contains(&i) {
                     return false;
                 }
                 let local = reader.recorded(p);
-                local != p.as_str() && uses(&local)
+                local != p.as_str() && uses(&local, *kind)
             })
         })
     }

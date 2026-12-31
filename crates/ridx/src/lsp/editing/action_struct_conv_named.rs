@@ -30,6 +30,7 @@ use std::path::PathBuf;
 
 pub(super) mod cond_head;
 mod coverage;
+pub(super) mod fields;
 
 /// A file the conversion edits: the document itself or another one.
 struct Work {
@@ -40,13 +41,14 @@ struct Work {
     edits: Vec<RawEdit>,
     /// `(edit start, opening parenthesis)` of each `Name(..)` / `Self(..)` to rewrite.
     ctors: Vec<(usize, usize)>,
+    records: Vec<usize>,
 }
 
 impl Work {
     fn new(src: String, shown: String) -> Self {
         let masked = mask_comments_and_strings(&src);
         let starts = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        Work { shown, src, masked, starts, edits: Vec::new(), ctors: Vec::new() }
+        Work { shown, src, masked, starts, edits: Vec::new(), ctors: Vec::new(), records: Vec::new() }
     }
 }
 
@@ -141,7 +143,11 @@ pub fn build_convert_to_named_struct_indexed(
                 continue;
             }
             let before = w.masked[..at].trim_end();
-            if !(before.ends_with('.') && !before.ends_with("..")) || !w.src[at..].starts_with(&n) || w.src[at + n.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+            if !w.src[at..].starts_with(&n) || w.src[at + n.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            let label = w.masked[at + n.len()..].trim_start().starts_with(':');
+            if !label && !(before.ends_with('.') && !before.ends_with("..")) {
                 return None;
             }
             w.edits.push((at, at + n.len(), format!("field{}", idx + 1)));
@@ -173,7 +179,7 @@ pub fn build_convert_to_named_struct_indexed(
                 let k = p + 4 + m[p + 4..].len() - m[p + 4..].trim_start().len();
                 match mb.get(k) {
                     Some(b'(') => w.ctors.push((p + 4, k)),
-                    Some(b'{') => return None,
+                    Some(b'{') => w.records.push(k),
                     _ => {}
                 }
             }
@@ -183,8 +189,8 @@ pub fn build_convert_to_named_struct_indexed(
         let k = after_tf + m[after_tf..].len() - m[after_tf..].trim_start().len();
         match m.as_bytes().get(k) {
             Some(b'(') => w.ctors.push((after_tf, k)),
-            // `-> Name {` opens a body; elsewhere a brace after a tuple struct's name is no expression to rewrite.
-            Some(b'{') if !follows_type_prefix(m, b) => return None,
+            // `-> Name {` opens a body. A record can also spell a tuple field by number.
+            Some(b'{') if !follows_type_prefix(m, b) => w.records.push(k),
             Some(b'{') => {}
             _ if is_value_use(m, b, after_tf) => return None,
             _ => {}
@@ -208,6 +214,14 @@ pub fn build_convert_to_named_struct_indexed(
         let mut edits: Vec<RawEdit> = Vec::new();
         let mut accesses = std::mem::take(&mut w.edits);
         let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&w.src));
+        for k in w.records {
+            fields::record(&tree, k, fields.len(), &mut accesses)?;
+        }
+        accesses.sort_unstable();
+        accesses.dedup();
+        if accesses.iter().any(|e| w.masked[e.1..].trim_start().starts_with('(')) {
+            fields::callable(&tree, &w.masked, &mut accesses)?;
+        }
         for (lo, k) in w.ctors.clone() {
             let end = skip_balanced(w.masked.as_bytes(), k, b'(', b')')?;
             let (inner_lo, inner_hi) = (k + 1, end - 1);

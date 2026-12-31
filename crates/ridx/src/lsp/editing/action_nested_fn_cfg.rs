@@ -80,9 +80,53 @@ pub(crate) fn blank_cfg_twins(masked: &str, open: usize, close: usize, own: (usi
     used.then_some(text)
 }
 
+/// Whether NAME occurs as a whole word inside an attribute (`#[..]` / `#![..]`) of `masked[lo..hi]`, judged on the raw
+/// `text` so that string arguments (`#[argh(option, default = "f()")]`) count. A derive or attribute macro expands
+/// such an attribute into an item, and an item can neither capture a closure (E0434) nor name a removed alias.
+pub(crate) fn name_in_attrs(text: &str, masked: &str, lo: usize, hi: usize, name: &str) -> bool {
+    let b = masked.as_bytes();
+    let mut i = lo;
+    while i + 1 < hi {
+        let open = match (b[i], b[i + 1], b.get(i + 2)) {
+            (b'#', b'[', _) => i + 1,
+            (b'#', b'!', Some(b'[')) => i + 2,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        // An attribute that cannot be delimited is taken as a use: decline rather than guess.
+        let Some(end) = skip_balanced(b, open, b'[', b']') else { return true };
+        if has_word(&text[open..end.min(text.len())], name) {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
+/// Whether `hay` contains `name` delimited by non-identifier bytes (`r#name` matches too).
+pub(crate) fn has_word(hay: &str, name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let hb = hay.as_bytes();
+    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii();
+    hay.match_indices(name).any(|(at, _)| {
+        let end = at + name.len();
+        (at == 0 || !is_id(hb[at - 1])) && (end >= hb.len() || !is_id(hb[end]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{blank_cfg_twins, only_statement_attrs};
+    use super::{blank_cfg_twins, has_word, name_in_attrs, only_statement_attrs};
+
+    #[test]
+    fn names_inside_attributes_are_found() {
+        let t = "#[argh(option, default = \"call_me()\")] x: String, #![allow(dead)] #[tabled(crate = \"u\")]";
+        assert!(name_in_attrs(t, t, 0, t.len(), "call_me") && name_in_attrs(t, t, 0, t.len(), "tabled"));
+        assert!(!name_in_attrs(t, t, 0, t.len(), "x") && !name_in_attrs(t, t, 0, t.len(), "call"));
+        assert!(has_word("a::r#ty", "ty") && !has_word("tyx", "ty"));
+    }
 
     #[test]
     fn cfg_twins_are_not_uses() {

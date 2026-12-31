@@ -54,6 +54,10 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
     if has_keyword(hdr_m, "async") || has_keyword(hdr_m, "const") {
         return None;
     }
+    // `impl Trait` in argument position is a hidden generic; a closure parameter cannot have it (E0562).
+    if has_keyword(params_src, "impl") {
+        return None;
+    }
     // Avoid closure return-reference lifetime inference pitfalls (`|x: &T| -> &T`).
     if let Some(r) = ret_src {
         if (r.contains('&') || r.contains('\'')) && params_src.contains('&') {
@@ -67,6 +71,11 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
     }
     let after_slice = &masked_doc[*bc..blk_close];
     if after_slice.contains(&format!("{}::<", item.name)) || nested_fn_has_non_runtime_ref(after_slice, &masked_doc[blk_open..blk_close], &item.name) {
+        return None;
+    }
+    // A use inside an attribute (a derive helper's `default = "f()"`, an attribute macro's input) ends up in a
+    // generated item, which cannot capture the closure (E0434).
+    if nested_cfg::name_in_attrs(doc_text, masked_doc, *bc, blk_close, &item.name) {
         return None;
     }
 
@@ -93,6 +102,12 @@ pub fn build_inline_type_alias(doc_text: &str, masked_doc: &str, starts: &[usize
     };
     let (mod_lo, mod_hi) = enclosing_module_span(masked_doc, item.decl_start_byte);
     if !is_leaf_scope_without_macros(&masked_doc[mod_lo..mod_hi], &item.name) {
+        return None;
+    }
+    // The alias's name inside an attribute belongs to another namespace (a derive helper `#[name(..)]`, a tool path)
+    // or is macro input whose expansion may name the alias: it must not be rewritten, and the alias must stay.
+    let (al_lo, al_hi) = line_deletion_span(doc_text, item.first_attr_byte, *end_byte);
+    if nested_cfg::name_in_attrs(doc_text, masked_doc, mod_lo, al_lo, &item.name) || nested_cfg::name_in_attrs(doc_text, masked_doc, al_hi, mod_hi, &item.name) {
         return None;
     }
 

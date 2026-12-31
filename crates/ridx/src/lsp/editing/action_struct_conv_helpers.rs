@@ -128,6 +128,9 @@ pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, 
     let entries = merge_continuations(split_top_level_commas(inner_src));
     let mut rest: Option<String> = None;
     let mut slots: Vec<Option<String>> = vec![None; expected];
+    // A tuple evaluates arguments in declaration order. Don't move a borrow, call or other
+    // expression across an earlier initializer. Plain names and literals may trade places.
+    let mut last_complex = None;
     for (n, entry) in entries.iter().enumerate() {
         let (comments, t) = split_leading_comments(entry.trim());
         let (cfgs, t) = split_leading_cfgs(t)?;
@@ -157,9 +160,19 @@ pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, 
         if slots[idx].is_some() {
             return None;
         }
+        let plain = val_str.strip_prefix("r#").unwrap_or(&val_str).chars().all(|c| c.is_alphanumeric() || c == '_');
+        if last_complex.is_some_and(|i| i > idx) || (!plain && slots[idx + 1..].iter().any(Option::is_some)) {
+            return None;
+        }
+        if !plain {
+            last_complex = Some(idx);
+        }
         // A trailing line comment would swallow the `,` or `)` that follows the value; a line break ends it.
         let eol = if val_str.rsplit('\n').next().is_some_and(|l| l.contains("//")) { "\n" } else { "" };
         slots[idx] = Some(format!("{comments}{val_str}{eol}"));
+    }
+    if rest.as_deref().is_some_and(|s| s != "_") && last_complex.is_some_and(|i| slots[..i].iter().any(Option::is_none)) {
+        return None;
     }
     let ordered: Option<Vec<String>> = slots
         .into_iter()

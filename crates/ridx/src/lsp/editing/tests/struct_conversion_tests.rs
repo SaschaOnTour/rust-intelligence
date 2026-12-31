@@ -1,0 +1,96 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+use super::code_action_assists_tests::{assert_rustc_compiles, query_deferred_and_resolve};
+use super::setup_test_editing;
+use ridx_test_support::apply_text_edits;
+
+fn conversion(code: &str, title: &str) -> Option<String> {
+    let (temp, ws, mut ov, _) = setup_test_editing();
+    let path = temp.join("src/shape.rs");
+    let uri = format!("file://{}", path.display());
+    ov.open_document(&uri, path.to_str().unwrap(), 1, code.to_string());
+    let start = code.find("struct S").unwrap() + 7;
+    let before = &code[..start];
+    let line = before.matches('\n').count() as u32;
+    let col = before.rsplit('\n').next().unwrap().encode_utf16().count() as u32;
+    let actions = query_deferred_and_resolve(&uri, line, col, &ws, &ov);
+    actions.into_iter().find(|(t, _)| t == title).map(|(_, edits)| apply_text_edits(code, edits.as_array().unwrap()))
+}
+
+const TUPLE: &str = "Convert to tuple struct";
+const NAMED: &str = "Convert to named struct";
+
+#[test]
+fn fields_with_shape_dependent_attributes_stay_named() {
+    for src in [
+        "#[derive(Deserialize)]\nstruct S { #[serde(flatten)] rest: Map }",
+        "#[derive(Deserialize)]\nstruct S { #[serde(default)] x: u8, y: u8 }",
+        "#[derive(Deserialize)]\nstruct S { #[serde(default)] x: u8, #[cfg_attr(test, serde(default))] y: u8 }",
+        "#[derive(Deserialize)]\nstruct S { #[cfg_attr(test, serde(flatten))] rest: Map }",
+        "#[derive(Snafu)]\nstruct S { source: Error, location: Location }",
+    ] {
+        assert!(conversion(src, TUPLE).is_none(), "{src}");
+    }
+    assert!(conversion("#[derive(Deserialize)]\nstruct S { x: u8, #[serde(default)] y: u8 }", TUPLE).is_some());
+    assert!(conversion("#[derive(Error)]\n#[error(\"bad {0}\")]\nstruct S(u8);", NAMED).is_none());
+}
+
+#[test]
+fn a_constructor_or_field_in_a_macro_body_blocks_conversion() {
+    for (src, title) in [
+        ("struct S(u8);\nmacro_rules! build { () => { S(0) } }", NAMED),
+        ("struct S(u8);\nmacro_rules! build { () => { S(std::mem::size_of::<u8>() as u8) } }", NAMED),
+        ("struct S(u8);\nmacro_rules! check { ($p:expr) => { assert_eq!($p.tokens.0, 2) } }", NAMED),
+        ("struct S { value: u8 }\nmacro_rules! make { () => { $crate::S { value: 0 } } }", TUPLE),
+    ] {
+        assert!(conversion(src, title).is_none(), "{src}");
+    }
+}
+
+#[test]
+fn a_macro_in_another_source_can_construct_the_struct() {
+    use crate::lsp::editing::action_struct_conv_macro::uses_shape;
+    use ridx_format::{DefKind, WorkspaceIndex};
+    use ridx_test_support::FixtureIndexBuilder;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("lib.rs");
+    let macros = tmp.path().join("macros.rs");
+    let index = tmp.path().join("index.ridx");
+    let file = file.to_str().unwrap();
+    let src = "pub struct S { pub value: u8 }";
+    std::fs::write(file, src).unwrap();
+    let mut builder = FixtureIndexBuilder::new("test_shape", "0.1.0");
+    builder.add_def("S", "test_shape::S", DefKind::Struct, file, 1, 12, 1, 13);
+    builder.add_def("make", "test_shape::make", DefKind::Macro, macros.to_str().unwrap(), 1, 14, 1, 18);
+    builder.write_to_file(&index);
+    let mut ws = WorkspaceIndex::open(&index).unwrap();
+    ws.set_workspace_root(Some(tmp.path().to_path_buf()));
+    std::fs::write(&macros, "macro_rules! make { () => { $crate::S { value: 1 } } }").unwrap();
+    assert!(uses_shape(src, "S", 0, Some(&ws), file));
+    std::fs::write(&macros, "macro_rules! make { () => { S(std::collections::HashMap::new()) } }").unwrap();
+    assert!(uses_shape("struct S(Map);", "S", 1, Some(&ws), file));
+    std::fs::write(&macros, "macro_rules! make { ($x:expr) => { $x.0 } }").unwrap();
+    assert!(uses_shape("struct S(Map);", "S", 1, Some(&ws), file));
+    std::fs::write(macros, "macro_rules! make { () => { Other(0) } } // S(3)").unwrap();
+    assert!(!uses_shape(src, "S", 1, Some(&ws), file));
+}
+
+#[test]
+fn tuple_arguments_keep_the_evaluation_order() {
+    let src = "struct S<'a> { n: &'a mut usize, rest: &'a [u8] }\nfn f<'a>(n: &'a mut usize, buf: &'a [u8]) -> S<'a> { S { rest: &buf[*n..], n } }";
+    assert_rustc_compiles(src, "slice before mutable borrow");
+    assert!(conversion(src, TUPLE).is_none());
+    let src = "struct S { x: u8, y: u8 }\nfn f() -> S { S { y: one(), x: two() } }";
+    assert!(conversion(src, TUPLE).is_none());
+    let src = "struct S { x: u8, y: u8 }\nfn f() -> S { S { y: 1, x: 2 } }";
+    assert_rustc_compiles(&conversion(src, TUPLE).unwrap(), "reordered constants");
+}

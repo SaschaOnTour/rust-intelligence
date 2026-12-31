@@ -59,6 +59,10 @@ pub fn build_convert_to_tuple_struct(
         Some((at, doc_text[at..*open_delim_byte].trim_end().trim_end_matches(',').to_string()))
     };
     let fields = parse_named_fields_clean(raw_fields)?;
+    super::action_struct_conv_attrs::tuple_attributes(fields.iter().map(|f| f.3.as_str()))?;
+    if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, 0, ws, file) {
+        return None;
+    }
     // A `macro_rules!` body naming a field (`$pat.tokens`) is no reference the index holds, and is left unrewritten.
     if fields.is_empty() || fields.len() > 16 || super::action_struct_conv_fields::macro_bodies_name_fields(masked_doc, fields.iter().map(|f| f.1.as_str())) {
         return None;

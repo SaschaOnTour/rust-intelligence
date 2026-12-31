@@ -70,7 +70,8 @@ pub fn parse_item_with_masked(src: &str, masked: &str, starts: &[usize], cursor_
         enclosing_block = Some((br.open_byte, br.close_byte));
         let hdr_floor = find_prev_item_boundary(mb, br.open_byte);
         let (_, hdr_kw_start, cfg_attrs, insert_line0, indent, _) = scan_outer_attrs_and_docs(src, masked, starts, hdr_floor, br.open_byte);
-        let hdr_masked = &masked[hdr_kw_start..br.open_byte];
+        // A brace in an attribute, as `#[cfg_attr(any(), a({ … }))]` has it, is the body of no item.
+        let hdr_masked = masked.get(hdr_kw_start..br.open_byte)?;
         if contains_word(hdr_masked, "macro_rules") {
             return None;
         }

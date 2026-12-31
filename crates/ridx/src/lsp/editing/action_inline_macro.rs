@@ -69,7 +69,7 @@ pub fn plan_inline_macro(doc: &str, file: &str, cursor: usize, ws: &WorkspaceInd
     let def = MacroRulesDef::parse_body(&def_text)?;
     let inner = &doc[call.open + 1..call.close - 1];
     let prefix = crate_prefix(ws, file, &masked, &masked[call.path_start..call.name.0], def_crate.as_deref())?;
-    let expansion = tidy_spacing(&rejoin_punctuation(&def.expand(inner, &prefix)?));
+    let expansion = tidy_spacing(&rejoin_punctuation(&def.expand(inner, in_expansion(&prefix))?));
     let expansion = expansion.trim();
     if expansion.is_empty() || !keeps_meaning(&def_text, inner, expansion, doc) {
         return None;
@@ -176,9 +176,20 @@ pub(super) fn macro_definition(doc: &str, starts: &[usize], file: &str, name_at:
         _ => return None,
     };
     let close = skip_balanced(b, open, b[open], close_ch)?;
-    let own = ws.reader_indices_for_file(file).first().map(|&i| ws.readers()[i].crate_name().replace('-', "_"));
-    let def_crate = ws.reader_indices_for_file(&path.to_string_lossy()).first().map(|&i| ws.readers()[i].crate_name().replace('-', "_"));
-    let foreign = def_crate.filter(|d| own.as_deref() != Some(d.as_str()));
+    // The crates that compile the file, and the one that declares the macro: the package of a test has a library, and `crate` in the test is not that.
+    let own: Vec<String> = ws.resolved_reader_file_ids(file).iter().map(|&(unit, _)| ws.readers()[unit].crate_name().replace('-', "_")).collect();
+    let declared = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let is_it = |s: &&ridx_format::WorkspaceSymbol<'_>| {
+        s.kind == DefKind::Macro && s.span.start_line() == target_line && std::fs::canonicalize(s.resolved_path()).is_ok_and(|file| file == declared)
+    };
+    let symbols = ws.exact_symbols_by_name(name);
+    let crates: Vec<String> = symbols.iter().filter(is_it).map(|s| s.crate_name.replace('-', "_")).collect();
+    let is_own = |name: &String| crates.is_empty() || crates.contains(name);
+    // In a file of both the text cannot name it for each.
+    if own.iter().any(is_own) && !own.iter().all(is_own) {
+        return None;
+    }
+    let foreign = crates.first().filter(|_| !own.iter().any(is_own)).cloned();
     Some((text[open..close].to_string(), foreign))
 }
 
@@ -202,6 +213,11 @@ pub(super) fn crate_prefix(ws: &WorkspaceIndex, file: &str, masked_doc: &str, ca
     let b = masked_doc.as_bytes();
     let named_root = masked_doc.match_indices(&format!("{def_crate}::")).any(|(p, _)| p == 0 || !(is_ident_byte(b[p - 1]) || b[p - 1] == b':'));
     (named_root || ws.extern_crate_names_for_file(file).is_none_or(|l| l.contains(&def_crate))).then(|| format!("::{def_crate}"))
+}
+
+/// The prefix as the expansion takes it: that puts the `::` in front of the name of a crate itself.
+pub(super) fn in_expansion(prefix: &str) -> &str {
+    prefix.trim_start_matches("::")
 }
 
 /// Whether the expansion means what the call meant (see the module documentation).

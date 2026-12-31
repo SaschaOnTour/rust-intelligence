@@ -11,7 +11,7 @@
 //! `ridx/expandMacro` (prod-code, m=20257): the `macro_rules!` call around the cursor and its expansion as source,
 //! fully expanded, or `None` wherever ridx cannot tell the expansion is the one the compiler makes.
 
-use super::action_inline_macro::crate_prefix;
+use super::action_inline_macro::{crate_prefix, in_expansion};
 use super::action_inline_macro_text::{rejoin_punctuation, tidy_spacing};
 use super::action_parse::{line_starts_of, mask_comments_and_strings};
 use ridx_format::{DefKind, WorkspaceIndex};
@@ -281,7 +281,7 @@ pub fn expand_macro_at(doc: &str, file: &str, cursor: usize, ws: &WorkspaceIndex
     // The path as its significant tokens spell it (`crate /* c */ ::m!` is `crate::`: review of 94c450dc).
     let call_path: String = toks[..name_at].iter().map(|t| t.text(doc)).collect();
     let prefix = crate_prefix(ws, file, &masked, &call_path, def_crate.as_deref())?;
-    let expansion = tidy_spacing(&rejoin_punctuation(&def.expand(&doc[open + 1..close - 1], &prefix)?)).trim().to_string();
+    let expansion = tidy_spacing(&rejoin_punctuation(&def.expand(&doc[open + 1..close - 1], in_expansion(&prefix))?)).trim().to_string();
     // Fully expanded: no call `name!(..)` left, `r#name!` included; `a != b` is none.
     let toks: Vec<_> = ridx_syntax::lex(&expansion).into_iter().filter(|t| !t.is_trivia()).collect();
     let calls_again = toks.windows(3).any(|w| matches!(w[0].kind, T::Ident | T::RawIdent) && w[1].kind == T::Bang && matches!(w[2].kind, T::LParen | T::LBracket | T::LBrace));

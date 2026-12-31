@@ -142,6 +142,7 @@ mod hierarchy_identity_tests;
 mod impl_choice_tests;
 pub mod inlay_shift_tests;
 pub mod inline_receiver_tests;
+mod inlined_macro_tests;
 pub mod item_edit_tests;
 pub mod kept_settings_tests;
 mod last_good_tests;

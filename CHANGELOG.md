@@ -6,6 +6,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expand` had the same mistakes.
+- "Replace qualified path with use" leaves `$crate::Name` in macros alone. It is not offered when a `cfg` decides about every place of the path, because the new `use` would be there without that feature too.
+- A code action request inside of an attribute with a brace in its arguments no longer fails.
 - A rename no longer takes a minute when a test without an index uses the name many times. In syn, renaming the field `span` from `tests/test_expr.rs` took 73 seconds in 0.7.2.
 - Renaming an import alias such as `use … as test` leaves the `test` in `#[cfg(test)]`, `cfg!(test)` and lint attributes alone. Before, the edit turned the condition into another one and the tests were no longer built.
 - If the settings of a build replace a function with one of another crate, as in `#[cfg(feature = "colors")] pub use console::style;`, a rename of the function is refused. The code in use names the other one.

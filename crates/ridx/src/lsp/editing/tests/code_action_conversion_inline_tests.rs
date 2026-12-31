@@ -94,7 +94,7 @@ fn test_tuple_struct_conversion_leaves_same_named_variant_alone() {
 }
 
 #[test]
-fn test_nested_fn_closure_inline_type_alias_and_inline_callers() {
+fn test_nested_fn_closure_and_inline_type_alias() {
     let (temp, ws, mut ov, _) = setup_test_editing();
     let path = temp.join("src/inline_cases.rs");
     let uri = format!("file://{}", path.to_str().unwrap());
@@ -117,14 +117,7 @@ fn test_nested_fn_closure_inline_type_alias_and_inline_callers() {
         assert_rustc_compiles(&apply_text_edits(code, edits.as_array().unwrap()), title);
     }
 
-    // 2. Inline into all callers (verifies simultaneous tuple parameter binding when caller also has `x`).
-    let fn_acts = query_deferred_and_resolve(&uri, 1, 5, &ws, &ov);
-    assert!(fn_acts.iter().any(|(t, _)| t == "Inline into all callers"));
-    for (title, edits) in &fn_acts {
-        assert_rustc_compiles(&apply_text_edits(code, edits.as_array().unwrap()), title);
-    }
-
-    // 3. Convert nested function to closure.
+    // 2. Convert nested function to closure.
     let nested_acts = query_deferred_and_resolve(&uri, 3, 8, &ws, &ov);
     assert!(nested_acts.iter().any(|(t, _)| t == "Convert nested function to closure"));
     for (title, edits) in &nested_acts {

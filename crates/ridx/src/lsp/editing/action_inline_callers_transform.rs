@@ -157,7 +157,8 @@ pub(crate) fn process_call_site(
     for (i, arg) in masked_args.iter().enumerate() {
         let mut bound_before = plain.iter().take(i).filter_map(|p| p.ident.as_deref()).map(|id| raw_names::of_token(id.trim_start_matches("mut ")));
         args_at_once |= bound_before.any(|id| raw_names::places(arg, id).next().is_some());
-        if arg.contains('|') || (self_kind.is_some() && contains_word(arg, "this")) {
+        let is_untyped = plain.get(i).and_then(|p| p.ident.as_deref()) == Some(arg.trim()) && super::action_inline_callers_result::is_of_closure(&masked[..call_start], arg.trim());
+        if is_untyped || arg.contains('|') || (self_kind.is_some() && contains_word(arg, "this")) {
             return None;
         }
         // An `impl Trait` parameter takes only a variable or a reference to one: a literal bound by `let` has no type
@@ -170,7 +171,8 @@ pub(crate) fn process_call_site(
             return None;
         }
         // `ModelMock::new(&[])`: what an empty list is of, the type of the parameter told.
-        if plain.get(i).is_some_and(|p| p.ty.is_none()) && (a == "None" || a.strip_suffix(']').is_some_and(|a| a.trim_end().ends_with('['))) {
+        let is_written = |p: &&FnParamInfo| p.decl_ty.as_deref().map(normalize_param_type_for_binding).is_some_and(|ty| is_writable_binding_type(&ty));
+        if plain.get(i).is_some_and(|p| !is_written(p)) && (a == "None" || a.strip_suffix(']').is_some_and(|a| a.trim_end().ends_with('['))) {
             return None;
         }
         // A call argument is bound with the parameter's type written out, else its generic return stays uninferred
@@ -190,9 +192,7 @@ pub(crate) fn process_call_site(
         }
     }
 
-    let prev_ch = masked[..call_start].trim_end().as_bytes().last().copied().unwrap_or(b'{');
-    let next_ch = masked[call_end..].trim_start().as_bytes().first().copied().unwrap_or(b'}');
-    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}') || super::action_inline_callers_result::is_value_place(masked, call_start);
+    let standalone = super::action_inline_callers_result::is_value_place(masked, call_start, call_end);
 
     let inlined = format_inlined_call(recv_expr, self_kind, recv_ty, params, &raw_args, body_src, standalone, recv_in_match, args_at_once);
     Some((call_start, call_end, inlined))

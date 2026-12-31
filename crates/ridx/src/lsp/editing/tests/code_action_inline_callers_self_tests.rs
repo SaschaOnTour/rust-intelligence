@@ -75,8 +75,8 @@ fn test_inline_result_fn_compiles() {
     let (cleaned, def_ids) = builder.add_defs_with_ids(code, &lib_str, "test_result", DefKind::Fn);
     let _ = fs::write(&lib_file, &cleaned);
 
-    builder.add_ref("test_result::compute", &lib_str, 0, 3, 0, 10, Some(def_ids[0]), Some(&lib_str), 0, 3, DefKind::Fn);
-    builder.add_ref("test_result::compute", &lib_str, 4, 14, 4, 21, Some(def_ids[0]), Some(&lib_str), 0, 3, DefKind::Fn);
+    builder.add_ref("test_result::compute", &lib_str, 1, 4, 1, 11, Some(def_ids[0]), Some(&lib_str), 1, 4, DefKind::Fn);
+    builder.add_ref("test_result::compute", &lib_str, 5, 15, 5, 22, Some(def_ids[0]), Some(&lib_str), 1, 4, DefKind::Fn);
 
     let ridx_file = temp_dir.join("index.ridx");
     builder.write_to_file(&ridx_file);

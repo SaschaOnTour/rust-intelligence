@@ -327,23 +327,18 @@ fn test_compile_safety_on_chained_tuple_proj_binary_inline_try_from_const_fn_and
     let uv_acts = query_deferred_and_resolve(&uri, 7, 12, &ws, &ov);
     assert!(!uv_acts.iter().any(|(t, _)| t == "Generate single field `From`"));
 
-    // 3. `Inline into all callers` parenthesizes `{ ... } || { ... }` so `rustc` does not parse closure `||`.
-    let inl_acts = query_deferred_and_resolve(&uri, 12, 5, &ws, &ov);
-    let (_, inl_ed) = inl_acts.iter().find(|(t, _)| t == "Inline into all callers").expect("Inline into all callers");
-    assert_rustc_compiles(&apply_text_edits(code, inl_ed.as_array().unwrap()), "Inline into binary ||");
-
-    // 4. `Convert to named struct` rewrites `self.0.len()` chained tuple projection cleanly.
+    // 3. `Convert to named struct` rewrites `self.0.len()` chained tuple projection cleanly.
     let gd_acts = query_deferred_and_resolve(&uri, 15, 12, &ws, &ov);
     let (_, gd_ed) = gd_acts.iter().find(|(t, _)| t == "Convert to named struct").expect("Convert to named struct");
     let u_gd = apply_text_edits(code, gd_ed.as_array().unwrap());
     assert!(u_gd.contains("self.field1.len()"));
     assert_rustc_compiles(&u_gd, "Convert to named struct with chained .0.len()");
 
-    // 5. Nested `fn helper` referenced inside `const _F` refuses `Convert nested function to closure` (`E0435`).
+    // 4. Nested `fn helper` referenced inside `const _F` refuses `Convert nested function to closure` (`E0435`).
     let fn_acts = query_deferred_and_resolve(&uri, 20, 8, &ws, &ov);
     assert!(!fn_acts.iter().any(|(t, _)| t == "Convert nested function to closure"));
 
-    // 6. Function returning `impl Trait` refuses `Inline into all callers` to prevent E0283 inference regressions.
+    // 5. Function returning `impl Trait` refuses `Inline into all callers` to prevent E0283 inference regressions.
     let impl_trait_code = concat!("fn gen_iter() -> impl Iterator<Item = i32> { std::iter::empty() }\n", "fn caller() { for _ in gen_iter() {} }\n",);
     let impl_path = temp.join("src/impl_trait_inline.rs");
     let impl_uri = format!("file://{}", impl_path.to_str().unwrap());

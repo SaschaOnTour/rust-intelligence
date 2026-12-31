@@ -6,6 +6,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Renaming an item inside a block no longer changes another item of the same name in a different block of the module. `const _: () = { macro_rules! add … };` written twice is an example.
+- If a macro that ridx cannot find gets a type, as in `assert_impl_all!(Row: Send)`, a rename of the struct, union, trait or type alias is refused. Before, that worked for enums only.
 - When `ridx index` writes to a file or CI log, extra checks for targets with `required-features` respect Cargo's progress settings. The target name stays visible. With Mitts, the editor keeps showing the target until any retry finishes.
 
 ## [0.7.2] - 2026-12-31

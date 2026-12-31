@@ -96,6 +96,15 @@ fn module(tree: &SyntaxTree<'_>, id: NodeId) -> Option<NodeId> {
     tree.ancestors(id).find(|&node| tree.kind(node) == K::Module)
 }
 
+/// Whether the module of `node` lies in `outer` and has all its names through `use super::*`, as test modules do.
+fn sees_parent(tree: &SyntaxTree<'_>, node: NodeId, outer: Option<NodeId>) -> bool {
+    let Some(own) = module(tree, node) else { return false };
+    let parent = tree.parent(own).and_then(|above| module(tree, above));
+    let is_glob =
+        |&id: &NodeId| tree.kind(id) == K::Use && module(tree, id) == Some(own) && code(tree, id).iter().map(|t| t.text(tree.src)).collect::<String>().ends_with("usesuper::*;");
+    parent == outer && tree.descendants(own).any(|id| is_glob(&id))
+}
+
 /// A macro that discards all captures cannot use the name through them.
 fn discards_arguments(tree: &SyntaxTree<'_>, call: NodeId) -> bool {
     let Some(path) = tree.child(call, K::Path) else { return false };
@@ -118,20 +127,22 @@ fn discards_arguments(tree: &SyntaxTree<'_>, call: NodeId) -> bool {
 fn unedited_argument(tree: &SyntaxTree<'_>, at: usize, name: &str, changed: &HashSet<usize>, known_value: impl Fn(u32, u32) -> bool) -> Option<usize> {
     let decl = tree.covering_of(at, K::Name)?;
     let kind = tree.kind(tree.parent(decl)?);
-    if !matches!(kind, K::MacroRules | K::Enum) {
+    let is_type = matches!(kind, K::Struct | K::Enum | K::Union | K::TypeAlias | K::Trait);
+    if kind != K::MacroRules && !is_type {
         return None;
     }
     for node in tree.descendants(tree.root()).filter(|&n| tree.kind(n) == K::MacroCall) {
         let outer_macro = kind == K::MacroRules && at < tree.range(node).start && module(tree, decl).is_none_or(|outer| tree.ancestors(node).any(|id| id == outer));
         let in_scope = outer_macro
             || module(tree, node) == module(tree, decl)
+            || sees_parent(tree, node, module(tree, decl))
             || changed.iter().any(|&start| tree.covering_of(start, K::Use).is_some_and(|id| module(tree, id) == module(tree, node)));
         if !in_scope {
             continue;
         }
         let Some(args) = tree.child(node, K::TokenTree) else { continue };
         let words = code(tree, args);
-        if kind == K::Enum {
+        if is_type {
             for part in words.windows(4) {
                 if matches!(part[0].text(tree.src), "(" | "[" | "{" | ",")
                     && raw_names::is_token_of(part[1].text(tree.src), name)
@@ -202,7 +213,7 @@ pub(super) fn check(
         if other_import(ws, &asked.file, def) {
             return Err(refusal(name, def.file, def.start_line, "the import belongs to a different target"));
         }
-        if name == def.name && !matches!(def.kind, DefKind::Field | DefKind::Macro | DefKind::Enum) {
+        if name == def.name && !matches!(def.kind, DefKind::Field | DefKind::Macro | DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::TyAlias | DefKind::Trait) {
             return Ok(());
         }
     }
@@ -224,7 +235,7 @@ pub(super) fn check(
             disk = value;
             &disk
         };
-        let has_inputs = src.contains('!') && (src.contains("enum") || src.contains("macro_rules") || src.contains("struct"));
+        let has_inputs = src.contains('!') && ["struct", "enum", "macro_rules", "trait", "type", "union"].iter().any(|word| src.contains(word));
         if !has_inputs && alias.is_none() {
             continue;
         }

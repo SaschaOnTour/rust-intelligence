@@ -96,10 +96,14 @@ impl IndexProgress {
             running
                 .iter()
                 .map(|root| {
+                    // The worker may still be rotating the old log. Read the next run on the next poll.
+                    if ended.contains(root) {
+                        return None;
+                    }
                     let mut count = built(root)?;
                     // An extra check can outgrow the log tail. Keep this root's main count
                     // while its extra units advance, so the other roots still contribute.
-                    if count.all == 0 && !ended.contains(root) {
+                    if count.all == 0 {
                         if let Some(old) = self.shown.iter().position(|r| r == root).and_then(|i| self.counts[i].as_ref()) {
                             (count.done, count.all) = (old.done, old.all);
                         }

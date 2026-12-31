@@ -318,9 +318,12 @@ fn a_queued_run_cannot_inherit_the_previous_main_count() {
         p.sync(&mut out, vec![root.clone()], ended, || "1".into(), |_| None, |_| counts_of(log)).unwrap();
     };
     report(&mut p, vec![], "    Building [=>] 5/6: a\r");
-    // The next run started before the server polled. Its main check was too fast for a count.
-    report(&mut p, vec![root.clone()], "  Extra check    : 1/1 pkg test it\n");
+    // The next run is queued, but the worker has not rotated its predecessor's log.
+    report(&mut p, vec![root.clone()], "    Building [=>] 5/6: a\r");
+    assert_eq!(p.counts, [None]);
+    // The main check of the next run was too fast for a count.
     p.look_every = Duration::ZERO;
+    report(&mut p, vec![], "  Extra check    : 1/1 pkg test it\n");
     report(&mut p, vec![], "  Extra check    : 1/1 pkg test it |     Building [=>] 2/3: dep\r");
     let last = messages(&out).pop().unwrap();
     assert_eq!(last["params"]["value"]["message"], "a (extra 1/1 pkg test it: 2/3 dep)");

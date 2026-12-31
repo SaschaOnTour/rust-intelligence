@@ -229,7 +229,12 @@ pub fn build_convert_to_named_struct_indexed(
 pub(crate) fn convert_to_named(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem, ws: &WorkspaceIndex, file: &str) -> Option<ConversionEdits> {
     // A visible named field needs a doc comment where the crate denies `missing_docs`; a tuple field does not.
     if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), .. } = &item.kind {
-        let any_vis = parse_tuple_fields_clean(raw).is_some_and(|f| f.iter().any(|(_, vis, _)| !vis.is_empty()));
+        let fields = parse_tuple_fields_clean(raw)?;
+        // The same safety check must hold before either the indexed or the text-only conversion.
+        if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, fields.len(), Some(ws), file) {
+            return None;
+        }
+        let any_vis = fields.iter().any(|(_, vis, _)| !vis.is_empty());
         if any_vis && super::action_crate_checks::crate_denies_missing_docs(masked_doc, file) {
             return None;
         }

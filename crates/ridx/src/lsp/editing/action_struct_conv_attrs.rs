@@ -73,6 +73,10 @@ pub(crate) fn outer_attrs_allow_shape_change(doc: &str, lo: usize, hi: usize, ct
         attrs.iter().filter(|a| a.name != "derive" && !INERT_ATTRS.contains(&a.name) && a.name != "cfg_attr").flat_map(|a| helper_keys(a.name, a.args)).collect();
     let has_helpers = !needed.is_empty();
     for a in &attrs {
+        // Evidence on another struct cannot validate format arguments or a derive's arity.
+        if matches!(a.name, "error" | "snafu" | "display") {
+            return false;
+        }
         if a.name == "derive" {
             let Some(list) = a.args.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return false };
             let mut at = a.args_at + 1;
@@ -81,6 +85,9 @@ pub(crate) fn outer_attrs_allow_shape_change(doc: &str, lo: usize, hi: usize, ct
                 at += d.len() + 1;
                 let d = d.trim();
                 let short = d.rsplit("::").next().unwrap_or(d).trim();
+                if matches!(short, "Snafu" | "Error") {
+                    return false;
+                }
                 if short.is_empty() || STD_DERIVES.contains(&short) || (!has_helpers && KNOWN_DERIVES.contains(&short)) {
                     continue;
                 }
@@ -105,6 +112,34 @@ pub(crate) fn outer_attrs_allow_shape_change(doc: &str, lo: usize, hi: usize, ct
 /// takes that argument whatever the shape (`#[reflect(Event)]` beside the tuple structs' `#[reflect(Component)]`).
 fn vouched(shape_keys: &HashSet<HelperKey>, other_keys: &HashSet<HelperKey>, k: &HelperKey) -> bool {
     shape_keys.contains(k) || (other_keys.contains(k) && shape_keys.iter().any(|(n, _)| *n == k.0))
+}
+
+/// Serde only accepts trailing defaults on a tuple, and flatten needs a field name.
+pub(crate) fn tuple_attributes<'a>(leading: impl Iterator<Item = &'a str>) -> Option<()> {
+    let mut in_defaults = false;
+    for text in leading {
+        let mut default = false;
+        let mut skipped = false;
+        for a in parse_attrs(text, 0, text.len())? {
+            if a.name == "serde" {
+                for (_, key) in helper_keys(a.name, &mask_comments_and_strings(a.args)) {
+                    match key.as_str() {
+                        "flatten" => return None,
+                        "default" => default = true,
+                        "skip" | "skip_deserializing" => skipped = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // A conditional default or skip may be absent in another configuration.
+        let conditional = ridx_format::raw_names::places(text, "cfg_attr").next().is_some();
+        if in_defaults && (conditional || (!default && !skipped)) {
+            return None;
+        }
+        in_defaults |= default && (conditional || !skipped);
+    }
+    Some(())
 }
 
 /// The attributes in `doc[lo..hi]`, with those under `cfg_attr(predicate, …)` flattened; `None` on one it cannot read.

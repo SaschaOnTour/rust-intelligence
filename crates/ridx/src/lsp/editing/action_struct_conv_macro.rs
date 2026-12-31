@@ -17,6 +17,67 @@ use super::action_parse_items::{contains_word, skip_balanced};
 use super::action_struct_conv_outside::enclosing_open;
 use ridx_format::{DefKind, WorkspaceIndex};
 
+/// Macro bodies can have no source reference at the constructor or the tuple field.
+/// Look in the document and in files defining macros of this crate, including exported macros.
+pub(crate) fn uses_shape(masked: &str, name: &str, arity: usize, ws: Option<&WorkspaceIndex>, file: &str) -> bool {
+    if body_uses_shape(masked, name, arity) {
+        return true;
+    }
+    let Some(ws) = ws else { return false };
+    let mut seen = std::collections::HashSet::new();
+    let own = ridx_format::canonicalize_best_effort(std::path::Path::new(file));
+    for idx in ws.reader_indices_for_file(file) {
+        let reader = &ws.readers()[idx];
+        for d in reader.definitions().iter().filter(|d| d.kind == DefKind::Macro as u8) {
+            let key = reader.get_file(d.span.file_id());
+            if key.is_empty() || !seen.insert((ws.source_root_at(idx), key)) {
+                continue;
+            }
+            let Some(path) = super::safe_delete_fresh::resolve(ws, idx, key) else { return true };
+            if ridx_format::canonicalize_best_effort(&path) == own {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(path) else { return true };
+            if (arity > 0 || src.contains(name)) && body_uses_shape(&mask_comments_and_strings(&src), name, arity) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn body_uses_shape(masked: &str, name: &str, arity: usize) -> bool {
+    let b = masked.as_bytes();
+    ridx_format::raw_names::places(masked, "macro_rules").any(|word| {
+        let Some(tail) = masked[word.end..].trim_start().strip_prefix('!') else { return false };
+        let Some((_, end)) = super::action_parse_decl::next_ident_token(masked, masked.len() - tail.len()) else { return true };
+        let open = masked.len() - masked[end..].trim_start().len();
+        let closer = match b.get(open) {
+            Some(b'(') => b')',
+            Some(b'[') => b']',
+            Some(b'{') => b'}',
+            _ => return true,
+        };
+        let Some(close) = skip_balanced(b, open, b[open], closer) else { return true };
+        let body = &masked[open..close];
+        if ridx_format::raw_names::places(body, name).any(|at| {
+            let (_, end) = super::action_struct_conv_helpers::skip_optional_turbofish(body, body, at.end);
+            body[end..].trim_start().starts_with(if arity == 0 { '{' } else { '(' })
+        }) {
+            return true;
+        }
+        arity > 0
+            && body.match_indices('.').any(|(dot, _)| {
+                if body[..dot].ends_with(|c: char| c == '.' || c.is_ascii_digit()) {
+                    return false;
+                }
+                let tail = body[dot + 1..].trim_start();
+                let n = tail.bytes().take_while(u8::is_ascii_digit).count();
+                n > 0 && tail[..n].parse::<usize>().is_ok_and(|i| i < arity)
+            })
+    })
+}
+
 /// Whether the macro whose call holds byte `b` of `masked` may use the struct by its `fields`: a `macro_rules!` of
 /// that name whose body names one of them, or a macro whose body cannot be read (a procedural one).
 pub(crate) fn macro_may_use_fields(ws: &WorkspaceIndex, masked: &str, b: usize, fields: &[&str]) -> bool {

@@ -89,7 +89,8 @@ impl IndexProgress {
             let names = ended.iter().map(|r| name_of(r)).collect::<Vec<_>>().join(", ");
             self.begin(writer, &names, None, &next_id)?;
         }
-        let look = running != self.shown || self.looked.is_none_or(|t| t.elapsed() >= self.look_every);
+        // A queued run can replace the previous one between polls without changing the list of roots.
+        let look = !ended.is_empty() || running != self.shown || self.looked.is_none_or(|t| t.elapsed() >= self.look_every);
         let counts: Vec<Option<Built>> = if look {
             self.looked = Some(Instant::now());
             running

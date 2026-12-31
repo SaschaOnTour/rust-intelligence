@@ -308,3 +308,21 @@ fn finishing_extra_checks_keeps_the_main_count_until_the_end() {
     assert_eq!(last["params"]["value"]["percentage"], 83);
     assert_eq!(last["params"]["value"]["message"], "a 5/6");
 }
+
+#[test]
+fn a_queued_run_cannot_inherit_the_previous_main_count() {
+    let root = PathBuf::from("/w/a");
+    let mut p = IndexProgress { look_every: Duration::from_secs(60), ..IndexProgress::default() };
+    let mut out = Vec::new();
+    let mut report = |p: &mut IndexProgress, ended, log: &str| {
+        p.sync(&mut out, vec![root.clone()], ended, || "1".into(), |_| None, |_| counts_of(log)).unwrap();
+    };
+    report(&mut p, vec![], "    Building [=>] 5/6: a\r");
+    // The next run started before the server polled. Its main check was too fast for a count.
+    report(&mut p, vec![root.clone()], "  Extra check    : 1/1 pkg test it\n");
+    p.look_every = Duration::ZERO;
+    report(&mut p, vec![], "  Extra check    : 1/1 pkg test it |     Building [=>] 2/3: dep\r");
+    let last = messages(&out).pop().unwrap();
+    assert_eq!(last["params"]["value"]["message"], "a (extra 1/1 pkg test it: 2/3 dep)");
+    assert_eq!(last["params"]["value"]["percentage"], 0);
+}

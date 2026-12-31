@@ -184,7 +184,7 @@ pub(crate) fn process_call_site(
             let ty = plain.get(i).and_then(|p| p.decl_ty.as_deref()).map(normalize_param_type_for_binding);
             let typed = ty.as_deref().is_some_and(is_writable_binding_type);
             let self_typed = ty.is_none() && !INFERRED_FROM_USE.iter().any(|w| contains_word(arg, w));
-            let chained_temp = ty.as_deref().is_some_and(|t| t.starts_with('&')) && arg.matches('(').count() > 1;
+            let chained_temp = ty.as_deref().is_some_and(|t| t.contains('&') || super::action_inline_callers_result::is_unknown_type(t)) && arg.matches('(').count() > 1;
             if !(typed || self_typed) || chained_temp || (self_kind.is_some() && contains_word(arg, "self")) {
                 return None;
             }

@@ -77,6 +77,11 @@ impl S {
     fn count(a: u8) -> u8 { a + 1 }
     pub fn uses(&self) -> u8 { let s = S::make(); let n = S::count(2); n + s.0 + self.method() }
 }
+pub struct Mask<const N: usize>([u8; N]);
+impl<const N: usize> Mask<N> {
+    fn size() -> usize { N }
+    pub fn whole(&self) -> usize { let n = Mask::<N>::size(); n + self.0.len() }
+}
 fn generic<T: Copy>(a: T) -> T { a }
 fn borrows(a: &[u8]) -> &[u8] { &a[1..] }
 fn by_macro(a: u8) -> u8 { own!(a) }
@@ -93,6 +98,13 @@ pub fn fails() { never(1) }
 fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
 fn last(a: Byte) -> u8 { a + 1 }
 type Byte = u8;
+fn first(a: Option<u8>) -> u8 { let get = move || { if a.is_none() { return 0; } 1 }; get() }
+fn bytes(a: &[u8]) -> usize { a.len() }
+fn said(a: Option<&str>) -> usize { a.map_or(0, str::len) }
+pub fn arms(a: Option<u8>) -> usize {
+    let n = match a { Some(1) => bytes(b"()"), _ => bytes(b"a") };
+    n + usize::from(first(a)) + said(Some(1).map(|n: u8| n.to_string()).as_deref())
+}
 fn sum(a: &u8, b: u8) -> u8 { *a + b }
 fn wide(text: &str) -> usize { text.len() }
 fn positive(v: i32) -> bool { match v { n if n > 0 => true, _ => false } }
@@ -152,12 +164,29 @@ pub mod gated {
 fn only_a_plain_function_is_inlined() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
-    for name in
-        ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here", "attributed", "tried", "nested", "never", "in_text", "elsewhere", "hidden", "of_list"]
-    {
+    for name in [
+        "method",
+        "make",
+        "size",
+        "generic",
+        "borrows",
+        "by_macro",
+        "spaced",
+        "shadowed",
+        "here",
+        "attributed",
+        "tried",
+        "nested",
+        "never",
+        "in_text",
+        "elsewhere",
+        "said",
+        "hidden",
+        "of_list",
+    ] {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
-    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "checked", "combine", "empty", "positive"] {
+    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "first", "bytes", "checked", "combine", "empty", "positive"] {
         let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
         assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
         assert_rustc_compiles(&after, name);

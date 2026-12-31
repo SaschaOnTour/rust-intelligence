@@ -99,6 +99,10 @@ pub fn build_inline_into_all_callers_workspace(
         | super::action_parse::EnclosingContext::TraitDecl { generics_src, .. } => !has_only_lifetime_generics(generics_src),
         _ => false,
     };
+    // `impl<const N: usize> Mask<N>`: a call elsewhere has another `N`.
+    if impl_has_type_generics {
+        return None;
+    }
     let self_type_name = match &item.enclosing {
         super::action_parse::EnclosingContext::InherentImpl { self_ty, .. } | super::action_parse::EnclosingContext::TraitImpl { self_ty, .. } => {
             let base_raw = self_ty.split('<').next().unwrap_or(self_ty).trim().rsplit("::").next().unwrap_or("").trim();
@@ -378,15 +382,16 @@ pub fn build_inline_into_all_callers_workspace(
         return None;
     }
 
+    let module = own_mod.unwrap_or((0, masked_doc.len()));
     if !is_pub && !is_trait_member {
-        let scope = item.enclosing_block.filter(|_| item.in_fn_body).or(own_mod).unwrap_or((0, masked_doc.len()));
+        let scope = item.enclosing_block.filter(|_| item.in_fn_body).unwrap_or(module);
         let known: Vec<usize> = refs_by_file.values().flatten().filter_map(|&(line, column)| line_col_to_byte(doc_text, starts, line, column)).collect();
         let is_known = |at: usize| known.contains(&at) || (def_lo..*bc).contains(&at);
         if super::action_inline_callers_result::has_unknown_call(masked_doc, scope, &item.name, self_type_name.as_deref(), is_known) {
             return None;
         }
     }
-    let is_unused = !any_skipped && (!cfg_gated || !super::action_inline_callers_result::has_more_files(masked_doc));
+    let is_unused = !any_skipped && (!cfg_gated || !super::action_inline_callers_result::has_more_files(&masked_doc[module.0..module.1]));
     if is_unused && !is_pub && !is_trait_member {
         local_edits.push((del_lo, del_hi, String::new()));
     }

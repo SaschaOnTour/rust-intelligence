@@ -11,6 +11,7 @@
 //! The text one inlined call becomes: the receiver and arguments bound before the body, as the call evaluated them.
 
 use super::action_inline_callers_params::{is_writable_binding_type, normalize_param_type_for_binding, FnParamInfo, SelfKind};
+use super::action_parse::mask_comments_and_strings;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_inlined_call(
@@ -72,7 +73,8 @@ pub(crate) fn format_inlined_call(
                 continue;
             }
             let written = p.decl_ty.as_deref().map(normalize_param_type_for_binding).filter(|n| is_writable_binding_type(n));
-            if let (true, Some(norm_ty)) = (arg_trimmed.contains('('), written.clone()) {
+            let has_call = mask_comments_and_strings(arg_trimmed).contains('(');
+            if let (true, Some(norm_ty)) = (has_call, written.clone()) {
                 // A call argument: `let x: &T = &f();` keeps the temporary alive to the end of the block (`&*f()`
                 // would drop it at the `;`), and the written type coerces `&&T` to `&T`.
                 // One that is a reference already keeps it: `&&[a(), b()]` is no `&[T]`.

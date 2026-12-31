@@ -57,10 +57,15 @@ fn is_named_in_string(doc: &str, masked_doc: &str, name: &str) -> bool {
 
 /// Whether a value of type `result` can borrow from an argument without a word of it in the signature, as `Chars` does.
 pub(crate) fn can_hide_a_borrow(result: Option<&str>, params: &[FnParamInfo]) -> bool {
-    const OWNED: &[&str] = &["Box", "Option", "Result", "String", "Vec", "collections", "io", "std", "string", "vec"];
-    let is_owned = |name: &str| super::action_inline_callers_params::is_primitive_scalar(name) || OWNED.contains(&name) || name.starts_with(|c: char| c.is_ascii_digit());
     let takes_reference = params.iter().any(|param| param.decl_ty.as_deref().is_some_and(|ty| ty.contains('&')));
-    takes_reference && result.is_some_and(|result| tokens(result).into_iter().any(|(start, end)| !is_owned(&result[start..end])))
+    takes_reference && result.is_some_and(is_unknown_type)
+}
+
+/// Whether `ty` names more than the scalars and collections of the standard library: such a type can hold a reference.
+pub(crate) fn is_unknown_type(ty: &str) -> bool {
+    const OWNED: &[&str] = &["Arc", "Box", "Option", "Rc", "Result", "String", "Vec", "collections", "io", "std", "string", "vec"];
+    let is_owned = |name: &str| super::action_inline_callers_params::is_primitive_scalar(name) || OWNED.contains(&name) || name.starts_with(|c: char| c.is_ascii_digit());
+    tokens(ty).into_iter().any(|(start, end)| !is_owned(&ty[start..end]))
 }
 
 /// Whether the attributes in `head` leave the function as it is written. `#[salsa::tracked]` makes another one of it.
@@ -140,6 +145,10 @@ pub(crate) fn is_value_place(masked: &str, at: usize, end: usize) -> bool {
     }
     let is_head = ["if", "while", "match"].iter().any(|word| before.strip_suffix(word).is_some_and(|rest| raw_names::is_keyword_at(before, rest.len(), word)));
     if is_head && after.starts_with('{') {
+        return true;
+    }
+    // An arm that is a block, and nothing behind it.
+    if before.ends_with("=>") && after.starts_with([',', '}']) {
         return true;
     }
     // `|text| { … }`

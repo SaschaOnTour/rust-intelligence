@@ -96,8 +96,8 @@ fn nested(a: u8) -> u8 { a + 1 }
 fn never(a: u8) -> ! { panic!("{a}") }
 pub fn fails() { never(1) }
 fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
-fn last(a: Byte) -> u8 { a + 1 }
-type Byte = u8;
+fn last(a: Byté) -> u8 { a + 1 }
+type Byté = u8;
 impl Default for S {
     fn default() -> S {
         fn inner(a: u8) -> u8 { a + 1 }

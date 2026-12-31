@@ -41,6 +41,8 @@ fn fields_with_shape_dependent_attributes_stay_named() {
     }
     assert!(conversion("#[derive(Deserialize)]\nstruct S { x: u8, #[serde(default)] y: u8 }", TUPLE).is_some());
     assert!(conversion("#[derive(Error)]\n#[error(\"bad {0}\")]\nstruct S(u8);", NAMED).is_none());
+    assert!(conversion("#[derive(Serialize)]\n#[serde(remote = \"Str\")]\nstruct S<'a>(&'a str);", NAMED).is_none());
+    assert!(conversion("#[cfg_attr(test, serde(remote = \"Str\"))]\nstruct S { x: u8 }", TUPLE).is_none());
 }
 
 #[test]

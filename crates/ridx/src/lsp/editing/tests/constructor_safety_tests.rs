@@ -55,6 +55,9 @@ outer!(Wrapper);
 fn a_field_from_helper_already_writes_the_conversion() {
     const T: &str = "Generate single field `From`";
     for src in [
+        "#[derive(From)]\nstruct Wrapper(u8);",
+        "#[derive(derive_more::From)]\nstruct Wrapper(u8);",
+        "#[derive(Error)]\nstruct Wrapper(# /* helper */ [from] std::io::Error);",
         "#[derive(Debug, Error)]\n#[error(transparent)]\nstruct Wrapper(#[from] std::io::Error);",
         "#[derive(Debug, Error)]\nstruct Wrapper { #[ r#from ] source: std::io::Error }",
         "#[derive(Debug, Error)]\nstruct Wrapper(#[cfg_attr(all(), cfg_attr(all(), from))] std::io::Error);",

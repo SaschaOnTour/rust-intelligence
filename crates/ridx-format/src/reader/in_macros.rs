@@ -34,8 +34,7 @@ impl<B: AsRef<[u8]>> IndexReader<B> {
         let path = |name: &RefEntry| self.get_str(name.target_path_offset());
         let from = names.partition_point(|name| fnv1a_64(path(name).as_bytes()) < hash);
         // Paths of one hash stand behind one another.
-        let first = names[from..].iter().position(|name| path(name) == target_path);
-        let first = first.filter(|&first| names[from..from + first].iter().all(|name| fnv1a_64(path(name).as_bytes()) == hash));
+        let first = names[from..].iter().take_while(|name| fnv1a_64(path(name).as_bytes()) == hash).position(|name| path(name) == target_path);
         let Some(first) = first.map(|first| from + first) else { return &[] };
         let offset = names[first].target_path_offset();
         &names[first..first + names[first..].partition_point(|name| name.target_path_offset() == offset)]

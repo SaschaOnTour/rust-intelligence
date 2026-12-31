@@ -42,6 +42,7 @@ pub mod rename_tests;
 pub mod rename_type_span_tests;
 pub mod rename_unit_tests;
 mod struct_conversion_tests;
+mod struct_macro_use_tests;
 
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::OverlayManager;

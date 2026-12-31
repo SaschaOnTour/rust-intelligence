@@ -77,6 +77,10 @@ pub(crate) fn outer_attrs_allow_shape_change(doc: &str, lo: usize, hi: usize, ct
         if matches!(a.name, "error" | "snafu" | "display") {
             return false;
         }
+        // A remote derive must mirror the other type's fields, including their positions.
+        if a.name == "serde" && helper_keys(a.name, &mask_comments_and_strings(a.args)).iter().any(|(_, k)| k == "remote") {
+            return false;
+        }
         if a.name == "derive" {
             let Some(list) = a.args.strip_prefix('(').and_then(|x| x.strip_suffix(')')) else { return false };
             let mut at = a.args_at + 1;

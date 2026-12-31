@@ -295,8 +295,9 @@ fn doc_already_implements_or_derives_default(doc_text: &str, masked_doc: &str, b
 /// derive already writes `From` for the field type, so a second impl is `E0119`. `cfg_attr` fields (nested or not)
 /// are declined before this; other attributes, even with a `from` argument or string, are left alone.
 fn has_from_helper_attr(masked_fields: &str) -> bool {
-    masked_fields.match_indices("#[").any(|(at, _)| {
-        let head = masked_fields[at + 2..].trim_start();
+    masked_fields.match_indices('#').any(|(at, _)| {
+        let Some(attr) = masked_fields[at + 1..].trim_start().strip_prefix('[') else { return false };
+        let head = attr.trim_start();
         let head = head.strip_prefix("r#").unwrap_or(head);
         head.bytes().take_while(|&b| is_ident_byte(b)).count() == 4 && head.starts_with("from")
     })

@@ -18,11 +18,12 @@ use super::action_default_qualify::{path_heads, qualify_member_paths, MemberOrig
 use super::action_default_resolve::{resolve_trait_definition, split_trait_path_and_args, trait_generic_defaults};
 use super::action_default_safety::is_rust_kw_or_prelude;
 use super::action_default_scope::{collect_module_scope_idents, enclosing_module_span, has_top_level_macro_call, is_default_fn_compile_safe};
+use super::action_default_shadow::{bare_uses, shadowed_paths, trait_shadowed_prelude, write_shadowed};
+use super::action_default_text::{extract_first_paren_masked, reindent_member_block, replace_ident_or_lt, substitute_trait_generics};
 use super::action_default_ufcs::{alpha_rename_colliding_fn_generics, collect_trait_fn_receivers, parse_fn_receiver, qualify_trait_self_calls};
-use super::action_generics_sub::{collect_tokens_and_lifetimes, parse_generics_list, GenKind, GenericDecl};
+use super::action_generics_sub::{collect_tokens_and_lifetimes, parse_generics_list, GenKind};
 use super::action_parse::{byte_to_utf16_pos, is_ident_byte, mask_comments_and_strings, EnclosingContext, ItemKindInfo, ParsedCursorItem};
-use super::action_parse_decl::{extract_angle_generics, next_ident_token};
-use super::action_parse_items::skip_balanced;
+use super::action_parse_decl::next_ident_token;
 use crate::overlay::OverlayManager;
 use ridx_format::{DefKind, WorkspaceIndex};
 use std::collections::HashSet;
@@ -132,6 +133,14 @@ pub fn build_implement_default_members(
     let mut allowed_idents = path_heads(&format!("{generics_src} {self_ty} {trait_ty} {where_src}"));
     allowed_idents.extend(impl_hdr_idents.iter().filter(|t| t.starts_with('\'')).cloned());
     let hdr_heads = allowed_idents.clone();
+    // Prelude names the trait's module shadows (`core::fmt`'s `Result`): written through that module unless the impl's
+    // module sees them itself (`use crate::tokenizer::Result`); a bare one left over would mean the prelude's item.
+    let trait_shadowed = if resolved_trait.same_module { HashSet::new() } else { trait_shadowed_prelude(&resolved_trait.masked, resolved_trait.body_open) };
+    let trait_module = resolved_trait.def_path.as_deref().and_then(|p| p.rsplit_once("::")).map(|(m, _)| m);
+    let shadow_paths = shadowed_paths(&resolved_trait.masked, resolved_trait.body_open, &trait_shadowed, trait_module, &dest_crate);
+    let impl_sees = |t: &str| !std_trait && doc_scope.contains(t) && super::action_default_shadow::imported_together(&masked_doc[mod_lo..mod_hi], simple_clean, t);
+    let unshadow_scope: HashSet<String> = doc_scope.difference(&trait_shadowed).cloned().collect();
+    allowed_idents.extend(shadow_paths.values().filter_map(|p| p.split("::").next()).map(str::to_string));
     // The trait's file is located among the index's units once for all its members.
     let trait_file_ids = match (&resolved_trait.file, resolved_trait.same_module) {
         (Some(f), false) => ws.resolved_reader_file_ids(f),
@@ -152,6 +161,9 @@ pub fn build_implement_default_members(
                 // A standard library name the impl's module also defines (clap's own `FlatMap`) means another item
                 // there: a standard library trait's names are written as full paths unless the prelude has them.
                 let visible = |t: &str| {
+                    if trait_shadowed.contains(t) {
+                        return impl_sees(t) || shadow_paths.contains_key(t);
+                    }
                     t == "Self"
                         || is_rust_kw_or_prelude(t)
                         || (!std_trait && (doc_scope.contains(t) || hdr_heads.contains(t)))
@@ -159,6 +171,7 @@ pub fn build_implement_default_members(
                         || trait_gen_names.contains(t)
                 };
                 let (src, roots) = qualify_member_paths(&m.fn_src, &origin, ws, &dest_crate, dest_std, &visible);
+                let src = write_shadowed(&src, &mask_comments_and_strings(&src), &shadow_paths, &impl_sees);
                 // Methods the body calls that the index resolves to something reachable from the impl.
                 let trait_in_scope = |t: &str| is_rust_kw_or_prelude(t) || (!std_trait && (doc_scope.contains(t) || hdr_heads.contains(t)));
                 let methods = resolvable_method_calls(&m.fn_src, &origin, ws, &dest_crate, &trait_in_scope);
@@ -191,8 +204,14 @@ pub fn build_implement_default_members(
         let alpha_masked = mask_comments_and_strings(&alpha_src);
         // A prelude name the body relies on (`Result`, `Option`, …) that the impl's module redefines or imports
         // (`type Result<T> = …`) would change meaning once copied: it is written as its full path.
-        let (alpha_src, alpha_masked) = if !resolved_trait.same_module && shadows_prelude_name(&alpha_masked, &doc_scope) {
-            let Some(src) = unshadow_prelude(&alpha_src, &alpha_masked, &doc_scope, dest_std) else {
+        if !bare_uses(&alpha_masked, &|t| trait_shadowed.contains(t) && !impl_sees(t)).is_empty() {
+            if std_trait {
+                continue;
+            }
+            return None;
+        }
+        let (alpha_src, alpha_masked) = if !resolved_trait.same_module && shadows_prelude_name(&alpha_masked, &unshadow_scope) {
+            let Some(src) = unshadow_prelude(&alpha_src, &alpha_masked, &unshadow_scope, dest_std) else {
                 if std_trait {
                     continue;
                 }
@@ -309,92 +328,4 @@ fn collect_colliding_self_methods(masked_doc: &str, impl_open: usize, impl_close
         }
     }
     out
-}
-
-fn extract_first_paren_masked(fn_masked: &str) -> Option<String> {
-    let mb = fn_masked.as_bytes();
-    let mut i = 0usize;
-    while i + 2 <= mb.len() {
-        if &mb[i..i + 2] == b"fn" && (i == 0 || !is_ident_byte(mb[i - 1])) && (i + 2 == mb.len() || !is_ident_byte(mb[i + 2])) {
-            let (_, name_end) = next_ident_token(fn_masked, i + 2)?;
-            let (_, after_g) = extract_angle_generics(fn_masked, fn_masked, name_end);
-            let mut p = after_g;
-            while p < mb.len() && mb[p].is_ascii_whitespace() {
-                p += 1;
-            }
-            let rp = skip_balanced(mb, p, b'(', b')')?;
-            return Some(fn_masked[p + 1..rp - 1].to_string());
-        }
-        i += 1;
-    }
-    None
-}
-
-fn substitute_trait_generics(
-    fn_src: &str,
-    fn_masked: &str,
-    params_masked: &str,
-    trait_gens: &[GenericDecl],
-    trait_args: &[String],
-    shadowed: &HashSet<String>,
-) -> (String, String, String) {
-    if trait_gens.is_empty() {
-        return (fn_src.to_string(), fn_masked.to_string(), params_masked.to_string());
-    }
-    let mut cur_src = fn_src.to_string();
-    for (g, arg) in trait_gens.iter().zip(trait_args.iter()) {
-        if shadowed.contains(&g.name) {
-            continue;
-        }
-        cur_src = replace_ident_or_lt(&cur_src, &g.name, arg);
-    }
-    let new_masked = mask_comments_and_strings(&cur_src);
-    let new_params = if let Some(lp) = new_masked.find('(') {
-        skip_balanced(new_masked.as_bytes(), lp, b'(', b')').map(|rp| new_masked[lp + 1..rp - 1].to_string()).unwrap_or_default()
-    } else {
-        params_masked.to_string()
-    };
-    (cur_src, new_masked, new_params)
-}
-
-fn replace_ident_or_lt(src: &str, target: &str, replacement: &str) -> String {
-    let masked = mask_comments_and_strings(src);
-    let mb = masked.as_bytes();
-    let tb = target.as_bytes();
-    let mut out = String::with_capacity(src.len() + 16);
-    let mut i = 0usize;
-    while i < mb.len() {
-        if i + tb.len() <= mb.len() && &mb[i..i + tb.len()] == tb {
-            let prev_ok = i == 0 || (!is_ident_byte(mb[i - 1]) && mb[i - 1] != b'.' && !(i >= 2 && &mb[i - 2..i] == b"::"));
-            let next_ok = i + tb.len() == mb.len() || !is_ident_byte(mb[i + tb.len()]);
-            if prev_ok && next_ok {
-                out.push_str(replacement);
-                i += tb.len();
-                continue;
-            }
-        }
-        let ch = src[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn reindent_member_block(fn_src: &str, member_indent: &str) -> String {
-    let lines: Vec<&str> = fn_src.lines().collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let base_indent = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
-    let mut out = Vec::with_capacity(lines.len());
-    out.push(format!("{member_indent}{}", lines[0].trim()));
-    for l in lines.iter().skip(1) {
-        if l.trim().is_empty() {
-            out.push(String::new());
-        } else {
-            let strip = base_indent.min(l.len() - l.trim_start().len());
-            out.push(format!("{member_indent}{}", &l[strip..]));
-        }
-    }
-    out.join("\n")
 }

@@ -37,6 +37,11 @@ const STD: &[(&str, &str)] = &[
     ("ToOwned", "::std::borrow::ToOwned"),
 ];
 
+/// The prelude names a module may shadow that a member body is checked for.
+pub(crate) fn prelude_names() -> impl Iterator<Item = &'static str> {
+    CORE.iter().chain(STD).map(|(n, _)| *n)
+}
+
 /// Whether the member body names a prelude item that `scope` (the impl module's own items and imports) shadows.
 pub(crate) fn shadows_prelude_name(body_masked: &str, scope: &HashSet<String>) -> bool {
     CORE.iter().chain(STD).any(|(p, _)| scope.contains(*p) && super::action_parse_items::contains_word(body_masked, p))

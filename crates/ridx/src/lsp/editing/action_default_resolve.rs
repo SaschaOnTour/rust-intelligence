@@ -119,11 +119,7 @@ fn trait_from_index(
     impl_mod: (usize, usize),
 ) -> Option<ResolvedTraitSource> {
     let header_start = masked_doc[..impl_body_open].rmatch_indices("impl").map(|(at, _)| at).find(|&at| ridx_format::raw_names::is_keyword_at(masked_doc, at, "impl"))?;
-    let b = masked_doc.as_bytes();
-    let at = masked_doc[header_start..impl_body_open]
-        .match_indices(simple)
-        .map(|(p, _)| header_start + p)
-        .find(|&p| !is_ident_byte(b[p - 1]) && b.get(p + simple.len()).is_none_or(|c| !is_ident_byte(*c)))?;
+    let at = trait_name_at(masked_doc, header_start, impl_body_open, simple)?;
     let line_start = doc_text[..at].rfind('\n').map_or(0, |p| p + 1);
     let line = doc_text[..line_start].matches('\n').count() as u32 + 1;
     let col = doc_text[line_start..at].chars().count() as u32 + 1;
@@ -159,6 +155,28 @@ fn trait_from_index(
         def_path: Some(ws.complete_path(refs.target_reader_idx, refs.target_path).into_owned()),
         file: Some(path_str.to_string()),
     })
+}
+
+/// The offset of the trait's name in the impl header `masked[header_start..body_open]` (`header_start` at `impl`): the
+/// last `simple` outside brackets between the impl's generics and its `for`, so `impl<W: io::Write> fmt::Write for X`
+/// names `fmt::Write`, not the bound's trait.
+pub(crate) fn trait_name_at(masked: &str, header_start: usize, body_open: usize, simple: &str) -> Option<usize> {
+    let b = masked.as_bytes();
+    let word_at = |p: usize, w: &str| b[p..body_open].starts_with(w.as_bytes()) && !is_ident_byte(b[p - 1]) && b.get(p + w.len()).is_none_or(|c| !is_ident_byte(*c));
+    // Bracketed text (the impl's generics, the trait's arguments) never holds the trait's own name.
+    let mut depth = 0i32;
+    let mut found = None;
+    for p in header_start + 4..body_open {
+        match b[p] {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if b[p - 1] == b'-' || b[p - 1] == b'=' => {}
+            b'>' | b')' | b']' => depth -= 1,
+            _ if depth == 0 && word_at(p, "for") => return found,
+            _ if depth == 0 && word_at(p, simple) => found = Some(p),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The trait's own name: an impl may name it through a renaming import.

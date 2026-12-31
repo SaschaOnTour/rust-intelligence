@@ -135,3 +135,31 @@ fn test_nested_fn_closure_inline_type_alias_and_inline_callers() {
         assert_rustc_compiles(&updated, title);
     }
 }
+
+#[test]
+fn test_inline_type_alias_named_like_an_attribute_stays() {
+    const TITLE: &str = "Inline type alias into all uses";
+    let (temp, ws, mut ov, _) = setup_test_editing();
+    let path = temp.join("src/alias_attr_name.rs");
+    let uri = format!("file://{}", path.to_str().unwrap());
+    let code = concat!(
+        "#[allow(non_camel_case_types)]\n",
+        "type tabled = usize;\n",
+        "#[derive(unknown_crate::Tabled)]\n",
+        "#[tabled(crate = \"unknown_crate\")]\n",
+        "pub struct Country { pub n: tabled }\n",
+    );
+    ov.open_document(&uri, path.to_str().unwrap(), 1, code.to_string());
+    let acts = query_deferred_and_resolve(&uri, 1, 6, &ws, &ov);
+    assert!(!acts.iter().any(|(t, _)| t == TITLE), "the alias's name inside an attribute must block the inlining");
+
+    let path = temp.join("src/alias_attr_kept.rs");
+    let uri = format!("file://{}", path.to_str().unwrap());
+    let code = "type Count = u32;\n#[derive(Debug, Default)]\npub struct Country { pub n: Count }\npub fn get(c: &Country) -> Count { c.n }\n";
+    ov.open_document(&uri, path.to_str().unwrap(), 1, code.to_string());
+    let acts = query_deferred_and_resolve(&uri, 0, 6, &ws, &ov);
+    let (_, edits) = acts.iter().find(|(t, _)| t == TITLE).expect("an alias beside unrelated attributes still inlines");
+    let updated = apply_text_edits(code, edits.as_array().unwrap());
+    assert!(updated.contains("#[derive(Debug, Default)]\npub struct Country { pub n: u32 }") && updated.contains("-> u32"), "{updated}");
+    assert_rustc_compiles(&updated, TITLE);
+}

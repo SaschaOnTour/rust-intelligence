@@ -328,8 +328,8 @@ fn find_rightmost_self_call(
                                 _ => return None,
                             };
                             let args_src = &body_src[p + 1..close_after - 1];
-                            let args_masked = &body_masked[p + 1..close_after - 1];
-                            let rep = if args_masked.trim().is_empty() {
+                            // A string literal argument (`""`) is blank once masked: the source tells whether there is one.
+                            let rep = if args_src.trim().is_empty() {
                                 format!("<Self as {clean_trait}>::{raw_m}{tf}({recv_expr})")
                             } else {
                                 format!("<Self as {clean_trait}>::{raw_m}{tf}({recv_expr}, {args_src})")

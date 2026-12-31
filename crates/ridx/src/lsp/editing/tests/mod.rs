@@ -11,6 +11,7 @@
 pub mod code_action_assists_tests;
 pub mod code_action_conversion_inline_tests;
 mod code_action_default_const_tests;
+mod code_action_default_members_shadow_tests;
 pub mod code_action_expanded_tests;
 mod code_action_extract_literal_tests;
 pub mod code_action_inline_callers_args_tests;
@@ -22,6 +23,7 @@ mod code_action_nested_fn_tests;
 pub mod code_action_resolve_tests;
 pub mod code_action_struct_where_tests;
 pub mod code_action_tests;
+mod constructor_safety_tests;
 pub mod format_tests;
 pub mod formatting_unit_tests;
 pub mod ident_validation_tests;

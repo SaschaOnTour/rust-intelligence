@@ -68,7 +68,8 @@ fn all_inlined(e: &mut Edited, mark: &str) -> Option<String> {
     e.after(&json!({ "result": action["edit"] })).map(|files| files[&file].clone())
 }
 
-const PLAIN: &str = r#"macro_rules! own { ($e:expr) => { $e + 1 } }
+const PLAIN: &str = r##"#![deny(unused_parens)]
+macro_rules! own { ($e:expr) => { $e + 1 } }
 pub struct S(u8);
 impl S {
     fn method(&self) -> u8 { self.0 }
@@ -83,6 +84,42 @@ fn spaced(a: u8) -> u8 { own !(a) }
 macro_rules! matches { ($e:expr) => { $e } }
 fn shadowed(a: u8) -> u8 { matches!(a) }
 fn here() -> u32 { line!() }
+#[track_caller]
+fn attributed(a: u8) -> u8 { a + 1 }
+fn tried(a: Option<u8>) -> Option<u8> { Some(a? + 1) }
+fn nested(a: u8) -> u8 { a + 1 }
+fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
+fn last(a: Byte) -> u8 { a + 1 }
+type Byte = u8;
+fn sum(a: &u8, b: u8) -> u8 { *a + b }
+fn wide(text: &str) -> usize { text.len() }
+fn positive(v: i32) -> bool { match v { n if n > 0 => true, _ => false } }
+pub fn either(v: i32) -> bool { positive(v) || positive(-v) }
+fn combine(x: usize, y: usize) -> usize { x + y * 2 }
+fn empty(a: &[u8]) -> u64 { if a.is_empty() { 1 } else { 2 } }
+fn hidden(text: &str) -> std::str::Chars { text.chars() }
+pub fn arguments() -> usize {
+    let x = 4;
+    let n = empty(&[]);
+    combine(10, x) + n.to_le_bytes().len() + hidden(&String::from("a")).count()
+}
+pub fn places(p: *const u8) -> usize {
+    let by_closure = |text| wide(text);
+    by_closure("a") + usize::from(sum(unsafe { &(*p) }, 1))
+}
+#[doc(alias = "crate::in_text")]
+fn in_text(a: u8) -> u8 { a + 1 }
+pub fn more(a: u8) -> u8 {
+    let Some((b, _)) = pair(a) else { return attributed(a) };
+    if b > 1 {
+        return tried(Some(b)).unwrap_or(0);
+    }
+    let c = in_text(b);
+    if c > 9 {
+        return c;
+    }
+    last(b)
+}
 fn early(a: u8) -> Option<u8> { if a > 1 { return None; } Some(a) }
 fn noted(a: u8) -> u8 {
     a + 1 // one more
@@ -95,19 +132,19 @@ pub fn all(v: &[u8]) -> (u8, usize, u8, u32) {
 #[cfg(not(any()))]
 pub mod gated {
     fn only(a: u8) -> u8 { a + 1 }
-    pub fn f() -> u8 { let n = only(1); n }
+    pub fn f() -> u8 { let n = only(1); n + super::nested(1) }
 }
-"#;
+"##;
 
 /// A body whose meaning hangs on the call stays where it is. All others compile in place of the calls, and the function goes.
 #[test]
 fn only_a_plain_function_is_inlined() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
-    for name in ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here"] {
+    for name in ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here", "attributed", "tried", "nested", "in_text", "wide", "hidden"] {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
-    for name in ["count", "early", "noted", "listed", "only"] {
+    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "combine", "empty", "positive"] {
         let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
         assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
         assert_rustc_compiles(&after, name);

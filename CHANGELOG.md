@@ -6,12 +6,13 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Changed
 
-- "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body calls only macros of the standard library, and whose calls are all in its own file. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
+- "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body has no `?` and calls only macros of the standard library, and whose calls are all in its own module of its own file. Attributes such as `#[salsa::tracked]` rule it out too. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
 
 ### Fixed
 
 - Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
 - Struct conversions now check field names supplied by derives and by macro bodies in other targets. They also skip Serde remote mirrors. "Generate single field From" skips fields marked `#[from]`, where a derive supplies the conversion already.
+- "Inline into all callers" is not offered when a string names the function, as in `#[serde(default = "make")]`, or when a call in a closure tells the types of the closure's parameters. It writes the types of all parameters, and puts a block in parentheses before the `else` of a `let`.
 - "Inline into all callers" keeps the brace behind a body that ends with a line comment, and removes a private function under a `#[cfg]` when nothing names it anymore. It adds no second `&` to a reference to a list. It is not offered when another configuration declares the function again.
 - "Inline macro" adds no second pair of braces to an expansion that is a block.
 - "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.

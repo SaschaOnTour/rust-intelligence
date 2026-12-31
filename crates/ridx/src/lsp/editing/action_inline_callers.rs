@@ -81,7 +81,7 @@ pub fn build_inline_into_all_callers_workspace(
     let ItemKindInfo::Fn { is_unsafe: false, extern_abi: None, generics_src, params_src, ret_src, where_src: _, has_body: true, body_range: Some((bo, bc)) } = &item.kind else {
         return None;
     };
-    if !super::action_inline_callers_result::is_plain_function(item, masked_doc) {
+    if !super::action_inline_callers_result::is_plain_function(item, doc_text, masked_doc) {
         return None;
     }
     // The function's own type parameters take each call's turbofish; the impl's cannot be named at a call.
@@ -272,7 +272,13 @@ pub fn build_inline_into_all_callers_workspace(
         refs_by_file.entry(abs).or_default().push((r.span.start_line(), r.span.start_col()));
     }
 
-    let fn_in_inline_mod = find_enclosing_mod_range(masked_doc, item.decl_start_byte).is_some();
+    // Another module may name other things by the same words.
+    let own_mod = find_enclosing_mod_range(masked_doc, item.decl_start_byte);
+    let is_in_own_mod = |&(line, column): &(u32, u32)| line_col_to_byte(doc_text, starts, line, column).is_some_and(|at| find_enclosing_mod_range(masked_doc, at) == own_mod);
+    if !refs_by_file.values().flatten().all(is_in_own_mod) {
+        return None;
+    }
+    let fn_in_inline_mod = own_mod.is_some();
     if uses_super && !super::action_inline_callers_vis::super_means_the_same(ws, file, fn_in_inline_mod, &refs_by_file) {
         return None;
     }
@@ -384,7 +390,7 @@ pub fn build_inline_into_all_callers_workspace(
         return None;
     }
 
-    let is_unused = !any_skipped && !cfg_gated || super::action_inline_callers_result::is_named_nowhere_else(masked_doc, &item.name, (def_lo, *bc), &local_edits);
+    let is_unused = !any_skipped && (!cfg_gated || super::action_inline_callers_result::is_named_nowhere_else(masked_doc, &item.name, (def_lo, *bc), &local_edits));
     if is_unused && !is_pub && !is_trait_member {
         local_edits.push((del_lo, del_hi, String::new()));
     }

@@ -12,15 +12,16 @@
 
 use super::action_generics_sub::split_top_level_commas;
 use super::action_inline_callers_macros::STD_MACROS;
+use super::action_inline_callers_params::FnParamInfo;
 use super::action_inline_callers_qualify::tokens;
 use super::action_parse::{mask_comments_and_strings, ItemKindInfo, ParsedCursorItem};
 use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex, WorkspaceSymbol};
 
 /// Whether the body of `item` means the same where the function is called: a function without a receiver, type parameters and `Self`, whose result borrows
-/// nothing and whose body calls no macros but those of the standard library. What a block infers, borrows or has to import differs for all others from call to
+/// nothing, whose body has no `?` and calls no macros but those of the standard library, and that no attribute rewrites. What a block infers, borrows or has to import differs for all others from call to
 /// call.
-pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bool {
+pub(crate) fn is_plain_function(item: &ParsedCursorItem, doc: &str, masked_doc: &str) -> bool {
     let ItemKindInfo::Fn { generics_src, params_src, ret_src, where_src, body_range: Some((open, close)), .. } = &item.kind else { return false };
     let result = ret_src.as_deref().unwrap_or_default();
     let body = &masked_doc[*open..*close];
@@ -33,6 +34,9 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bo
     generics_src.trim().is_empty()
         && where_src.trim().is_empty()
         && !contains_word(params_src, "self")
+        && !super::action_inline_callers_params::has_own_question_mark(body)
+        && (!item.vis_prefix.is_empty() || !is_named_in_string(doc, masked_doc, &item.name))
+        && has_plain_attributes(&masked_doc[item.first_attr_byte.min(item.decl_start_byte)..*open])
         && !result.contains(['&', '\''])
         && !body[1..].trim_start().starts_with("#!")
         && ![params_src.as_str(), result].iter().any(|types| contains_word(types, "impl"))
@@ -43,6 +47,34 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bo
             let is_macro = rest.starts_with('!') && !rest.starts_with("!=");
             !is_macro || STD_MACROS.contains(&name) && !body[..start].trim_end().ends_with("::") && !tells_its_place(name) && !is_declared(name)
         })
+}
+
+/// Whether a string is the path of the function, as in `#[serde(default = "make")]`: a use that is not in the index.
+fn is_named_in_string(doc: &str, masked_doc: &str, name: &str) -> bool {
+    raw_names::places(doc, name).any(|place| masked_doc.as_bytes()[place.start] == b' ' && doc[..place.start].ends_with(['"', ':']) && doc[place.end..].starts_with('"'))
+}
+
+/// Whether `name` is a parameter without a type of a closure in the function that `before` ends in: `|text, width| wrap(text, width)`. The call told the type.
+pub(crate) fn is_of_closure(before: &str, name: &str) -> bool {
+    let in_fn = &before[before.rfind("fn ").unwrap_or(0)..];
+    raw_names::places(in_fn, name).any(|place| {
+        let list = in_fn[..place.start].rsplit_once('|').map(|(_, list)| list);
+        list.is_some_and(|list| !list.contains(['{', '}', ';'])) && in_fn[place.end..].trim_start().starts_with([',', '|'])
+    })
+}
+
+/// Whether a value of type `result` can borrow from an argument without a word of it in the signature, as `Chars` does.
+pub(crate) fn can_hide_a_borrow(result: Option<&str>, params: &[FnParamInfo]) -> bool {
+    const OWNED: &[&str] = &["Box", "Option", "Result", "String", "Vec", "collections", "io", "std", "string", "vec"];
+    let is_owned = |name: &str| super::action_inline_callers_params::is_primitive_scalar(name) || OWNED.contains(&name) || name.starts_with(|c: char| c.is_ascii_digit());
+    let takes_reference = params.iter().any(|param| param.decl_ty.as_deref().is_some_and(|ty| ty.contains('&')));
+    takes_reference && result.is_some_and(|result| tokens(result).into_iter().any(|(start, end)| !is_owned(&result[start..end])))
+}
+
+/// Whether the attributes in `head` leave the function as it is written. `#[salsa::tracked]` makes another one of it.
+fn has_plain_attributes(head: &str) -> bool {
+    const PLAIN: &[&str] = &["allow", "cfg", "cold", "deny", "deprecated", "doc", "expect", "inline", "must_use", "rustfmt", "warn"];
+    head.match_indices("#[").all(|(at, _)| PLAIN.contains(&head[at + 2..].trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default()))
 }
 
 /// `body` with a new line behind a comment at its end, which would take in the brace that follows.
@@ -58,8 +90,11 @@ pub(crate) fn with_closed_comment(body: &str) -> String {
 /// Whether nothing but the `edits` and the declaration names the function in its file, and no other file belongs to its module.
 pub(crate) fn is_named_nowhere_else(masked_doc: &str, name: &str, declaration: (usize, usize), edits: &[(usize, usize, String)]) -> bool {
     let rewritten = |at: usize| (declaration.0..declaration.1).contains(&at) || edits.iter().any(|(start, end, _)| (*start..*end).contains(&at));
-    let has_files =
-        raw_names::places(masked_doc, "mod").any(|word| masked_doc[word.end..].split(['{', ';']).next().is_some_and(|rest| masked_doc[word.end + rest.len()..].starts_with(';')));
+    let more_code = |word: &str, end: char| {
+        raw_names::keywords(masked_doc, word).any(|at| masked_doc[at + word.len()..].trim_start_matches(|c: char| c.is_alphanumeric() || " _#".contains(c)).starts_with(end))
+    };
+    // Another file of the module can hold uses that this configuration leaves out.
+    let has_files = more_code("mod", ';') || more_code("include", '!');
     // An argument can hold another call: `f(m!(f(1)))`.
     let is_in_new_text = edits.iter().any(|(_, _, text)| contains_word(text, name));
     !has_files && !is_in_new_text && raw_names::places(masked_doc, name).all(|place| rewritten(place.start))
@@ -84,10 +119,16 @@ pub(crate) fn macro_can_return(masked: &str) -> bool {
     })
 }
 
-/// Whether the code before the byte `at` takes a value, so that a block stands there without parentheses: `let a = { … };`, `f({ … })`. At the start of a
-/// statement and behind `=>` a block would end there.
-pub(crate) fn is_value_place(masked: &str, at: usize) -> bool {
-    let before = masked[..at].trim_end();
+/// Whether a block stands in place of `masked[at..end]` without parentheses: `let a = { … };`, `f({ … })`, the end of a block. At the start of a statement and
+/// behind `=>` it would end there, and `let … = { … } else` is not allowed.
+pub(crate) fn is_value_place(masked: &str, at: usize, end: usize) -> bool {
+    let (before, after) = (masked[..at].trim_end(), masked[end..].trim_start());
+    if after.starts_with("else") || before.is_empty() {
+        return false;
+    }
+    if before.ends_with(['{', ';', '}']) && after.starts_with('}') || before.ends_with(['{', ';']) && after.starts_with(';') {
+        return true;
+    }
     before.ends_with(['(', '[', ',']) || before.strip_suffix('=').is_some_and(|rest| !rest.ends_with(['=', '!', '<', '>']))
 }
 

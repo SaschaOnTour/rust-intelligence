@@ -8,17 +8,15 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
-//! Compile-safe local `Convert nested function to closure`, `Inline type alias into all uses`, and `Inline into all callers`.
+//! Compile-safe local `Convert nested function to closure` and `Inline type alias into all uses`.
 
 use super::action_crate_checks::{is_leaf_scope_without_macros, nested_fn_has_non_runtime_ref};
 use super::action_default_scope::enclosing_module_span;
-use super::action_generics_helpers::clean_param_ident;
-use super::action_generics_sub::{parse_generics_list, split_top_level_colon, split_top_level_commas, GenKind};
-use super::action_inline_callers_helpers::contains_recursive_call;
+use super::action_generics_sub::{parse_generics_list, split_top_level_commas, GenKind};
 use super::action_nested_fn_cfg as nested_cfg;
 use super::action_parse::{byte_to_utf16_pos, is_ident_byte, mask_comments_and_strings, EnclosingContext, ItemKindInfo, ParsedCursorItem};
-use super::action_parse_decl::{collapse_ws, extract_angle_generics, next_ident_token};
-use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use super::action_parse_decl::{extract_angle_generics, next_ident_token};
+use super::action_parse_items::has_keyword;
 use ridx_format::raw_names;
 use serde_json::{json, Value};
 
@@ -180,134 +178,6 @@ pub fn build_inline_type_alias(doc_text: &str, masked_doc: &str, starts: &[usize
                         i = after_ag;
                         continue;
                     }
-                }
-                i = tok_end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    if raw_edits.is_empty() {
-        return None;
-    }
-    raw_edits.push((del_lo, del_hi, String::new()));
-    super::action_struct_conv_helpers::to_lsp_edits(doc_text, starts, raw_edits)
-}
-
-pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem) -> Option<Vec<Value>> {
-    if !item.vis_prefix.is_empty() || !matches!(item.enclosing, EnclosingContext::None) || !item.cfg_attrs.is_empty() {
-        return None;
-    }
-    let ItemKindInfo::Fn { is_unsafe: false, extern_abi: None, generics_src, params_src, ret_src, where_src, has_body: true, body_range: Some((bo, bc)) } = &item.kind else {
-        return None;
-    };
-    if !generics_src.trim().is_empty() || !where_src.trim().is_empty() || !super::action_inline_callers_result::is_plain_function(item, masked_doc) {
-        return None;
-    }
-    // Functions returning `impl Trait` cannot be reliably inlined into expressions without losing type inference (e.g. E0283).
-    if ret_src.as_deref().is_some_and(|r| r.contains("impl ")) {
-        return None;
-    }
-    let hdr_m = &masked_doc[item.decl_start_byte..*bo];
-    if has_keyword(hdr_m, "async") || has_keyword(hdr_m, "const") {
-        return None;
-    }
-    let body_inner_m = &masked_doc[*bo + 1..*bc - 1];
-    if has_keyword(body_inner_m, "return")
-        || body_inner_m.contains('?')
-        || contains_word(body_inner_m, "super")
-        || contains_word(body_inner_m, "self")
-        || contains_word(body_inner_m, "Self")
-        || body_inner_m.contains('$')
-        || contains_recursive_call(body_inner_m, &item.name)
-    {
-        return None;
-    }
-
-    let mut typed_params: Vec<(String, String)> = Vec::new();
-    for raw_p in split_top_level_commas(params_src) {
-        let t = raw_p.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let (lhs, Some(rhs)) = split_top_level_colon(t) else { return None };
-        let l_trim = lhs.trim();
-        let (is_mut, raw_id) = if let Some(r) = l_trim.strip_prefix("mut ") { (true, r.trim()) } else { (false, l_trim) };
-        let pid = clean_param_ident(raw_id)?;
-        let pty = collapse_ws(rhs);
-        if pty.is_empty() || pty.contains("impl ") || pty.contains('_') {
-            return None;
-        }
-        let bind_lhs = if is_mut { format!("mut {pid}") } else { pid };
-        typed_params.push((bind_lhs, pty));
-    }
-
-    let (scope_lo, scope_hi) = item.enclosing_block.unwrap_or_else(|| enclosing_module_span(masked_doc, item.decl_start_byte));
-    if !is_leaf_scope_without_macros(&masked_doc[scope_lo..scope_hi], &item.name) {
-        return None;
-    }
-
-    let body_inner_src = super::action_inline_callers_result::with_closed_comment(doc_text[*bo + 1..*bc - 1].trim());
-    let (del_lo, del_hi) = line_deletion_span(doc_text, item.first_attr_byte, *bc);
-    let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
-    let mb = masked_doc.as_bytes();
-    let mut i = scope_lo;
-    while i < scope_hi {
-        if i >= del_lo && i < del_hi {
-            i = del_hi;
-            continue;
-        }
-        if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
-            if let Some((tok, tok_end)) = next_ident_token(masked_doc, i) {
-                if raw_names::is_token_of(tok, &item.name) {
-                    let prev_qual = (i > 0 && mb[i - 1] == b'.') || (i >= 2 && &mb[i - 2..i] == b"::");
-                    if prev_qual {
-                        i = tok_end;
-                        continue;
-                    }
-                    // Another configuration declares it again.
-                    if super::action_parse::follows_keyword(masked_doc, i, "fn") {
-                        return None;
-                    }
-                    let mut p = tok_end;
-                    while p < scope_hi && mb[p].is_ascii_whitespace() {
-                        p += 1;
-                    }
-                    if p >= scope_hi || mb[p] != b'(' {
-                        return None;
-                    }
-                    let call_end = skip_balanced(mb, p, b'(', b')')?;
-                    let args: Vec<String> = split_top_level_commas(&doc_text[p + 1..call_end - 1]).into_iter().filter(|a| !a.trim().is_empty()).collect();
-                    if args.len() != typed_params.len() {
-                        return None;
-                    }
-                    let returns_borrow = ret_src.as_deref().is_some_and(|r| r.contains('&') || r.contains('\''));
-                    if returns_borrow && !typed_params.is_empty() && args.iter().any(|a| a.contains('(')) {
-                        return None;
-                    }
-                    // A reference bound from a chain through another call (`make().as_str()`) borrows a temporary
-                    // that drops at the `let`'s `;` (E0716).
-                    if typed_params.iter().zip(&args).any(|((_, ty), a)| ty.starts_with('&') && a.matches('(').count() > 1) {
-                        return None;
-                    }
-                    let stmts = match typed_params.len() {
-                        0 => String::new(),
-                        1 => format!("let {}: {} = {}; ", typed_params[0].0, typed_params[0].1, args[0].trim()),
-                        _ => {
-                            let pat = typed_params.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ");
-                            let tys = typed_params.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(", ");
-                            let vals = args.iter().map(|a| a.trim()).collect::<Vec<_>>().join(", ");
-                            format!("let ({pat}): ({tys}) = ({vals}); ")
-                        }
-                    };
-                    let blk = if stmts.is_empty() { format!("{{ {body_inner_src} }}") } else { format!("{{ {stmts}{body_inner_src} }}") };
-                    let prev_ch = masked_doc[scope_lo..i].trim_end().as_bytes().last().copied().unwrap_or(b'{');
-                    let next_ch = masked_doc[call_end..scope_hi].trim_start().as_bytes().first().copied().unwrap_or(b'}');
-                    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}') || super::action_inline_callers_result::is_value_place(masked_doc, i);
-                    let inlined = if standalone { blk } else { format!("({blk})") };
-                    raw_edits.push((i, call_end, inlined));
-                    i = call_end;
-                    continue;
                 }
                 i = tok_end;
                 continue;

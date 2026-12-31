@@ -12,7 +12,6 @@
 
 use super::builder::{lib_and_bin_fallback_args, without_keep_going, IndexBuilder};
 use super::cargo_units::{Units, NAME_UNITS};
-use super::left_out_check::MITTS_WRAPPER_CACHE_ENV;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -82,12 +81,19 @@ impl Check<'_> {
         Ok(ended)
     }
 
-    fn once(&self, args: &[String]) -> Result<Ended, String> {
+    /// Both the main check and each extra feature group need the driver's output.
+    /// A Mitts cache hit skips the driver. A different salt per run would leave
+    /// permanent entries that no later check could reuse.
+    pub(super) fn command(&self, args: &[String]) -> Command {
         let mut cmd = Command::new(self.builder.program());
         cmd.current_dir(self.work_dir).args(args);
-        // A unit Mitts takes from its cache does not run the driver, and would be missing from the index.
-        cmd.env_remove(MITTS_WRAPPER_CACHE_ENV);
         cmd.envs(self.envs.iter().map(|(name, value)| (name, value)));
+        cmd.env_remove("MITTS_RUSTC_WRAPPER_CACHE");
+        cmd
+    }
+
+    fn once(&self, args: &[String]) -> Result<Ended, String> {
+        let mut cmd = self.command(args);
         if let Some(hash) = self.cargo_lock_hash {
             cmd.env("RIDX_CARGO_LOCK_HASH", hash);
         }

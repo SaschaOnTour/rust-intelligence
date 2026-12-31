@@ -164,13 +164,27 @@ impl WorkspaceIndex {
         self.reader_find_file_id(idx, def.file).map_or_else(|| path.to_string(), |fid| self.path_below_file((idx, fid), path, &mut HashMap::new()))
     }
 
+    /// One macro argument can declare variants of several enums. rustc gives them the
+    /// argument's span, even without the macro expansion flag. A use names just one.
+    pub(super) fn reference_declarations<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Vec<ResolvedDefinition<'a>> {
+        let mut all = self.declarations_of(def);
+        if all.len() > 1 && declared(def.kind) == DefKind::Variant {
+            all.retain(|other| self.is_same_declaration(def, other));
+        }
+        all
+    }
+
     /// The uses of `def` in all crates that compile its file, each place once.
     pub fn uses_of<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Vec<WorkspaceReference<'a>> {
+        self.uses_of_each(&self.reference_declarations(def))
+    }
+
+    pub(super) fn uses_of_each<'a>(&'a self, all: &[ResolvedDefinition<'a>]) -> Vec<WorkspaceReference<'a>> {
+        let def = &all[0];
         if self.is_crate_root(def) {
             return self.uses_of_crate(def);
         }
         let one = |def: &ResolvedDefinition<'a>| self.find_references_for_unit_with_target(def.path, def.unit_key, Some((def.file, def.start_line, def.kind, def.name)));
-        let all = self.declarations_of(def);
         let mut uses = one(def);
         if all.len() > 1 {
             uses.extend(all[1..].iter().flat_map(one));
@@ -248,9 +262,10 @@ impl WorkspaceIndex {
                 return false;
             }
             // A crate that does not build has it where it was in an older text.
+            let needs_path = one.is_macro_expansion || other.is_macro_expansion || declared(one.kind) == DefKind::Variant;
             match is_one_text() {
                 Some(false) => is_same_in_file(),
-                _ => is_there() && (!(one.is_macro_expansion || other.is_macro_expansion) || is_same_in_file()),
+                _ => is_there() && (!needs_path || is_same_in_file()),
             }
         };
         declared(one.kind) == declared(other.kind) && one.name == other.name && (is_by_path() || is_by_place())

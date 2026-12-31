@@ -226,7 +226,10 @@ impl WorkspaceIndex {
     /// What the references of `def` are uses of. One of an implementation is listed with what names it alone, and one of a trait with all that
     /// implements it.
     pub fn items_of_references<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Items<'a> {
-        let declared = self.declarations_of(def);
+        self.items_of_declarations(&self.reference_declarations(def))
+    }
+
+    fn items_of_declarations<'a>(&'a self, declared: &[ResolvedDefinition<'a>]) -> Items<'a> {
         let all: Vec<Meaning<'a>> = declared.iter().map(|def| self.meaning_of(def)).collect();
         Items { is_of_trait: extract_impl_trait(&all[0].path).is_none(), all, crates: declared.iter().filter_map(|def| def.reader_idx).collect() }
     }
@@ -263,9 +266,9 @@ impl WorkspaceIndex {
     }
 
     /// Adds the names in the bodies of macros that stand for `def` to its references.
-    pub(super) fn add_names_in_macros<'a>(&'a self, def: &ResolvedDefinition<'a>, refs: &mut Vec<WorkspaceReference<'a>>) {
-        let items = self.items_of_references(def);
-        let places = self.names_in_macros(def.name);
+    pub(super) fn add_names_in_macros<'a>(&'a self, declared: &[ResolvedDefinition<'a>], refs: &mut Vec<WorkspaceReference<'a>>) {
+        let items = self.items_of_declarations(declared);
+        let places = self.names_in_macros(declared[0].name);
         let edited = places.iter().filter(|((file, ..), _)| !self.is_external_path(file)).map(|(_, all)| all);
         let found = edited.filter_map(|all| all.iter().find(|of| items.has(&of.meaning))).map(|of| self.reference_in_macro(of));
         add_new(refs, found.collect());

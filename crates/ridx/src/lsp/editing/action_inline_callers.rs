@@ -111,51 +111,11 @@ pub fn build_inline_into_all_callers_workspace(
         }
         _ => None,
     };
-    // An `impl Trait` result fixes the type its body infers (`std::iter::empty()`, a closure's parameters): inlined,
-    // nothing would.
-    if ret_src.as_deref().is_some_and(|r| r.contains("impl ")) {
-        return None;
-    }
     // A result that borrows (`-> &T`) may point into the receiver or an argument: each call site then takes only
     // places, which outlive the inlined block, and a `self` by reference.
     let borrowed_return = ret_src.as_deref().is_some_and(|r| r.starts_with('&') && !r.contains("'static"));
-    // A trait's default method naming `Self` in its result (`Result<(), Self::Error>`) is known to return a `Result`
-    // (for the `?` checks); the inlined block is left unannotated, `Self` being another type at an implementor's call.
-    let in_trait_decl = matches!(item.enclosing, super::action_parse::EnclosingContext::TraitDecl { .. });
-    let self_in_trait = in_trait_decl && ret_src.as_deref().is_some_and(|r| contains_word(r, "Self") && !type_generics.iter().any(|g| contains_word(r, g)));
-    // `Self` of `impl ServiceBuilder<Identity>` in the result: the type with its arguments left to the body.
-    let self_in_ret = match &item.enclosing {
-        super::action_parse::EnclosingContext::InherentImpl { self_ty, .. } | super::action_parse::EnclosingContext::TraitImpl { self_ty, .. }
-            if ret_src.as_deref().is_some_and(|r| contains_word(r, "Self")) && !impl_has_type_generics =>
-        {
-            Some(super::action_inline_callers_result::with_open_arguments(self_ty, self_type_name.as_ref()?)?)
-        }
-        _ => None,
-    };
-    let effective_ret_ty = if let Some(r) = ret_src.as_deref() {
-        if type_generics.iter().any(|g| contains_word(r, g)) {
-            None
-        } else if self_in_trait {
-            Some(super::action_inline_callers_params::anonymize_lifetimes(r))
-        } else if r == "Self" {
-            if impl_has_type_generics {
-                None
-            } else {
-                Some(self_in_ret?)
-            }
-        } else if contains_word(r, "Self") {
-            if impl_has_type_generics || r.contains("::") {
-                None
-            } else {
-                self_in_ret.map(|ty_name| rewrite_self_type_to_name(r, &mask_comments_and_strings(r), &ty_name))
-            }
-        } else {
-            // Named lifetimes are the callee's: the annotation keeps the type with them inferred (`Walker<I<'_>>`).
-            Some(super::action_inline_callers_params::anonymize_lifetimes(r))
-        }
-    } else {
-        None
-    };
+    // Named lifetimes are the callee's: the annotation keeps the type with them inferred (`Walker<I<'_>>`).
+    let effective_ret_ty = ret_src.as_deref().map(super::action_inline_callers_params::anonymize_lifetimes);
 
     // A `const fn` body is const-evaluable wherever it is called; an `async fn` call becomes `async move { body }` after
     // its arguments are bound, as eager and as lazy as the call. A const generic parameter is not written at the call.
@@ -255,14 +215,12 @@ pub fn build_inline_into_all_callers_workspace(
     }
 
     let is_trait_member = matches!(&item.enclosing, super::action_parse::EnclosingContext::TraitImpl { .. } | super::action_parse::EnclosingContext::TraitDecl { .. })
-        || item.enclosing_block.is_some_and(|(bo, _)| {
+        || item.enclosing_block.filter(|_| !item.in_fn_body).is_some_and(|(bo, _)| {
             let hdr = masked_doc[..bo].trim_end();
             let start = hdr.rfind('}').map_or(0, |p| p + 1);
             let block_hdr = &hdr[start..];
             (block_hdr.contains("impl ") && block_hdr.contains(" for ")) || block_hdr.contains("trait ")
         });
-    // A private function called from other files is called from modules inside its own, which see what its body
-    // names; those files are rewritten as for a `pub` one.
 
     let (del_lo, del_hi) = line_deletion_span(doc_text, item.first_attr_byte, *bc);
     let mut local_edits = Vec::new();
@@ -382,10 +340,13 @@ pub fn build_inline_into_all_callers_workspace(
         return None;
     }
 
+    let known: Vec<usize> = refs_by_file.values().flatten().filter_map(|&(line, column)| line_col_to_byte(doc_text, starts, line, column)).collect();
+    if super::action_inline_callers_shadow::hides_a_name(doc_text, item.decl_start_byte..*bc, &known) {
+        return None;
+    }
     let module = own_mod.unwrap_or((0, masked_doc.len()));
     if !is_pub && !is_trait_member {
         let scope = item.enclosing_block.filter(|_| item.in_fn_body).unwrap_or(module);
-        let known: Vec<usize> = refs_by_file.values().flatten().filter_map(|&(line, column)| line_col_to_byte(doc_text, starts, line, column)).collect();
         let is_known = |at: usize| known.contains(&at) || (def_lo..*bc).contains(&at);
         if super::action_inline_callers_result::has_unknown_call(masked_doc, scope, &item.name, self_type_name.as_deref(), is_known) {
             return None;

@@ -17,11 +17,11 @@ use super::action_parse_items::skip_balanced;
 use super::action_struct_conv_attrs::{outer_attrs_allow_shape_change, AttrCtx, Shape};
 use super::action_struct_conv_fields::{field_access_edits, splice};
 use super::action_struct_conv_helpers::{
-    collect_typed_locals, convert_brace_init_to_tuple, convert_tuple_init_to_brace, find_impl_body_spans_for, is_bare_value_ctor_fn_ref, is_brace_struct_literal_or_pat,
-    is_isolated_leaf_module, parse_named_fields_clean, receiver_is_proven_owner, skip_optional_turbofish, to_lsp_edits,
+    convert_brace_init_to_tuple, convert_tuple_init_to_brace, find_impl_body_spans_for, is_bare_value_ctor_fn_ref, is_brace_struct_literal_or_pat, is_isolated_leaf_module,
+    parse_named_fields_clean, receiver_is_proven_owner, skip_optional_turbofish, to_lsp_edits,
 };
 use super::action_struct_conv_index::{byte_to_line_col, field_name_bytes, indexed_field_refs, struct_name_byte, struct_ref_sites, FieldRefs};
-use super::action_struct_conv_named::coverage::owns_self;
+use super::action_struct_conv_named::coverage::{owns_self, unique_locals};
 use super::action_struct_conv_outside::{convert_outside, doc_outside_edits, StructAt};
 use super::action_struct_conv_tuple_fields::{named_field_decl, parse_tuple_fields_clean};
 use ridx_format::{raw_names, WorkspaceIndex};
@@ -81,13 +81,11 @@ pub fn build_convert_to_tuple_struct(
     let mut struct_sites = std::collections::HashSet::new();
     if let Some(ws) = ws {
         let names: Vec<&str> = fields.iter().map(|(_, n, _, _)| n.as_str()).collect();
-        let name_byte = struct_name_byte(masked_doc, item.decl_start_byte, *open_delim_byte, &item.name);
+        let name_byte = struct_name_byte(masked_doc, item.decl_start_byte, *open_delim_byte, &item.name)?;
+        let (line, col) = byte_to_line_col(doc_text, starts, name_byte);
         // The struct's references are looked up while the fields' are.
         let (field_refs, struct_refs) = std::thread::scope(|s| {
-            let struct_refs = s.spawn(|| {
-                let (line, col) = byte_to_line_col(doc_text, starts, name_byte?);
-                ws.find_direct_references_at(file, line, col).filter(|r| r.target_line == line)
-            });
+            let struct_refs = s.spawn(|| ws.find_direct_references_at(file, line, col));
             let field_refs =
                 field_name_bytes(&masked_doc[*open_delim_byte..*end_byte], *open_delim_byte, &names).and_then(|nb| indexed_field_refs(ws, file, doc_text, starts, &nb));
             (field_refs, struct_refs.join().ok().flatten())
@@ -100,19 +98,16 @@ pub fn build_convert_to_tuple_struct(
         match (field_refs, struct_refs) {
             // Built, destructured or implemented elsewhere: those sites are rewritten too, or nothing is offered.
             (Some(FieldRefs { sites, other_files: files }), Some(refs)) => {
+                if refs.target_line != line || refs.target_col != col || refs.target_kind != ridx_format::DefKind::Struct {
+                    return None;
+                }
                 let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
                 (other_files, doc_literals) = convert_outside(&at, files, &field_index, shape)?;
                 struct_sites = struct_ref_sites(&refs, file, doc_text, starts);
                 indexed = Some(sites);
             }
-            // Without the fields' references only the module's text is rewritten: nothing elsewhere may need it.
-            (None, Some(refs)) => {
-                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
-                if !convert_outside(&at, BTreeMap::new(), &field_index, shape).is_some_and(|(o, dl)| o.is_empty() && dl.is_empty()) {
-                    return None;
-                }
-            }
-            _ => {}
+            (None, None) if ws.find_definition_at(file, line, col).is_none() => {}
+            _ => return None,
         }
     }
     // With the index every field reference is known, so child modules, macros and wider visibility are checked by
@@ -126,7 +121,7 @@ pub fn build_convert_to_tuple_struct(
     }
 
     let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
-    let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
+    let known_locals = if indexed.is_none() { unique_locals(doc_text, masked_doc, (mod_lo, mod_hi), &item.name) } else { Default::default() };
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
     let tuple_defs: Vec<String> = fields.iter().map(|(vis, _, ty, _)| if vis.is_empty() { ty.clone() } else { format!("{vis} {ty}") }).collect();
@@ -240,7 +235,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
     }
 
     let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
-    let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
+    let known_locals = unique_locals(doc_text, masked_doc, (mod_lo, mod_hi), &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
     let mut constructors = Vec::new();
@@ -334,13 +329,12 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
     to_lsp_edits(doc_text, starts, raw_edits)
 }
 
-/// Whether `Type::Name` appears in the module: a variant (or associated item) shares the struct's name, and without
-/// the index its declaration and uses cannot be told from the struct's literals.
+/// Without the index a same-named function or variant can look like a constructor.
 fn names_a_variant_too(mod_masked: &str, name: &str) -> bool {
     raw_names::places(mod_masked, name).any(|place| {
-        mod_masked[..place.start]
-            .strip_suffix("::")
-            .is_some_and(|q| q.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().is_some_and(|s| s.starts_with(|c: char| c.is_ascii_uppercase())))
+        let before = mod_masked[..place.start].trim_end();
+        let owner = before.strip_suffix("::").map(str::trim_end);
+        &before[raw_names::typed_start(before)..] == "fn" || owner.is_some_and(|q| q[raw_names::typed_start(q)..].starts_with(|c: char| c.is_ascii_uppercase()))
     })
 }
 

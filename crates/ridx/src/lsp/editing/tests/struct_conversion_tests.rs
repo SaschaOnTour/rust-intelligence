@@ -12,7 +12,7 @@ use super::code_action_assists_tests::{assert_rustc_compiles, query_deferred_and
 use super::setup_test_editing;
 use ridx_test_support::apply_text_edits;
 
-fn conversion(code: &str, title: &str) -> Option<String> {
+pub(super) fn conversion(code: &str, title: &str) -> Option<String> {
     let (temp, ws, mut ov, _) = setup_test_editing();
     let path = temp.join("src/shape.rs");
     let uri = format!("file://{}", path.display());
@@ -162,6 +162,30 @@ fn tuple_arguments_keep_the_evaluation_order() {
     assert!(conversion(src, TUPLE).is_none());
     let src = "struct S { x: u8, y: u8 }\nfn f() -> S { S { y: 1, x: 2 } }";
     assert_rustc_compiles(&conversion(src, TUPLE).unwrap(), "reordered constants");
+}
+
+#[test]
+fn return_stops_the_condition_but_a_closure_does_not() {
+    let src = "#![deny(unused_parens)]\nstruct S(u8);\nfn f() -> impl Fn() -> S { if return || S(0) {} unreachable!() }";
+    let out = conversion(src, NAMED).unwrap();
+    assert!(out.contains("return || S { field1: 0 }"), "{out}");
+    assert_rustc_compiles(&out, "return in a condition");
+    let src = "struct S(u8);\nfn f() { match || S(0) { _ => {} } }";
+    let out = conversion(src, NAMED).unwrap();
+    assert!(out.contains("match || (S { field1: 0 })"), "{out}");
+    assert_rustc_compiles(&out, "closure in a match head");
+}
+
+#[test]
+fn a_shadowed_binding_is_not_a_field_owner_without_an_index() {
+    let src = "struct S(u8);\nfn f() -> S {\n    let s = S(1);\n    S({ let s = (2u8,); s.0 })\n}";
+    assert!(conversion(src, NAMED).is_none());
+    let src = "struct S { x: u8 }\nstruct Other { x: u8 }\nfn f() -> u8 {\n    let s = S { x: 1 };\n    { let s = Other { x: 2 }; s.x }\n}";
+    assert!(conversion(src, TUPLE).is_none());
+    let src = "struct S(u8);\nmod other { pub fn S(x: u8) -> u8 { x } }\nfn f() -> S { S(other::S(1)) }";
+    assert!(conversion(src, NAMED).is_none());
+    let src = "struct S(u8);\nimpl S { fn dup(self) -> Self { Self(self.0) } }";
+    assert_rustc_compiles(&conversion(src, NAMED).unwrap(), "unindexed local constructor");
 }
 
 #[test]

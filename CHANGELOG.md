@@ -10,6 +10,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Struct conversions now stop when the index knows the struct but cannot account for its uses. A function or enum variant with the same name keeps its own syntax. A struct literal in a closure after `return` no longer gets redundant parentheses.
 - Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
 - Converting a tuple struct now writes `(self.field1)(x)` for a callable field and replaces numeric field names in patterns and literals. The action stays hidden when a macro supplies the constructor.
 - Struct conversions leave `Self` and `self` in a nested implementation of another type alone. A derive on the struct itself can now read fields that change shape.

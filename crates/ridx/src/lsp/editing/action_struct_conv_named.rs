@@ -89,6 +89,7 @@ pub fn build_convert_to_named_struct_indexed(
     item: &ParsedCursorItem,
     ws: &WorkspaceIndex,
     file: &str,
+    struct_refs: &ridx_format::LocationReferences<'_>,
 ) -> Option<ConversionEdits> {
     if !matches!(item.enclosing, EnclosingContext::None) {
         return None;
@@ -108,7 +109,9 @@ pub fn build_convert_to_named_struct_indexed(
     }
     let name_byte = struct_name_byte(masked_doc, item.decl_start_byte, *open_delim_byte, &item.name)?;
     let (nl, nc) = byte_to_line_col(doc_text, starts, name_byte);
-    let struct_refs = ws.find_direct_references_at(file, nl, nc).filter(|r| r.target_line == nl)?;
+    if struct_refs.target_line != nl || struct_refs.target_col != nc || struct_refs.target_kind != ridx_format::DefKind::Struct {
+        return None;
+    }
     let of = ws.find_definition_at(file, nl, nc)?;
 
     let mut canon = Canon::default();
@@ -205,7 +208,7 @@ pub fn build_convert_to_named_struct_indexed(
         }
     }
 
-    if !coverage::complete(masked_doc, item, &works[&doc_key], fields.len()) {
+    if !coverage::complete(masked_doc, item, &works[&doc_key], fields.len(), ws) {
         return None;
     }
     let mut decl_text = String::new();
@@ -260,31 +263,32 @@ pub fn build_convert_to_named_struct_indexed(
     Some((doc_edits, other))
 }
 
-/// `Convert to named struct`: through the index when it knows every reference, else within the struct's module.
+/// Only an unindexed struct can use the text-only conversion. An incomplete set of edits is a refusal.
 pub(crate) fn convert_to_named(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem, ws: &WorkspaceIndex, file: &str) -> Option<ConversionEdits> {
+    let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), open_delim_byte, .. } = &item.kind else { return None };
+    let fields = parse_tuple_fields_clean(raw)?;
     // A visible named field needs a doc comment where the crate denies `missing_docs`; a tuple field does not.
-    if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), open_delim_byte, .. } = &item.kind {
-        let fields = parse_tuple_fields_clean(raw)?;
-        let (line, col) = byte_to_line_col(doc_text, starts, item.name_byte);
-        if let Some(target) = ws.find_direct_references_at(file, line, col) {
-            let numbers: Vec<_> = (0..fields.len()).map(|i| i.to_string()).collect();
-            let names: Vec<_> = numbers.iter().map(String::as_str).collect();
-            let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
-            if ws.macro_uses_fields(file, header, &target, &names) {
-                return None;
-            }
-        }
-        // The same safety check must hold before either the indexed or the text-only conversion.
-        if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, fields.len(), Some(ws), file) {
-            return None;
-        }
-        let any_vis = fields.iter().any(|(_, vis, _)| !vis.is_empty());
-        if any_vis && super::action_crate_checks::crate_denies_missing_docs(masked_doc, file) {
-            return None;
-        }
+    if fields.iter().any(|(_, vis, _)| !vis.is_empty()) && super::action_crate_checks::crate_denies_missing_docs(masked_doc, file) {
+        return None;
     }
-    build_convert_to_named_struct_indexed(doc_text, masked_doc, starts, item, ws, file)
-        .or_else(|| super::action_struct_conv::build_convert_to_named_struct(doc_text, masked_doc, starts, item).map(|e| (e, BTreeMap::new())))
+    if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, fields.len(), Some(ws), file) {
+        return None;
+    }
+    let name = struct_name_byte(masked_doc, item.decl_start_byte, *open_delim_byte, &item.name)?;
+    let (line, col) = byte_to_line_col(doc_text, starts, name);
+    let Some(target) = ws.find_direct_references_at(file, line, col) else {
+        if ws.find_definition_at(file, line, col).is_some() {
+            return None;
+        }
+        return super::action_struct_conv::build_convert_to_named_struct(doc_text, masked_doc, starts, item).map(|e| (e, BTreeMap::new()));
+    };
+    let numbers: Vec<_> = (0..fields.len()).map(|i| i.to_string()).collect();
+    let names: Vec<_> = numbers.iter().map(String::as_str).collect();
+    let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
+    if ws.macro_uses_fields(file, header, &target, &names) {
+        return None;
+    }
+    build_convert_to_named_struct_indexed(doc_text, masked_doc, starts, item, ws, file, &target)
 }
 
 #[cfg(test)]

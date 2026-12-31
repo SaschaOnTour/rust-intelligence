@@ -89,6 +89,13 @@ impl FixtureIndexBuilder {
         def_id
     }
 
+    /// Override the default public visibility for a definition in a test index.
+    pub fn set_visibility(&mut self, id: u32, vis: ridx_format::ItemVis) {
+        let def = self.defs.get_mut(&id).expect("fixture definition");
+        def.visibility = vis as u8;
+        self.defs_list.iter_mut().find(|d| d.def_id == id).unwrap().visibility = def.visibility;
+    }
+
     /// Adds definitions extracted from a source text with `«name»` markers.
     ///
     /// Coordinates are recorded in 1-based Unicode scalar (char) columns,

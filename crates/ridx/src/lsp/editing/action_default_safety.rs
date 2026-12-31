@@ -49,8 +49,9 @@ pub fn is_default_fn_compile_safe(
                 continue;
             };
             let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-            let prev_non_ws = fn_masked[..i].trim_end().as_bytes().last().copied().unwrap_or(0);
-            let prev_is_path = i >= 2 && &b[i - 2..i] == b"::";
+            let before = fn_masked[..i].trim_end();
+            let prev_non_ws = before.as_bytes().last().copied().unwrap_or(0);
+            let prev_is_path = before.ends_with("::");
             let after_trim = fn_masked[end_tok..].trim_start();
             let next_is_path = after_trim.starts_with("::");
             let next_is_single_colon = after_trim.starts_with(':') && !next_is_path;

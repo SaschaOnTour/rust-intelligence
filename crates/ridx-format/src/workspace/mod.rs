@@ -18,6 +18,7 @@ mod code_before;
 mod cursor_path;
 mod cursor_path_assoc;
 mod definition_at;
+pub use definition_at::FileDefinitions;
 mod discover;
 mod exports;
 pub mod file_module;

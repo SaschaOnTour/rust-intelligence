@@ -105,7 +105,7 @@ pub(crate) fn struct_field_vis(reader: &ridx_format::IndexReader<memmap2::Mmap>,
     Some(reader.fields_for_owner(idx as u32).map(|f| f.vis).collect())
 }
 
-/// Checks the associated functions `body` calls by path (`MatchesError::unwrap(..)`) against the destination: public
+/// Checks the associated functions `body` calls or takes by path against the destination: public
 /// from another crate (`external`, or one the function's crate depends on), `pub(crate)` within the function's crate,
 /// private only inside the module of the type's impl, which narrows `within`. `None` when one cannot be reached.
 #[allow(clippy::too_many_arguments)]
@@ -120,9 +120,12 @@ pub(crate) fn assoc_calls_reachable(
     within: &mut Option<String>,
 ) -> Option<()> {
     let masked = mask_comments_and_strings(body);
-    let calls: Vec<(usize, usize)> =
-        tokens(&masked).into_iter().filter(|&(i, e)| masked[..i].ends_with("::") && (masked[e..].trim_start().starts_with('(') || masked[e..].starts_with("::<"))).collect();
-    let positions: Vec<(u32, u32)> = calls.iter().map(|&(i, _)| line_col(fn_src, start + i)).collect();
+    // Whitespace and comments may follow the separator. The index tells us which names are functions.
+    let paths = tokens(&masked).into_iter().filter(|&(i, _)| masked[..i].trim_end().ends_with("::"));
+    let positions: Vec<(u32, u32)> = paths.map(|(i, _)| line_col(fn_src, start + i)).collect();
+    if positions.is_empty() {
+        return Some(());
+    }
     for def in ws.resolve_definitions_in(&ws.resolved_reader_file_ids(fn_file), fn_file, &positions).into_iter().flatten() {
         if def.kind != DefKind::AssocFn {
             continue;

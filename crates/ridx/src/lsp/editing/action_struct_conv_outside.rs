@@ -123,6 +123,9 @@ fn rewrite_literals(
     n_fields: (usize, usize),
     field_index: &HashMap<&str, usize>,
 ) -> Option<Vec<RawEdit>> {
+    if accesses.iter().any(|e| needs_field_name(masked, e.0)) {
+        return None;
+    }
     let mut edits: Vec<RawEdit> = accesses;
     for &(lo, k) in lits.iter().rev() {
         let end = skip_balanced(masked.as_bytes(), k, b'{', b'}')?;
@@ -134,8 +137,7 @@ fn rewrite_literals(
         let nested: Vec<RawEdit> = edits.iter().filter(|e| inside(e)).cloned().collect();
         edits.retain(|e| !inside(e));
         let inner = splice(&src[inner_lo..inner_hi], inner_lo, &nested);
-        let inner_m = splice(&masked[inner_lo..inner_hi], inner_lo, &nested);
-        edits.push((lo, end, convert_brace_init_to_tuple(&inner, &inner_m, n_fields, field_index)?));
+        edits.push((lo, end, convert_brace_init_to_tuple(&inner, (src, k), n_fields, field_index)?));
     }
     edits.sort_by_key(|e| e.0);
     if edits.windows(2).any(|w| w[1].0 < w[0].1) {
@@ -252,6 +254,12 @@ pub(crate) fn enclosing_open(masked: &str, b: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// A shorthand field like `?self.span` or `%v.inner.name` in a tracing macro needs identifiers.
+pub(super) fn needs_field_name(masked: &str, field: usize) -> bool {
+    let before = masked[..field].trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '#') || c.is_whitespace());
+    before.ends_with(['?', '%']) && in_macro_call(masked, field)
 }
 
 /// Whether byte `b` lies in the arguments of a macro call (`name!(..)`, `name![..]`, `name! {..}`).

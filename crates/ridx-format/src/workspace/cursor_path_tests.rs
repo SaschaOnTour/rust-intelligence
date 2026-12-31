@@ -96,6 +96,16 @@ fn synthetic_use_impl_and_tuple_field_defs_do_not_hijack_cursor_path() {
 
     let d_impl = ws.find_definition_at("src/lib.rs", 7, 16).unwrap();
     assert_eq!((d_impl.name, d_impl.kind), ("sub", DefKind::Mod));
+
+    let file = "src/lib.rs";
+    let ids = ws.resolved_reader_file_ids(file);
+    let lookup = FileDefinitions::new(&ws, file, &ids);
+    let first = lookup.resolve(&[(4, 13), (5, 15)]);
+    assert!(first.iter().all(|d| d.as_ref().is_some_and(|d| d.name == "sub")));
+    // This fixture has no recorded hash. The next request will read the changed disk text.
+    fs::write(src_dir.join("lib.rs"), "").unwrap();
+    assert_eq!(lookup.resolve(&[(7, 16)])[0].as_ref().unwrap().name, "sub");
+    assert!(ws.resolve_definitions_in(&ids, file, &[(7, 16)])[0].as_ref().is_none_or(|d| d.name != "sub"));
 }
 
 #[test]

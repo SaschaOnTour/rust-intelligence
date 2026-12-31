@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0
  */
 
+mod action_context_tests;
 pub mod code_action_assists_tests;
 pub mod code_action_conversion_inline_tests;
 mod code_action_default_const_tests;

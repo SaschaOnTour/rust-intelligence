@@ -19,12 +19,12 @@ use ridx_format::{DefKind, WorkspaceIndex};
 use ridx_syntax::sema_fn::norm_ident;
 use std::collections::HashSet;
 
-/// Where a member body sits: the trait file's text and path, the file's `(reader, file id)` pairs in the index (from
-/// `resolved_reader_file_ids`, located once for all members), and the body's byte offset in it.
+mod visible;
+
+/// The trait text, the file lookup shared by all its members and this body's byte offset.
 pub(crate) struct MemberOrigin<'a> {
     pub trait_src: &'a str,
-    pub trait_file: &'a str,
-    pub file_ids: &'a [(usize, u32)],
+    pub definitions: &'a ridx_format::workspace::FileDefinitions<'a, 'a>,
     pub start: usize,
     /// The trait's complete path (`core::hash::Hash`): a name the index resolves at no position of the trait's file (a
     /// sysroot shard records no references) is looked up in the trait's module.
@@ -175,7 +175,8 @@ fn std_use_path(src: &str, name: &str, crate_root: Option<&str>) -> Option<Strin
 
 /// Rewrites `src` (a member taken from `origin`) so names outside `visible` resolve as they did in the trait's file.
 /// Returns the new text and the crate roots it introduced (`core`, other crates), which the safety check must accept.
-/// `dest_std` tells whether the impl's crate links `std`.
+/// `dest_std` tells whether the impl's crate links `std`. `None` withholds the member: a name it uses is reachable only
+/// through a private module, or `Type::f` calls an associated function the impl's module cannot see.
 pub(crate) fn qualify_member_paths(
     src: &str,
     origin: &MemberOrigin<'_>,
@@ -183,7 +184,8 @@ pub(crate) fn qualify_member_paths(
     dest_crate: &str,
     dest_std: bool,
     visible: &dyn Fn(&str) -> bool,
-) -> (String, HashSet<String>) {
+    paths: &mut std::collections::HashMap<String, String>,
+) -> Option<(String, HashSet<String>)> {
     let masked = mask_comments_and_strings(src);
     let b = masked.as_bytes();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
@@ -224,7 +226,7 @@ pub(crate) fn qualify_member_paths(
     // Only the definitions are needed, not their references.
     let positions: Vec<(u32, u32)> = names.iter().map(|n| n.2).collect();
     let trait_module = origin.trait_path.and_then(|p| p.rsplit_once("::")).map(|(m, _)| m);
-    for ((i, end, _), def) in names.into_iter().zip(ws.resolve_definitions_in(origin.file_ids, origin.trait_file, &positions)) {
+    for ((i, end, _), def) in names.into_iter().zip(origin.definitions.resolve(&positions)) {
         let tok = &masked[i..end];
         // Defined in the trait's own module (the file declares it): the bare name there means that item, before what
         // the index guessed for a position it holds no reference at (a sysroot shard's `Ordering` is `cmp`'s).
@@ -245,6 +247,27 @@ pub(crate) fn qualify_member_paths(
             continue;
         }
         if let Some(p) = path_for(ws, &def, dest_crate, dest_std) {
+            // Sysroot units can have definitions but no call edges. Check a known method by path.
+            if p.starts_with("std::") || p.starts_with("core::") {
+                let tail = masked[end..].trim_start();
+                if let Some((member, _)) = tail.strip_prefix("::").and_then(|s| next_ident_token(s, 0)) {
+                    let path = format!("{}::{}", def.path, ridx_format::raw_names::of_token(member));
+                    let reader = def.reader_idx.and_then(|i| ws.readers().get(i));
+                    if reader.and_then(|r| r.find_definition_by_path(&path)).is_some_and(|d| d.kind == DefKind::AssocFn as u8 && d.item_vis() != ridx_format::ItemVis::Public) {
+                        return None;
+                    }
+                }
+            }
+            // A repeated type need only be traced through the crate's re-exports once per action.
+            let p = if !p.starts_with("crate::") {
+                p
+            } else if let Some(known) = paths.get(&p) {
+                known.clone()
+            } else {
+                let reachable = visible::visible_crate_path(ws, &def, dest_crate, p.clone()).ok()?;
+                paths.insert(p, reachable.clone());
+                reachable
+            };
             roots.insert(p.split("::").next().unwrap_or_default().to_string());
             edits.push((i, end, p));
         }
@@ -253,7 +276,7 @@ pub(crate) fn qualify_member_paths(
     for (lo, hi, text) in edits.into_iter().rev() {
         out.replace_range(lo..hi, &text);
     }
-    (out, roots)
+    Some((out, roots))
 }
 
 /// Names that start a path in `src` (an impl header): `E: de::Error` makes `E` and `de` visible, not `Error`.

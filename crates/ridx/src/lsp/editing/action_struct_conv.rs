@@ -187,8 +187,7 @@ pub fn build_convert_to_tuple_struct(
                         let nested: Vec<(usize, usize, String)> = field_edits.iter().filter(|e| e.0 >= inner_lo && e.1 <= inner_hi).cloned().collect();
                         field_edits.retain(|e| !(e.0 >= inner_lo && e.1 <= inner_hi));
                         let inner = splice(&doc_text[inner_lo..inner_hi], inner_lo, &nested);
-                        let inner_masked = splice(&masked_doc[inner_lo..inner_hi], inner_lo, &nested);
-                        let tup_text = convert_brace_init_to_tuple(&inner, &inner_masked, shape, &field_index)?;
+                        let tup_text = convert_brace_init_to_tuple(&inner, (doc_text, k), shape, &field_index)?;
                         raw_edits.push((after_tf, brace_end, tup_text));
                         i = brace_end;
                         continue;

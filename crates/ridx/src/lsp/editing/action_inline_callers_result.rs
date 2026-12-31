@@ -11,9 +11,73 @@
 //! The type of what a function gives, when its body stands in place of a call.
 
 use super::action_generics_sub::split_top_level_commas;
-use super::action_parse::mask_comments_and_strings;
+use super::action_inline_callers_macros::STD_MACROS;
+use super::action_inline_callers_qualify::tokens;
+use super::action_parse::{mask_comments_and_strings, ItemKindInfo, ParsedCursorItem};
 use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex, WorkspaceSymbol};
+
+/// Whether the body of `item` means the same where the function is called: a function without a receiver, type parameters and `Self`, whose result borrows
+/// nothing and whose body calls no macros but those of the standard library. What a block infers, borrows or has to import differs for all others from call to
+/// call.
+pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bool {
+    let ItemKindInfo::Fn { generics_src, params_src, ret_src, where_src, body_range: Some((open, close)), .. } = &item.kind else { return false };
+    let result = ret_src.as_deref().unwrap_or_default();
+    let body = &masked_doc[*open..*close];
+    // `line!()` and the like tell the place where they are written.
+    let tells_its_place = |name: &str| matches!(name, "line" | "column" | "module_path");
+    generics_src.trim().is_empty()
+        && where_src.trim().is_empty()
+        && !contains_word(params_src, "self")
+        && !result.contains(['&', '\''])
+        && !body[1..].trim_start().starts_with("#!")
+        && ![params_src.as_str(), result].iter().any(|types| contains_word(types, "impl"))
+        && ![params_src.as_str(), result, body].iter().any(|code| contains_word(code, "Self"))
+        && tokens(body).into_iter().all(|(start, end)| {
+            let name = raw_names::of_token(&body[start..end]);
+            let is_macro = body[end..].starts_with('!') && !body[end..].starts_with("!=");
+            !is_macro || STD_MACROS.contains(&name) && !body[..start].ends_with("::") && !tells_its_place(name)
+        })
+}
+
+/// `body` with a new line behind a comment at its end, which would take in the brace that follows.
+pub(crate) fn with_closed_comment(body: &str) -> String {
+    let ends_in_comment = mask_comments_and_strings(body).trim_end().len() < body.trim_end().len();
+    if ends_in_comment {
+        format!("{body}\n")
+    } else {
+        body.to_string()
+    }
+}
+
+/// Whether nothing but the `edits` and the declaration names the function in its file, and no other file belongs to its module.
+pub(crate) fn is_named_nowhere_else(masked_doc: &str, name: &str, declaration: (usize, usize), edits: &[(usize, usize, String)]) -> bool {
+    let rewritten = |at: usize| (declaration.0..declaration.1).contains(&at) || edits.iter().any(|(start, end, _)| (*start..*end).contains(&at));
+    let has_files =
+        raw_names::places(masked_doc, "mod").any(|word| masked_doc[word.end..].split(['{', ';']).next().is_some_and(|rest| masked_doc[word.end + rest.len()..].starts_with(';')));
+    // An argument can hold another call: `f(m!(f(1)))`.
+    let is_in_new_text = edits.iter().any(|(_, _, text)| contains_word(text, name));
+    !has_files && !is_in_new_text && raw_names::places(masked_doc, name).all(|place| rewritten(place.start))
+}
+
+/// Whether a macro in the body gets a `?` or a `return` among its tokens and can write it into the function: `enum_map! { 1 => read()?, … }`. Those that only
+/// turn tokens into others do not.
+pub(crate) fn macro_can_return(masked: &str) -> bool {
+    const WRITES_TOKENS: &[&str] = &["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
+    let b = masked.as_bytes();
+    masked.match_indices('!').any(|(at, _)| {
+        let Some(name) = raw_names::token_at(masked, at).filter(|name| name.end == at) else { return false };
+        let open = at + 1 + (masked[at + 1..].len() - masked[at + 1..].trim_start().len());
+        let close = match b.get(open) {
+            Some(b'(') => skip_balanced(b, open, b'(', b')'),
+            Some(b'[') => skip_balanced(b, open, b'[', b']'),
+            Some(b'{') => skip_balanced(b, open, b'{', b'}'),
+            _ => return false,
+        };
+        let tokens = &masked[open..close.unwrap_or(masked.len())];
+        !WRITES_TOKENS.contains(&raw_names::of_token(&masked[name])) && (super::action_inline_callers_params::has_own_question_mark(tokens) || has_keyword(tokens, "return"))
+    })
+}
 
 /// Whether the code before the byte `at` takes a value, so that a block stands there without parentheses: `let a = { … };`, `f({ … })`. At the start of a
 /// statement and behind `=>` a block would end there.

@@ -1,0 +1,88 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! A macro in a different file reads a field or generates its name. Neither is an ordinary reference.
+
+use super::code_action_assists_tests::query_deferred_and_resolve;
+use crate::overlay::OverlayManager;
+use ridx_format::writer::{IndexWriter, PlaceInMacro, RawDefinition, RawReference};
+use ridx_format::{DefKind, WorkspaceIndex, Written};
+
+fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("lib.rs");
+    let path = file.to_str().unwrap();
+    let source = "pub struct S { pub x: u8 }\n";
+    std::fs::write(path, source).unwrap();
+    let other = tmp.path().join("test.rs");
+    let code = if body { "macro_rules! read { ($p:expr) => { $p.x } }" } else { "#[derive(FromArgs)] struct Args;" };
+    std::fs::write(&other, code).unwrap();
+    let mut writer = IndexWriter::new("sample", "0.1.0");
+    writer.set_unit_key("unit");
+    for (id, name, full, kind) in [(1, "S", "sample::S", DefKind::Struct), (2, "x", "sample::S::x", DefKind::Field)] {
+        let col = source.find(name).unwrap() as u32 + 1;
+        writer.add_definition(RawDefinition {
+            def_id: id,
+            kind,
+            visibility: 0,
+            is_macro_expansion: false,
+            name: name.into(),
+            file: path.into(),
+            path: full.into(),
+            signature: None,
+            start_line: 1,
+            start_col: col,
+            end_line: 1,
+            end_col: col + 1,
+        });
+    }
+    let col = code.rfind(if body { "x" } else { "FromArgs" }).unwrap() as u32 + 1;
+    let edge = RawReference {
+        file: other.to_string_lossy().into_owned(),
+        start_line: 1,
+        start_col: col,
+        end_line: 1,
+        end_col: col + if body { 1 } else { 8 },
+        target_def_id: None,
+        target_path: field.into(),
+        target_file: Some(path.into()),
+        target_unit: Some(target_unit.into()),
+        target_line: 1,
+        target_col: source.find('x').unwrap() as u32 + 1,
+        kind: DefKind::Field,
+        is_write: false,
+        is_macro_expansion: !body,
+    };
+    if body {
+        writer.add_name_in_macro(edge, Written::Name, PlaceInMacro { is_of_other_crate: false, is_declaration: false });
+    } else {
+        writer.add_reference_as(edge, Written::Unknown, true);
+    }
+    let index = tmp.path().join("index.ridx");
+    writer.write_to(&mut std::fs::File::create(&index).unwrap()).unwrap();
+    let mut ws = WorkspaceIndex::open(&index).unwrap();
+    ws.set_workspace_root(Some(tmp.path().to_owned()));
+    let uri = format!("file://{path}");
+    let mut ov = OverlayManager::new();
+    ov.open_document(&uri, path, 1, source.to_string());
+    query_deferred_and_resolve(&uri, 0, 11, &ws, &ov).iter().any(|(title, _)| title == "Convert to tuple struct")
+}
+
+#[test]
+fn a_derive_writes_the_field_name() {
+    assert!(!offers_tuple(false, "sample::S::x", "unit"));
+    assert!(offers_tuple(false, "sample::Other::x", "unit"));
+}
+
+#[test]
+fn another_file_names_the_field_in_a_macro_body() {
+    assert!(!offers_tuple(true, "sample::S::x", "unit"));
+    assert!(offers_tuple(true, "sample::S::x", "different"));
+}

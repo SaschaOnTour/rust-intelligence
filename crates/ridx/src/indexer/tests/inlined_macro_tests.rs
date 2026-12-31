@@ -12,6 +12,7 @@
 
 use super::edited_questions_tests::Edited;
 use super::lock_indexer_test;
+use crate::lsp::editing::tests::code_action_assists_tests::assert_rustc_compiles;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -55,25 +56,67 @@ fn a_macro_of_another_crate_and_of_the_library_of_a_test() {
 
 /// The text of the library after "Inline into all callers" at `mark`. None when it is not offered.
 fn inlined_everywhere(name: &str, code: &str, mark: &str) -> Option<Option<String>> {
-    let mut e = Edited::with(name, code)?;
+    Some(all_inlined(&mut Edited::with(name, code)?, mark))
+}
+
+fn all_inlined(e: &mut Edited, mark: &str) -> Option<String> {
     let file = e.lib.clone();
-    let before = &code[..code.find(&mark.replace('|', "")).unwrap() + mark.find('|').unwrap()];
-    let place = json!({ "line": before.matches('\n').count(), "character": before.rsplit('\n').next().unwrap().len() });
-    let answer = e.ask("textDocument/codeAction", &file, mark, json!({ "range": { "start": place, "end": place }, "context": { "diagnostics": [] } }));
-    let Some(action) = answer["result"].as_array().and_then(|all| all.iter().find(|action| action["title"] == "Inline into all callers")) else { return Some(None) };
-    let action = if action["edit"].is_null() { e.ask("codeAction/resolve", &file, mark, action.clone())["result"].clone() } else { action.clone() };
-    Some(e.after(&json!({ "result": action["edit"] })).map(|files| files[&file].clone()))
+    let mut action = action(e, &file, mark, "Inline into all callers")?;
+    if action["edit"].is_null() {
+        action = e.ask("codeAction/resolve", &file, mark, action)["result"].clone();
+    }
+    e.after(&json!({ "result": action["edit"] })).map(|files| files[&file].clone())
+}
+
+const PLAIN: &str = r#"macro_rules! own { ($e:expr) => { $e + 1 } }
+pub struct S(u8);
+impl S {
+    fn method(&self) -> u8 { self.0 }
+    fn make() -> Self { S(1) }
+    fn count(a: u8) -> u8 { a + 1 }
+    pub fn uses(&self) -> u8 { let s = S::make(); let n = S::count(2); n + s.0 + self.method() }
+}
+fn generic<T: Copy>(a: T) -> T { a }
+fn borrows(a: &[u8]) -> &[u8] { &a[1..] }
+fn by_macro(a: u8) -> u8 { own!(a) }
+fn here() -> u32 { line!() }
+fn early(a: u8) -> Option<u8> { if a > 1 { return None; } Some(a) }
+fn noted(a: u8) -> u8 {
+    a + 1 // one more
+}
+fn listed(a: u8) -> usize { vec![a].len() }
+pub fn all(v: &[u8]) -> (u8, usize, u8, u32) {
+    let n = noted(early(1).unwrap_or(2));
+    (generic(n), borrows(v).len() + listed(3), by_macro(4), here())
+}
+#[cfg(not(any()))]
+pub mod gated {
+    fn only(a: u8) -> u8 { a + 1 }
+    pub fn f() -> u8 { let n = only(1); n }
+}
+"#;
+
+/// A body whose meaning hangs on the call stays where it is. All others compile in place of the calls, and the function goes.
+#[test]
+fn only_a_plain_function_is_inlined() {
+    let _lock = lock_indexer_test();
+    let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
+    for name in ["method", "make", "generic", "borrows", "by_macro", "here"] {
+        assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
+    }
+    for name in ["count", "early", "noted", "listed", "only"] {
+        let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
+        assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
+        assert_rustc_compiles(&after, name);
+    }
 }
 
 /// Faults of 0.7.2 in tower, anyhow, crypto-bigint and webbrowser.
 #[test]
 fn the_type_of_an_inlined_function_stays() {
     let _lock = lock_indexer_test();
-    let builder = "pub struct Id;\npub struct B<L> { pub l: L }\nimpl B<Id> {\n    pub fn new() -> Self { B { l: Id } }\n}\npub fn f() -> B<Id> { B::<Id>::new() }\n";
-    let Some(after) = inlined_everywhere("self_with_arguments", builder, "fn |new") else { return };
-    assert!(after.as_ref().is_some_and(|text| text.contains("let ret: B<_> =")), "{after:?}");
     let slice = "fn n(args: &[&str]) -> usize { args.len() }\npub fn f(b: bool) -> usize { n(&[\"a\", if (b) { \"b\" } else { \"c\" }]) }\n";
-    let after = inlined_everywhere("reference_to_a_list", slice, "fn |n").unwrap();
+    let Some(after) = inlined_everywhere("reference_to_a_list", slice, "fn |n") else { return };
     assert!(after.as_ref().is_some_and(|text| text.contains("let args: &[&str] = &[")), "{after:?}");
     // Only the result of the function tells which type these are.
     let object = "pub trait T {}\nimpl T for u8 {}\npub struct W<X: ?Sized>(pub Box<X>);\nimpl W<dyn T> {\n    pub fn new() -> Self { W(Box::new(1u8)) }\n}\npub fn f() -> W<dyn T> { let w = W::<dyn T>::new(); w }\n";
@@ -108,4 +151,30 @@ fn what_an_inlined_body_would_lose_or_not_reach() {
     // The field of `Back` is private to its module, and the call is in another file.
     assert_eq!(action(&mut e, &inert, "fn |make", "Inline into all callers"), None);
     assert_eq!(inlined(&mut e, &docs, "|constants! {"), None);
+}
+
+/// Faults of the third round: enum-map, tokenizers, webbrowser, thiserror and httparse.
+#[test]
+fn what_a_macro_returns_and_what_a_list_is_of() {
+    let _lock = lock_indexer_test();
+    let returns = "macro_rules! first { ($e:expr) => { [$e] } }\nfn read() -> Result<u8, ()> { Err(()) }\nfn all() -> Result<(), ()> { let _ = first![read()?]; Ok(()) }\npub fn f() -> bool { let r = all(); r.is_ok() }\n";
+    let Some(after) = inlined_everywhere("macro_that_returns", returns, "fn |all") else { return };
+    assert_eq!(after, None);
+    let empty = "fn count<'a, I: IntoIterator<Item = &'a u8>>(i: I) -> usize { i.into_iter().map(|&a| a as usize).sum() }\npub fn f() -> usize { let n = count(&[]); n }\n";
+    assert_eq!(inlined_everywhere("empty_list", empty, "fn |count").unwrap(), None);
+    let block =
+        "macro_rules! or_none { ($e:expr) => {{ match $e { Some(a) => a, None => return None } }} }\npub fn f(a: Option<u8>) -> Option<u8> { let b = or_none!(a); Some(b) }\n";
+    let mut e = Edited::with("macro_with_a_block", block).unwrap();
+    let file = e.lib.clone();
+    let text = inlined(&mut e, &file, "= |or_none!").unwrap();
+    assert!(text.starts_with("{ match a") || text.starts_with("{match a"), "{text}");
+    let files = [
+        ("Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "use std::io::Result;\npub mod other;\npub fn open(a: u8) -> Result<()> { let _ = a; Ok(()) }\n"),
+        ("src/other.rs", "pub fn f() -> bool { let r = crate::open(1); r.is_ok() }\n"),
+    ];
+    let mut e = Edited::of_files("alias_of_std", &files).unwrap();
+    let file = e.lib.clone();
+    // The call is in another file, where `Result` is another type.
+    assert_eq!(action(&mut e, &file, "fn |open", "Inline into all callers"), None);
 }

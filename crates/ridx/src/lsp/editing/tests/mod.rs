@@ -16,9 +16,7 @@ mod code_action_default_members_shadow_tests;
 pub mod code_action_expanded_tests;
 mod code_action_extract_literal_tests;
 pub mod code_action_inline_callers_args_tests;
-pub mod code_action_inline_callers_generic_tests;
 pub mod code_action_inline_callers_self_tests;
-pub mod code_action_inline_callers_tests;
 pub mod code_action_inline_callers_try_tests;
 mod code_action_nested_fn_tests;
 pub mod code_action_resolve_tests;
@@ -42,6 +40,7 @@ pub mod rename_tests;
 pub mod rename_type_span_tests;
 pub mod rename_unit_tests;
 mod struct_conversion_tests;
+mod struct_macro_use_tests;
 
 use crate::lsp::protocol::PositionConverter;
 use crate::overlay::OverlayManager;

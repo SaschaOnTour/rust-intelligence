@@ -90,6 +90,10 @@ pub fn build_convert_to_tuple_struct(
                 field_name_bytes(&masked_doc[*open_delim_byte..*end_byte], *open_delim_byte, &names).and_then(|nb| indexed_field_refs(ws, file, doc_text, starts, &nb));
             (field_refs, struct_refs.join().ok().flatten())
         });
+        // A failed proof must block the text-only fallback as well.
+        if struct_refs.as_ref().is_some_and(|refs| ws.macro_uses_fields(file, refs, &names)) {
+            return None;
+        }
         match (field_refs, struct_refs) {
             // Built, destructured or implemented elsewhere: those sites are rewritten too, or nothing is offered.
             (Some(FieldRefs { sites, other_files: files }), Some(refs)) => {

@@ -169,6 +169,10 @@ pub(crate) fn process_call_site(
         if impl_param && !is_variable {
             return None;
         }
+        // `ModelMock::new(&[])`: what an empty list is of, the type of the parameter told.
+        if plain.get(i).is_some_and(|p| p.ty.is_none()) && (a == "None" || a.strip_suffix(']').is_some_and(|a| a.trim_end().ends_with('['))) {
+            return None;
+        }
         // A call argument is bound with the parameter's type written out, else its generic return stays uninferred
         // (E0282); next to a receiver binding a `self` in it would borrow twice (E0502). For a reference parameter
         // `let x: &T = &f();` extends only the outermost temporary, so a chain through another call (`a.to_string()

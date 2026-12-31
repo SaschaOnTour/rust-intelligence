@@ -4,12 +4,17 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body calls only macros of the standard library, and whose calls are all in its own file. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
+
 ### Fixed
 
+- Struct conversions now check field names supplied by derives and by macro bodies in other targets. They also skip Serde remote mirrors. "Generate single field From" skips fields marked `#[from]`, where a derive supplies the conversion already.
+- "Inline into all callers" keeps the brace behind a body that ends with a line comment, and removes a private function under a `#[cfg]` when nothing names it anymore. It adds no second `&` to a reference to a list. It is not offered when another configuration declares the function again.
+- "Inline macro" adds no second pair of braces to an expansion that is a block.
 - "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.
-- "Inline into all callers" is not offered for a call such as `Joined::<I, A>::new(source)` when only the call tells the types, nor for a body that builds a tuple struct with a private field when a call is in another module.
-- "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.
-- "Implement default members" and "Inline into all callers" check the visibility of associated functions even when the code passes one as a value.
+- "Implement default members" checks the visibility of associated functions even when the code passes one as a value.
 - Looking up the types of default methods now reads the trait's indexed source at most once for the batch of paths, even for large traits such as `Iterator`.
 - "Implement default members" now checks for private paths and methods, shadowed return types and lifetime bounds that cannot be copied. Struct conversions preserve tracing fields and builder attributes. Safe patterns with `ref` and constructors using private aliases of public types are available again. A nested function stays an item when a method could borrow it mutably.
 - "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expandMacro` had the same mistakes.

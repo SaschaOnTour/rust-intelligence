@@ -130,7 +130,7 @@ impl IndexView {
         let is_given = item.as_ref().is_ok_and(|def| !raw_names::is_token_of(&name, own_name(def)));
         let target = match item {
             Ok(def) => {
-                let items = if is_rename { ws.items_of_rename(&def) } else { ws.items_of_references(&def) };
+                let items = if is_rename { ws.items_of_rename(&def) } else { texts.reference_items(&def, &asked.file, &text, at) };
                 // The line of a module leads to another file in another configuration, or another line leads to its file.
                 let others = if def.kind == DefKind::Mod { self.left_out.others_of_module(&texts, &def, &mut of_index(&files)) } else { HashSet::new() };
                 Target::Indexed(def, others, Some(items))

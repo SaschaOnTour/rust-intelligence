@@ -12,6 +12,7 @@
 //! indexing. In Zed a project being indexed answered nothing and showed no sign of why.
 
 use super::protocol::{send_response, send_work_done_progress};
+use crate::indexer::streamed_output::{EXTRA_MARK, EXTRA_START};
 use serde_json::json;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -88,10 +89,28 @@ impl IndexProgress {
             let names = ended.iter().map(|r| name_of(r)).collect::<Vec<_>>().join(", ");
             self.begin(writer, &names, None, &next_id)?;
         }
-        let look = running != self.shown || self.looked.is_none_or(|t| t.elapsed() >= self.look_every);
+        // A queued run can replace the previous one between polls without changing the list of roots.
+        let look = !ended.is_empty() || running != self.shown || self.looked.is_none_or(|t| t.elapsed() >= self.look_every);
         let counts: Vec<Option<Built>> = if look {
             self.looked = Some(Instant::now());
-            running.iter().map(|r| built(r)).collect()
+            running
+                .iter()
+                .map(|root| {
+                    // The worker may still be rotating the old log. Read the next run on the next poll.
+                    if ended.contains(root) {
+                        return None;
+                    }
+                    let mut count = built(root)?;
+                    // An extra check can outgrow the log tail. Keep this root's main count
+                    // while its extra units advance, so the other roots still contribute.
+                    if count.all == 0 {
+                        if let Some(old) = self.shown.iter().position(|r| r == root).and_then(|i| self.counts[i].as_ref()) {
+                            (count.done, count.all) = (old.done, old.all);
+                        }
+                    }
+                    Some(count)
+                })
+                .collect()
         } else {
             self.counts.clone()
         };
@@ -103,6 +122,8 @@ impl IndexProgress {
             .zip(&counts)
             .map(|(r, c)| match c {
                 // The crates being built say what a count stuck at 746/747 waits for.
+                Some(b) if b.all == 0 && b.building.is_empty() => name_of(r),
+                Some(b) if b.all == 0 => format!("{} ({})", name_of(r), b.building),
                 Some(b) if !b.building.is_empty() => format!("{} {}/{} ({})", name_of(r), b.done, b.all, b.building),
                 Some(b) => format!("{} {}/{}", name_of(r), b.done, b.all),
                 None => name_of(r),
@@ -156,11 +177,42 @@ pub(crate) fn units_built(root: &Path) -> Option<Built> {
         log.seek(SeekFrom::Start(at)).ok()?;
         // Up to the length taken above: what Cargo writes meanwhile is read at the next look (review of 9d5cc74c).
         (&log).take(len - at).read_to_end(&mut text).ok()?;
-        last_count(&String::from_utf8_lossy(&text))
+        // A cut through a target label can leave just the extra check's count.
+        let text = String::from_utf8_lossy(&text);
+        let complete = if at == 0 { &*text } else { text.split_once(['\r', '\n'])?.1 };
+        counts_of(complete)
     };
     // Cargo writes the line again after each message, but a crate's warnings may run past the tail before it does: the
     // percentage would drop to 0 as if the run started over. Past `LOG_SCAN` it does.
-    read_from(len.saturating_sub(LOG_TAIL)).or_else(|| (len > LOG_TAIL).then(|| read_from(len.saturating_sub(LOG_SCAN))).flatten())
+    let tail = read_from(len.saturating_sub(LOG_TAIL));
+    if len > LOG_TAIL && tail.as_ref().is_none_or(|b| b.all == 0) {
+        return read_from(len.saturating_sub(LOG_SCAN)).or(tail);
+    }
+    tail
+}
+
+/// While checking a target behind features, report its own progress alongside
+/// the main check's last count. A fast first check may have written no count.
+fn counts_of(text: &str) -> Option<Built> {
+    let end = text.rfind(['\r', '\n'])?;
+    let whole = &text[..=end];
+    let Some((_, after)) = whole.rsplit_once(EXTRA_MARK) else { return last_count(whole) };
+    // Only counts before the start of the extra phase belong to the main check.
+    let mut main = whole.split_once(EXTRA_START).and_then(|(before, _)| last_count(before)).unwrap_or_default();
+    main.building.clear();
+    let line = after.split(['\r', '\n']).next()?;
+    if line == "done" {
+        // An empty label clears the extra target. A zero total lets sync keep
+        // the root's last main count if the log no longer reaches that far.
+        return Some(main);
+    }
+    let label = line.split_once(" | ").map_or(line, |(label, _)| label);
+    let label: String = label.chars().take(BUILDING_CHARS).collect();
+    main.building = match last_count(after) {
+        Some(b) => format!("extra {label}: {}/{} {}", b.done, b.all, b.building).trim_end().to_string(),
+        None => format!("extra {label}"),
+    };
+    Some(main)
 }
 
 /// The last whole progress line in `text`: Cargo ends one with `\r`, so the line being written, maybe cut in its counts

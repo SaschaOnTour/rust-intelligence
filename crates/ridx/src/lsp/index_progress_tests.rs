@@ -239,3 +239,93 @@ fn test_cargo_run_as_the_index_runs_writes_its_counts() {
     let shown = counts.as_ref().is_some_and(|b| b.all >= 2 && b.building.contains("slow"));
     assert!(shown, "the build script running: {counts:?}: {:?}", std::fs::read_to_string(&log).unwrap_or_default());
 }
+
+#[test]
+fn test_index_progress_extra_check_keeps_the_main_count_and_names_the_target() {
+    let main = "    Building [====>] 6/6: a   \r";
+    let mark = crate::indexer::streamed_output::EXTRA_MARK;
+    let running = format!("{main}  Extra targets  : 2 with required features\n{mark}1/2 pkg example demo\n");
+    let b = counts_of(&running).unwrap();
+    assert_eq!((b.done, b.all, b.building.as_str()), (6, 6, "extra 1/2 pkg example demo"), "named at once, no stale count");
+    let cargo = format!("{running}    Building [=>   ] 3/9: serde   \r");
+    let b = counts_of(&cargo).unwrap();
+    assert_eq!((b.done, b.all, b.building.as_str()), (6, 6, "extra 1/2 pkg example demo: 3/9 serde"), "the extra's own progress, no percent reset");
+    let next = format!("{cargo}{mark}2/2 other test it\n");
+    assert_eq!(counts_of(&next).unwrap().building, "extra 2/2 other test it", "no text of the target before");
+    let ended = format!("{next}    Building [=>   ] 1/4: x   \r{mark}done\n");
+    let b = counts_of(&ended).unwrap();
+    assert_eq!((b.done, b.all, b.building.as_str()), (6, 6, ""), "the extra text ends with the check");
+}
+
+#[test]
+fn test_index_progress_extra_check_is_read_from_the_log_and_sent_as_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join(crate::lsp::reindex_log::REINDEX_LOG);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let mark = crate::indexer::streamed_output::EXTRA_MARK;
+    let main = format!("    Building [====>] 5/6: a   \r{EXTRA_START}1 with required features\n");
+    std::fs::write(&log, format!("{main}{mark}1/1 pkg bin tool\n")).unwrap();
+    let root = dir.path().to_path_buf();
+    let mut p = IndexProgress { look_every: Duration::ZERO, ..IndexProgress::default() };
+    let mut out = Vec::new();
+    p.sync(&mut out, vec![root.clone()], vec![], || "1".into(), |_| None, units_built).unwrap();
+    let said = String::from_utf8_lossy(&out).into_owned();
+    assert!(said.contains("5/6 (extra 1/1 pkg bin tool)"), "{said}");
+    assert!(said.contains("\"percentage\":83"), "{said}");
+    // The start of the extra check and the main count have both left the log tail.
+    let many = format!("{mark}1/1 pkg bin tool |     Building [=>] 2/3: dep   \r").repeat(1500);
+    assert!(many.len() as u64 > LOG_TAIL);
+    std::fs::write(&log, format!("{main}{many}")).unwrap();
+    assert_eq!(units_built(&root).unwrap().done, 5, "a new client can still recover the main count");
+    let before = out.len();
+    p.sync(&mut out, vec![root], vec![], || "2".into(), |_| None, units_built).unwrap();
+    let said = String::from_utf8_lossy(&out[before..]).into_owned();
+    assert!(said.contains("5/6 (extra 1/1 pkg bin tool: 2/3 dep)"), "{said}");
+    assert!(said.contains("\"percentage\":83"), "no percent reset: {said}");
+}
+
+#[test]
+fn extra_progress_without_the_main_check_in_the_tail() {
+    let text = format!("{EXTRA_MARK}1/2 app test behind |     Building [=>] 3/8: slow(build)\r");
+    let b = counts_of(&text).unwrap();
+    assert_eq!(b.all, 0);
+    assert_eq!(b.building, "extra 1/2 app test behind: 3/8 slow(build)");
+    assert_eq!(counts_of(&format!("{text}{EXTRA_MARK}2/2 app")).unwrap(), b);
+    assert_eq!(counts_of(&format!("{text}{EXTRA_MARK}done\n")), Some(Built::default()));
+    let clipped = format!("pkg test behind |     Building [=>] 2/8: slow(build)\r{text}");
+    assert_eq!(counts_of(&clipped), Some(b), "the preceding extra count cannot stand for the main check");
+}
+
+#[test]
+fn finishing_extra_checks_keeps_the_main_count_until_the_end() {
+    let root = PathBuf::from("/w/a");
+    let mut p = IndexProgress { look_every: Duration::ZERO, ..IndexProgress::default() };
+    let mut out = Vec::new();
+    for log in ["    Building [=>] 5/6: a\r", "  Extra check    : 1/1 pkg test it\n", "  Extra check    : done\n"] {
+        p.sync(&mut out, vec![root.clone()], vec![], || "1".into(), |_| None, |_| counts_of(log)).unwrap();
+    }
+    let last = messages(&out).pop().unwrap();
+    assert_eq!(last["params"]["value"]["percentage"], 83);
+    assert_eq!(last["params"]["value"]["message"], "a 5/6");
+}
+
+#[test]
+fn a_queued_run_cannot_inherit_the_previous_main_count() {
+    let root = PathBuf::from("/w/a");
+    let mut p = IndexProgress { look_every: Duration::from_secs(60), ..IndexProgress::default() };
+    let mut out = Vec::new();
+    let mut report = |p: &mut IndexProgress, ended, log: &str| {
+        p.sync(&mut out, vec![root.clone()], ended, || "1".into(), |_| None, |_| counts_of(log)).unwrap();
+    };
+    report(&mut p, vec![], "    Building [=>] 5/6: a\r");
+    // The next run is queued, but the worker has not rotated its predecessor's log.
+    report(&mut p, vec![root.clone()], "    Building [=>] 5/6: a\r");
+    assert_eq!(p.counts, [None]);
+    // The main check of the next run was too fast for a count.
+    p.look_every = Duration::ZERO;
+    report(&mut p, vec![], "  Extra check    : 1/1 pkg test it\n");
+    report(&mut p, vec![], "  Extra check    : 1/1 pkg test it |     Building [=>] 2/3: dep\r");
+    let last = messages(&out).pop().unwrap();
+    assert_eq!(last["params"]["value"]["message"], "a (extra 1/1 pkg test it: 2/3 dep)");
+    assert_eq!(last["params"]["value"]["percentage"], 0);
+}

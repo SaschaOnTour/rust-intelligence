@@ -42,6 +42,7 @@ pub mod shards;
 pub(crate) mod shared_cache;
 pub mod source_snapshots;
 pub mod stand_ins;
+pub(crate) mod streamed_output;
 pub mod types;
 pub(crate) mod unfinished;
 pub(crate) mod unused;

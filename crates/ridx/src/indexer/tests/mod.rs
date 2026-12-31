@@ -153,6 +153,7 @@ pub mod lost_libraries_tests;
 pub mod lsp_server;
 pub mod macro_call_tests;
 mod macro_sources;
+mod macro_variant_tests;
 mod matched_names_tests;
 pub mod missing_name_tests;
 pub mod mitts_index_tests;

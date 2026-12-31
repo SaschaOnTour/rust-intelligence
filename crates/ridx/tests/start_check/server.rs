@@ -21,10 +21,19 @@ pub struct Server {
     to: ChildStdin,
     from: BufReader<ChildStdout>,
     id: u64,
+    pub progress: Vec<String>,
 }
 
 impl Server {
     pub fn start(root: &Path, cache: &Path) -> Self {
+        Self::launch(root, cache, json!({}))
+    }
+
+    pub fn with_progress(root: &Path, cache: &Path) -> Self {
+        Self::launch(root, cache, json!({"window": {"workDoneProgress": true}}))
+    }
+
+    fn launch(root: &Path, cache: &Path, capabilities: Value) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ridx"))
             .arg("lsp")
             .current_dir(root)
@@ -39,9 +48,9 @@ impl Server {
             .spawn()
             .unwrap();
         let (to, from) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
-        let mut server = Server { child, to, from, id: 0 };
+        let mut server = Server { child, to, from, id: 0, progress: Vec::new() };
         let uri = ridx::lsp::protocol::path_to_uri(root.to_str().unwrap());
-        server.ask("initialize", json!({ "capabilities": {}, "workspaceFolders": [{ "uri": uri, "name": "w" }] }));
+        server.ask("initialize", json!({ "capabilities": capabilities, "workspaceFolders": [{ "uri": uri, "name": "w" }] }));
         server.send(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
         server
     }
@@ -76,6 +85,14 @@ impl Server {
             let mut body = vec![0; length];
             self.from.read_exact(&mut body).unwrap();
             let msg: Value = serde_json::from_slice(&body).unwrap();
+            if msg["method"] == "window/workDoneProgress/create" {
+                self.send(json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}));
+            }
+            if msg["method"] == "$/progress" {
+                if let Some(message) = msg["params"]["value"]["message"].as_str() {
+                    self.progress.push(message.to_string());
+                }
+            }
             if msg["id"] == id && msg.get("method").is_none() {
                 return msg;
             }

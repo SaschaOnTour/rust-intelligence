@@ -83,6 +83,20 @@ impl New<'_> {
 }
 
 impl<'a> Texts<'a> {
+    /// Use the cursor in the current text. A use identifies its enum, while the
+    /// argument that declares the variants stands for all of them.
+    pub(super) fn reference_items(&self, def: &ResolvedDefinition<'a>, file: &str, text: &str, at: Place) -> Items<'a> {
+        if matches!(def.kind, DefKind::Variant | DefKind::VariantCtor) {
+            if let Some(here) = self.place_now(def).filter(|here| here.line == at.0 + 1 && name_of(&here.file) == file) {
+                let start = byte_of_place(text, &here);
+                if raw_names::token_at(text, byte_at(text, at)).is_some_and(|word| word.start == start) {
+                    return self.ws.items_at_declaration(def);
+                }
+            }
+        }
+        self.ws.items_of_references(def)
+    }
+
     /// What the name at byte `at` of `text`, the file `file`, declares, or stands for. Where it declares something it stands for that, whatever
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {

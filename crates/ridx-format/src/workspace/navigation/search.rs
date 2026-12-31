@@ -11,6 +11,9 @@
 use super::*;
 use crate::format::Written;
 
+/// The declarations selected at the cursor (the one resolved first) and their direct uses.
+type Direct<'a> = (Vec<ResolvedDefinition<'a>>, Vec<WorkspaceReference<'a>>);
+
 impl WorkspaceIndex {
     /// Substring symbol search across all definitions in the workspace.
     pub fn search_symbols<'a>(&'a self, query: &str) -> Vec<WorkspaceSymbol<'a>> {
@@ -192,7 +195,8 @@ impl WorkspaceIndex {
     /// Finds all direct references to the symbol at cursor location without expanding across
     /// trait/impl containers.
     pub fn find_direct_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<LocationReferences<'a>> {
-        let (def, refs) = self.resolve_direct_references_at(file, line, col)?;
+        let (declared, refs) = self.resolve_direct_references_at(file, line, col, false)?;
+        let def = declared.first()?;
         Some(LocationReferences {
             target_symbol: def.name,
             target_kind: def.kind,
@@ -232,11 +236,12 @@ impl WorkspaceIndex {
     /// Finds all references to the symbol at cursor location across the workspace, including
     /// container-scoped trait/impl links for associated items.
     pub fn find_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<LocationReferences<'a>> {
-        let (def, mut refs) = self.resolve_direct_references_at(file, line, col)?;
-        self.expand_trait_impl_references(&def, &mut refs);
-        self.expand_trait_item_impl_uses(&def, &mut refs);
-        self.add_names_in_macros(&def, &mut refs);
-        self.keep_uses_once(&def, &mut refs);
+        let (declared, mut refs) = self.resolve_direct_references_at(file, line, col, false)?;
+        let def = declared.first()?;
+        self.expand_trait_impl_references(def, &mut refs);
+        self.expand_trait_item_impl_uses(def, &mut refs);
+        self.add_names_in_macros(&declared, &mut refs);
+        self.keep_uses_once(def, &mut refs);
         if def.kind == DefKind::Mod {
             // A module path a macro wrote (a derive's `bevy_ecs::resource::Resource`) names no module in the source. `#[serde(with = "text")]` does.
             refs.retain(|r| !r.is_macro_expansion || r.written == Written::Name);
@@ -276,7 +281,7 @@ impl WorkspaceIndex {
         })
     }
 
-    pub(super) fn resolve_direct_references_at<'a>(&'a self, file: &str, line: u32, col: u32) -> Option<(ResolvedDefinition<'a>, Vec<WorkspaceReference<'a>>)> {
+    pub(super) fn resolve_direct_references_at<'a>(&'a self, file: &str, line: u32, col: u32, rename: bool) -> Option<Direct<'a>> {
         let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates(file, line, col);
         let used_cursor_fallback = exact.is_none();
         let def = match exact {
@@ -287,7 +292,15 @@ impl WorkspaceIndex {
             }
         };
         let explicit = Some((def.file, def.start_line, def.kind, def.name));
-        let mut refs = self.uses_of(&def);
+        // A rename edits the macro argument itself. A query there also names every variant it declares.
+        let at_argument = || {
+            matches!(def.kind, DefKind::Variant | DefKind::VariantCtor)
+                && line == def.start_line
+                && (def.start_col..=def.end_col).contains(&col)
+                && def.reader_idx.is_some_and(|idx| self.target_file_id_for_reader(idx, file).is_some_and(|fid| Some(fid) == self.reader_find_file_id(idx, def.file)))
+        };
+        let declared = if rename || at_argument() { self.declarations_of(&def) } else { self.reference_declarations(&def) };
+        let mut refs = self.uses_of_each(&declared);
         if refs.is_empty() && def.kind == DefKind::Local && def.name != def.path {
             refs = self.find_references_for_unit_with_target(def.name, def.unit_key, explicit);
         }
@@ -330,7 +343,7 @@ impl WorkspaceIndex {
                 }
             }
         }
-        Some((def, refs))
+        Some((declared, refs))
     }
 
     /// Complete hover information (definition + signature + inferred type) at cursor location.

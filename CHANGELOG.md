@@ -6,6 +6,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- "Inline into all callers" is not offered when a macro in the body gets a `?` or a `return`, when an argument is an empty list whose type only the parameter tells, or when another configuration declares the function again. `Result` of `use std::io::Result;` keeps its meaning in other files.
+- "Inline macro" adds no second pair of braces to an expansion that is a block.
 - "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.
 - "Inline into all callers" is not offered for a call such as `Joined::<I, A>::new(source)` when only the call tells the types, nor for a body that builds a tuple struct with a private field when a call is in another module.
 - "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.

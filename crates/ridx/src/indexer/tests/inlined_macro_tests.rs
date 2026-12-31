@@ -109,3 +109,30 @@ fn what_an_inlined_body_would_lose_or_not_reach() {
     assert_eq!(action(&mut e, &inert, "fn |make", "Inline into all callers"), None);
     assert_eq!(inlined(&mut e, &docs, "|constants! {"), None);
 }
+
+/// Faults of the third round: enum-map, tokenizers, webbrowser, thiserror and httparse.
+#[test]
+fn what_a_macro_returns_and_what_a_list_is_of() {
+    let _lock = lock_indexer_test();
+    let returns = "macro_rules! first { ($e:expr) => { [$e] } }\nfn read() -> Result<u8, ()> { Err(()) }\nfn all() -> Result<(), ()> { let _ = first![read()?]; Ok(()) }\npub fn f() -> bool { let r = all(); r.is_ok() }\n";
+    let Some(after) = inlined_everywhere("macro_that_returns", returns, "fn |all") else { return };
+    assert_eq!(after, None);
+    let empty = "fn count<'a, I: IntoIterator<Item = &'a u8>>(i: I) -> usize { i.into_iter().map(|&a| a as usize).sum() }\npub fn f() -> usize { let n = count(&[]); n }\n";
+    assert_eq!(inlined_everywhere("empty_list", empty, "fn |count").unwrap(), None);
+    let block =
+        "macro_rules! or_none { ($e:expr) => {{ match $e { Some(a) => a, None => return None } }} }\npub fn f(a: Option<u8>) -> Option<u8> { let b = or_none!(a); Some(b) }\n";
+    let mut e = Edited::with("macro_with_a_block", block).unwrap();
+    let file = e.lib.clone();
+    let text = inlined(&mut e, &file, "= |or_none!").unwrap();
+    assert!(text.starts_with("{ match a") || text.starts_with("{match a"), "{text}");
+    let files = [
+        ("Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\nedition='2021'\n"),
+        ("src/lib.rs", "use std::io::Result;\npub mod other;\npub fn open(a: u8) -> Result<()> { let _ = a; Ok(()) }\n"),
+        ("src/other.rs", "pub fn f() -> bool { let r = crate::open(1); r.is_ok() }\n"),
+    ];
+    let mut e = Edited::of_files("alias_of_std", &files).unwrap();
+    let file = e.lib.clone();
+    let action = action(&mut e, &file, "fn |open", "Inline into all callers");
+    let text = action.map(|action| action["edit"].to_string()).unwrap_or_default();
+    assert!(!text.contains("let ret: Result<()>"), "{text}");
+}

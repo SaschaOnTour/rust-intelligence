@@ -342,7 +342,9 @@ fn place(doc: &str, masked: &str, starts: &[usize], call: &MacroCall, expansion:
         return Some((call.path_start, call.close, expansion.to_string()));
     }
     let in_expression = prev.ends_with(['=', '(', ',', '[', '>']) || has_keyword(prev.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or(""), "return");
-    let block = format!("{{ {expansion} }}");
+    // One that is a block already gets no second pair of braces.
+    let is_block = exp_m.trim_start().starts_with('{') && skip_balanced(exp_m.as_bytes(), exp_m.len() - exp_m.trim_start().len(), b'{', b'}') == Some(exp_m.trim_end().len());
+    let block = if is_block { expansion.to_string() } else { format!("{{ {expansion} }}") };
     let block = if super::action_inline_callers_result::is_value_place(masked, call.path_start) { block } else { format!("({block})") };
     (in_expression && in_fn).then_some((call.path_start, call.close, block))
 }

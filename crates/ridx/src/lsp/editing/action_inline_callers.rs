@@ -171,6 +171,9 @@ pub fn build_inline_into_all_callers_workspace(
     };
 
     let body_has_question_mark = super::action_inline_callers_params::has_own_question_mark(&raw_masked_body);
+    if super::action_inline_callers_result::macro_can_return(&raw_masked_body) {
+        return None;
+    }
     if body_has_question_mark {
         let ret = effective_ret_ty.as_deref()?;
         if !ret.contains("Result") && !ret.contains("Option") {

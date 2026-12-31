@@ -15,6 +15,25 @@ use super::action_parse::mask_comments_and_strings;
 use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex, WorkspaceSymbol};
 
+/// Whether a macro in the body gets a `?` or a `return` among its tokens and can write it into the function: `enum_map! { 1 => read()?, … }`. Those that only
+/// turn tokens into others do not.
+pub(crate) fn macro_can_return(masked: &str) -> bool {
+    const WRITES_TOKENS: &[&str] = &["quote", "quote_spanned", "parse_quote", "parse_quote_spanned", "stringify"];
+    let b = masked.as_bytes();
+    masked.match_indices('!').any(|(at, _)| {
+        let Some(name) = raw_names::token_at(masked, at).filter(|name| name.end == at) else { return false };
+        let open = at + 1 + (masked[at + 1..].len() - masked[at + 1..].trim_start().len());
+        let close = match b.get(open) {
+            Some(b'(') => skip_balanced(b, open, b'(', b')'),
+            Some(b'[') => skip_balanced(b, open, b'[', b']'),
+            Some(b'{') => skip_balanced(b, open, b'{', b'}'),
+            _ => return false,
+        };
+        let tokens = &masked[open..close.unwrap_or(masked.len())];
+        !WRITES_TOKENS.contains(&raw_names::of_token(&masked[name])) && (super::action_inline_callers_params::has_own_question_mark(tokens) || has_keyword(tokens, "return"))
+    })
+}
+
 /// Whether the code before the byte `at` takes a value, so that a block stands there without parentheses: `let a = { … };`, `f({ … })`. At the start of a
 /// statement and behind `=>` a block would end there.
 pub(crate) fn is_value_place(masked: &str, at: usize) -> bool {

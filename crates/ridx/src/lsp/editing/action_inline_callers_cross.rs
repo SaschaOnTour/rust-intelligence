@@ -37,6 +37,8 @@ pub(crate) fn is_safe_for_cross_file_inline(body: &str, masked_doc: &str) -> boo
             return false;
         }
     }
+    // `Result` below `use std::io::Result;` or a type of that name is not what the word means in another file.
+    let own = super::action_default_scope::collect_module_scope_idents(masked_doc);
     // Reject struct instantiation like `Foo { ... }`
     for (i, &byte) in bytes.iter().enumerate() {
         if byte.is_ascii_uppercase() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_') {
@@ -49,7 +51,7 @@ pub(crate) fn is_safe_for_cross_file_inline(body: &str, masked_doc: &str) -> boo
             if after.starts_with('{') {
                 return false;
             }
-            if !SAFE_PRELUDE_TYPES.contains(&word) {
+            if !SAFE_PRELUDE_TYPES.contains(&word) || own.contains(word) {
                 return false;
             }
         }

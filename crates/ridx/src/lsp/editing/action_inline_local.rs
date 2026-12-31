@@ -265,6 +265,10 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
                         i = tok_end;
                         continue;
                     }
+                    // Another configuration declares it again.
+                    if super::action_parse::follows_keyword(masked_doc, i, "fn") {
+                        return None;
+                    }
                     let mut p = tok_end;
                     while p < scope_hi && mb[p].is_ascii_whitespace() {
                         p += 1;
@@ -299,7 +303,7 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
                     let blk = if stmts.is_empty() { format!("{{ {body_inner_src} }}") } else { format!("{{ {stmts}{body_inner_src} }}") };
                     let prev_ch = masked_doc[scope_lo..i].trim_end().as_bytes().last().copied().unwrap_or(b'{');
                     let next_ch = masked_doc[call_end..scope_hi].trim_start().as_bytes().first().copied().unwrap_or(b'}');
-                    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}');
+                    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}') || super::action_inline_callers_result::is_value_place(masked_doc, i);
                     let inlined = if standalone { blk } else { format!("({blk})") };
                     raw_edits.push((i, call_end, inlined));
                     i = call_end;

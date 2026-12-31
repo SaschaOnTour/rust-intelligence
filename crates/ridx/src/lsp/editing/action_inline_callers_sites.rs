@@ -59,6 +59,10 @@ pub(crate) fn process_call_sites_for_document(
                 continue;
             }
         }
+        // The index can have the same function of another configuration as a use: `#[cfg(a)] fn f() {}` and `#[cfg(not(a))] fn f() {}`.
+        if super::action_parse::follows_keyword(masked, ref_byte, "fn") {
+            return (Vec::new(), true);
+        }
         if body_has_question_mark {
             let ret = effective_ret_ty.unwrap_or("");
             if !is_caller_return_compatible(doc, masked, starts, ref_byte, ret) {

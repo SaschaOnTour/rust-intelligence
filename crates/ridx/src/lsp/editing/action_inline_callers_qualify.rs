@@ -120,7 +120,9 @@ pub(crate) fn cross_file_paths(
     for (&(i, e), def) in names.iter().zip(ws.resolve_definitions_in(&pairs, fn_file, &positions)) {
         let tok = &masked[i..e];
         // A prelude name that is the prelude's item (or that the index does not resolve) stays as it is.
-        if is_rust_kw_or_prelude(tok) && def.as_ref().is_none_or(|d| matches!(d.path.split("::").next(), Some("core" | "alloc" | "std"))) {
+        // `Result` below `use std::io::Result;` is an alias of the standard library and not the prelude's.
+        let is_prelude = |d: &ridx_format::ResolvedDefinition<'_>| d.kind != DefKind::TyAlias && matches!(d.path.split("::").next(), Some("core" | "alloc" | "std"));
+        if is_rust_kw_or_prelude(tok) && def.as_ref().is_none_or(is_prelude) {
             continue;
         }
         let def = def?;

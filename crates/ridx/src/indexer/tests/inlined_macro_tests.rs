@@ -88,6 +88,8 @@ fn here() -> u32 { line!() }
 fn attributed(a: u8) -> u8 { a + 1 }
 fn tried(a: Option<u8>) -> Option<u8> { Some(a? + 1) }
 fn nested(a: u8) -> u8 { a + 1 }
+fn never(a: u8) -> ! { panic!("{a}") }
+pub fn fails() { never(1) }
 fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
 fn last(a: Byte) -> u8 { a + 1 }
 type Byte = u8;
@@ -98,11 +100,20 @@ pub fn either(v: i32) -> bool { positive(v) || positive(-v) }
 fn combine(x: usize, y: usize) -> usize { x + y * 2 }
 fn empty(a: &[u8]) -> u64 { if a.is_empty() { 1 } else { 2 } }
 fn hidden(text: &str) -> std::str::Chars { text.chars() }
+fn of_list(a: &[usize]) -> std::slice::Iter<usize> { a.iter() }
 pub fn arguments() -> usize {
     let x = 4;
     let n = empty(&[]);
-    combine(10, x) + n.to_le_bytes().len() + hidden(&String::from("a")).count()
+    combine(10, x) + n.to_le_bytes().len() + hidden(&String::from("a")).count() + of_list(&[x, n as usize]).count()
 }
+fn coerced(v: &str) -> bool { matches(v) }
+fn matches(v: &str) -> bool { v == "a" }
+pub fn by_reference(v: &String) -> bool { if coerced(v) { return coerced(v); } v.is_empty() }
+fn checked(a: usize) -> bool { a > 1 }
+fn elsewhere(a: usize) -> usize { a + 1 }
+#[cfg(any())]
+pub fn other_configuration() -> usize { elsewhere(1) }
+pub fn head(a: usize) -> usize { if checked(a) { elsewhere(a) } else { a } }
 pub fn places(p: *const u8) -> usize {
     let by_closure = |text| wide(text);
     by_closure("a") + usize::from(sum(unsafe { &(*p) }, 1))
@@ -131,8 +142,8 @@ pub fn all(v: &[u8]) -> (u8, usize, u8, u32) {
 }
 #[cfg(not(any()))]
 pub mod gated {
-    fn only(a: u8) -> u8 { a + 1 }
-    pub fn f() -> u8 { let n = only(1); n + super::nested(1) }
+    fn only(a: u8) -> u8 { let only = a + 1; only }
+    pub fn f() -> u8 { let n = only(1); if n > 1 { return only(n); } super::nested(1) }
 }
 "##;
 
@@ -141,10 +152,12 @@ pub mod gated {
 fn only_a_plain_function_is_inlined() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
-    for name in ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here", "attributed", "tried", "nested", "in_text", "wide", "hidden"] {
+    for name in
+        ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here", "attributed", "tried", "nested", "never", "in_text", "elsewhere", "hidden", "of_list"]
+    {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
-    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "combine", "empty", "positive"] {
+    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "checked", "combine", "empty", "positive"] {
         let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
         assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
         assert_rustc_compiles(&after, name);

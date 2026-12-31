@@ -67,7 +67,8 @@ pub(crate) fn format_inlined_call(
     for (p, arg) in non_self_params.iter().zip(args.iter()) {
         let arg_trimmed = arg.trim();
         if let Some(id) = &p.ident {
-            if arg_trimmed == id.as_str() {
+            // With its type the binding stays: `v` of the caller can be a `&String` where the function takes a `&str`.
+            if arg_trimmed == id.as_str() && p.decl_ty.is_none() {
                 continue;
             }
             let written = p.decl_ty.as_deref().map(normalize_param_type_for_binding).filter(|n| is_writable_binding_type(n));

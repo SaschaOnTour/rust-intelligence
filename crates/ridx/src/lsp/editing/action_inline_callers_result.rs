@@ -37,7 +37,8 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, doc: &str, masked_doc: 
         && !super::action_inline_callers_params::has_own_question_mark(body)
         && (!item.vis_prefix.is_empty() || !is_named_in_string(doc, masked_doc, &item.name))
         && has_plain_attributes(&masked_doc[item.first_attr_byte.min(item.decl_start_byte)..*open])
-        && !result.contains(['&', '\''])
+        // `let ret: ! = …` is not allowed.
+        && !result.contains(['&', '\'', '!'])
         && !body[1..].trim_start().starts_with("#!")
         && ![params_src.as_str(), result].iter().any(|types| contains_word(types, "impl"))
         && ![params_src.as_str(), result, body].iter().any(|code| contains_word(code, "Self"))
@@ -52,15 +53,6 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, doc: &str, masked_doc: 
 /// Whether a string is the path of the function, as in `#[serde(default = "make")]`: a use that is not in the index.
 fn is_named_in_string(doc: &str, masked_doc: &str, name: &str) -> bool {
     raw_names::places(doc, name).any(|place| masked_doc.as_bytes()[place.start] == b' ' && doc[..place.start].ends_with(['"', ':']) && doc[place.end..].starts_with('"'))
-}
-
-/// Whether `name` is a parameter without a type of a closure in the function that `before` ends in: `|text, width| wrap(text, width)`. The call told the type.
-pub(crate) fn is_of_closure(before: &str, name: &str) -> bool {
-    let in_fn = &before[before.rfind("fn ").unwrap_or(0)..];
-    raw_names::places(in_fn, name).any(|place| {
-        let list = in_fn[..place.start].rsplit_once('|').map(|(_, list)| list);
-        list.is_some_and(|list| !list.contains(['{', '}', ';'])) && in_fn[place.end..].trim_start().starts_with([',', '|'])
-    })
 }
 
 /// Whether a value of type `result` can borrow from an argument without a word of it in the signature, as `Chars` does.
@@ -87,17 +79,34 @@ pub(crate) fn with_closed_comment(body: &str) -> String {
     }
 }
 
-/// Whether nothing but the `edits` and the declaration names the function in its file, and no other file belongs to its module.
-pub(crate) fn is_named_nowhere_else(masked_doc: &str, name: &str, declaration: (usize, usize), edits: &[(usize, usize, String)]) -> bool {
-    let rewritten = |at: usize| (declaration.0..declaration.1).contains(&at) || edits.iter().any(|(start, end, _)| (*start..*end).contains(&at));
-    let more_code = |word: &str, end: char| {
-        raw_names::keywords(masked_doc, word).any(|at| masked_doc[at + word.len()..].trim_start_matches(|c: char| c.is_alphanumeric() || " _#".contains(c)).starts_with(end))
+/// Whether `masked[at..]` stands in an attribute, as the call in `#[validate(regex(path = pattern()))]`. A macro reads that.
+pub(crate) fn is_in_attribute(masked: &str, at: usize) -> bool {
+    let open = masked[..at].rfind("#[").map(|start| start + 1).or_else(|| masked[..at].rfind("#![").map(|start| start + 2));
+    open.and_then(|open| skip_balanced(masked.as_bytes(), open, b'[', b']')).is_some_and(|end| at < end)
+}
+
+/// Whether `masked[scope]` calls the function `name` where `is_known` does not hold: under another configuration, or among the tokens of a macro. `owner` is the
+/// type that an associated function belongs to.
+pub(crate) fn has_unknown_call(masked: &str, scope: (usize, usize), name: &str, owner: Option<&str>, is_known: impl Fn(usize) -> bool) -> bool {
+    raw_names::places(&masked[scope.0..scope.1], name).any(|place| {
+        let (start, end) = (scope.0 + place.start, scope.0 + place.end);
+        let before = masked[..start].trim_end();
+        let qualifier = before.strip_suffix("::").map(|path| path.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default());
+        let is_its_own = match (owner, qualifier) {
+            (Some(owner), qualifier) => qualifier.is_some_and(|qualifier| qualifier == "Self" || qualifier == owner),
+            (None, qualifier) => !before.ends_with('.') && qualifier.is_none_or(|qualifier| !qualifier.starts_with(char::is_uppercase)),
+        };
+        masked[end..].trim_start().starts_with('(') && is_its_own && !super::action_parse::follows_keyword(masked, start, "fn") && !is_known(start)
+    })
+}
+
+/// Whether other files belong to the module: they can hold uses that this configuration leaves out.
+pub(crate) fn has_more_files(masked_doc: &str) -> bool {
+    let is_followed_by = |word: &str, end: char| {
+        let name = |c: char| c.is_alphanumeric() || " _#".contains(c);
+        raw_names::keywords(masked_doc, word).any(|at| masked_doc[at + word.len()..].trim_start_matches(name).starts_with(end))
     };
-    // Another file of the module can hold uses that this configuration leaves out.
-    let has_files = more_code("mod", ';') || more_code("include", '!');
-    // An argument can hold another call: `f(m!(f(1)))`.
-    let is_in_new_text = edits.iter().any(|(_, _, text)| contains_word(text, name));
-    !has_files && !is_in_new_text && raw_names::places(masked_doc, name).all(|place| rewritten(place.start))
+    is_followed_by("mod", ';') || is_followed_by("include", '!')
 }
 
 /// Whether a macro in the body gets a `?` or a `return` among its tokens and can write it into the function: `enum_map! { 1 => read()?, … }`. Those that only
@@ -127,6 +136,18 @@ pub(crate) fn is_value_place(masked: &str, at: usize, end: usize) -> bool {
         return false;
     }
     if before.ends_with(['{', ';', '}']) && after.starts_with('}') || before.ends_with(['{', ';']) && after.starts_with(';') {
+        return true;
+    }
+    let is_head = ["if", "while", "match"].iter().any(|word| before.strip_suffix(word).is_some_and(|rest| raw_names::is_keyword_at(before, rest.len(), word)));
+    if is_head && after.starts_with('{') {
+        return true;
+    }
+    // `|text| { … }`
+    if before.ends_with('|') && after.starts_with([';', ')', ',']) {
+        return true;
+    }
+    let is_given_back = ["return", "break"].iter().any(|word| before.strip_suffix(word).is_some_and(|rest| raw_names::is_keyword_at(before, rest.len(), word)));
+    if is_given_back && after.starts_with([';', '}', ',']) {
         return true;
     }
     before.ends_with(['(', '[', ',']) || before.strip_suffix('=').is_some_and(|rest| !rest.ends_with(['=', '!', '<', '>']))

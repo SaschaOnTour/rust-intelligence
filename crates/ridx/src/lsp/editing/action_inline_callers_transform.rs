@@ -157,8 +157,7 @@ pub(crate) fn process_call_site(
     for (i, arg) in masked_args.iter().enumerate() {
         let mut bound_before = plain.iter().take(i).filter_map(|p| p.ident.as_deref()).map(|id| raw_names::of_token(id.trim_start_matches("mut ")));
         args_at_once |= bound_before.any(|id| raw_names::places(arg, id).next().is_some());
-        let is_untyped = plain.get(i).and_then(|p| p.ident.as_deref()) == Some(arg.trim()) && super::action_inline_callers_result::is_of_closure(&masked[..call_start], arg.trim());
-        if is_untyped || arg.contains('|') || (self_kind.is_some() && contains_word(arg, "this")) {
+        if arg.contains('|') || (self_kind.is_some() && contains_word(arg, "this")) {
             return None;
         }
         // An `impl Trait` parameter takes only a variable or a reference to one: a literal bound by `let` has no type

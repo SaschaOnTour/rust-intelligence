@@ -63,6 +63,10 @@ pub(crate) fn process_call_sites_for_document(
         if super::action_parse::follows_keyword(masked, ref_byte, "fn") {
             return (Vec::new(), true);
         }
+        if super::action_inline_callers_result::is_in_attribute(masked, ref_byte) {
+            any_skipped = true;
+            continue;
+        }
         if body_has_question_mark {
             let ret = effective_ret_ty.unwrap_or("");
             if !is_caller_return_compatible(doc, masked, starts, ref_byte, ret) {
@@ -83,7 +87,7 @@ pub(crate) fn process_call_sites_for_document(
                 continue;
             }
             // A temporary among the arguments ends with the block, which can give what borrows from it.
-            let has_temporary = masked[ref_byte..site_end].matches(['(', '{']).count() > 1;
+            let has_temporary = masked[ref_byte..site_end].matches(['(', '{', '[']).count() > 1;
             if has_temporary && super::action_inline_callers_result::can_hide_a_borrow(effective_ret_ty, params) {
                 any_skipped = true;
                 continue;

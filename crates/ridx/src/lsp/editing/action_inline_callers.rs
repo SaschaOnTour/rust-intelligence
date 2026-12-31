@@ -292,18 +292,6 @@ pub fn build_inline_into_all_callers_workspace(
         }
     }
 
-    if is_fully_pub || vis == "pub(super)" {
-        if let Some((mod_lo, mod_hi)) = find_enclosing_mod_range(masked_doc, item.decl_start_byte) {
-            let has_cross_mod = refs_by_file.iter().any(|(abs_path, spans)| {
-                is_same_doc(abs_path, file, canonical_file.as_deref())
-                    && spans.iter().any(|&(sl, sc)| line_col_to_byte(doc_text, starts, sl, sc).is_some_and(|b| b < mod_lo || b >= mod_hi))
-            });
-            if has_cross_mod {
-                return None;
-            }
-        }
-    }
-
     let cross_file_safe = is_safe_for_cross_file_inline(&body_transformed, masked_doc);
     // A call in a module nested in the function's (`mod tests`) sees only what that module imports: it gets the body
     // with its names written as paths, as another file does.
@@ -390,7 +378,15 @@ pub fn build_inline_into_all_callers_workspace(
         return None;
     }
 
-    let is_unused = !any_skipped && (!cfg_gated || super::action_inline_callers_result::is_named_nowhere_else(masked_doc, &item.name, (def_lo, *bc), &local_edits));
+    if !is_pub && !is_trait_member {
+        let scope = item.enclosing_block.filter(|_| item.in_fn_body).or(own_mod).unwrap_or((0, masked_doc.len()));
+        let known: Vec<usize> = refs_by_file.values().flatten().filter_map(|&(line, column)| line_col_to_byte(doc_text, starts, line, column)).collect();
+        let is_known = |at: usize| known.contains(&at) || (def_lo..*bc).contains(&at);
+        if super::action_inline_callers_result::has_unknown_call(masked_doc, scope, &item.name, self_type_name.as_deref(), is_known) {
+            return None;
+        }
+    }
+    let is_unused = !any_skipped && (!cfg_gated || !super::action_inline_callers_result::has_more_files(masked_doc));
     if is_unused && !is_pub && !is_trait_member {
         local_edits.push((del_lo, del_hi, String::new()));
     }

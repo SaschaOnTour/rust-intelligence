@@ -162,18 +162,6 @@ pub(crate) fn is_value_place(masked: &str, at: usize, end: usize) -> bool {
     before.ends_with(['(', '[', ',']) || before.strip_suffix('=').is_some_and(|rest| !rest.ends_with(['=', '!', '<', '>']))
 }
 
-/// `self_ty` as `name` with each argument left open: `Box<_>` for `Box<T, A>` has as many as that. None for one with a trait object, whose type only the
-/// annotation gives.
-pub(crate) fn with_open_arguments(self_ty: &str, name: &str) -> Option<String> {
-    let Some((_, arguments)) = self_ty.trim().strip_suffix('>').and_then(|ty| ty.split_once('<')) else { return Some(name.to_string()) };
-    if ["dyn", "impl", "fn"].iter().any(|word| has_keyword(arguments, word)) {
-        return None;
-    }
-    let parts = split_top_level_commas(arguments);
-    let open: Vec<&str> = parts.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).map(|part| if part.starts_with('\'') { "'_" } else { "_" }).collect();
-    Some(format!("{name}<{}>", open.join(", ")))
-}
-
 /// Whether the last expression of `body` calls a function whose result has a generic parameter that none of its arguments has: `wide<const N: usize>(a: &[u8])
 /// -> U<N>`. Its type comes from where the value goes.
 pub(crate) fn result_hangs_on_use(body: &str, ws: &WorkspaceIndex) -> bool {

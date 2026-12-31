@@ -98,7 +98,16 @@ pub fn fails() { never(1) }
 fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
 fn last(a: Byte) -> u8 { a + 1 }
 type Byte = u8;
+impl Default for S {
+    fn default() -> S {
+        fn inner(a: u8) -> u8 { a + 1 }
+        S(inner(1))
+    }
+}
 fn first(a: Option<u8>) -> u8 { let get = move || { if a.is_none() { return 0; } 1 }; get() }
+fn half(a: usize) -> usize { a / 2 }
+fn quarter(a: usize) -> usize { half(a) / 2 }
+pub fn hidden_name(a: usize) -> usize { let half = half(a); half + quarter(a) }
 fn bytes(a: &[u8]) -> usize { a.len() }
 fn said(a: Option<&str>) -> usize { a.map_or(0, str::len) }
 pub fn arms(a: Option<u8>) -> usize {
@@ -180,13 +189,14 @@ fn only_a_plain_function_is_inlined() {
         "never",
         "in_text",
         "elsewhere",
+        "quarter",
         "said",
         "hidden",
         "of_list",
     ] {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
-    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "first", "bytes", "checked", "combine", "empty", "positive"] {
+    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "inner", "first", "bytes", "checked", "combine", "empty", "positive"] {
         let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
         assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
         assert_rustc_compiles(&after, name);

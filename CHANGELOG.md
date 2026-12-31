@@ -6,6 +6,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Renaming an import alias such as `use … as test` leaves the `test` in `#[cfg(test)]`, `cfg!(test)` and lint attributes alone. Before, the edit turned the condition into another one and the tests were no longer built.
+- If the settings of a build replace a function with one of another crate, as in `#[cfg(feature = "colors")] pub use console::style;`, a rename of the function is refused. The code in use names the other one.
+- A module that a derive creates, as `#[snafu(module)]` does, cannot be renamed at its uses.
 - Renaming an item inside a block no longer changes another item of the same name in a different block of the module. `const _: () = { macro_rules! add … };` written twice is an example.
 - If a macro that ridx cannot find gets a type, as in `assert_impl_all!(Row: Send)`, a rename of the struct, union, trait or type alias is refused. Before, that worked for enums only.
 - With `--builder mitts`, checks for targets with `required-features` no longer fill the shared Mitts store with entries that only one index run can use. Separate feature groups can now compile shared dependencies again. Indexing a new worktree still runs rustc. Thanks to [@jgrund](https://github.com/jgrund) for [#252](https://github.com/alex09x/rust-intelligence/issues/252).

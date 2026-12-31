@@ -243,7 +243,8 @@ impl WorkspaceIndex {
     /// Whether a macro makes `def`: the text has something else at its place.
     pub fn is_made(&self, def: &ResolvedDefinition<'_>) -> bool {
         // The place of a made one can be the name of another item, as that of `ChannelBuilder` is `Channel`, and a string.
-        if !def.is_macro_expansion && (!is_named(def.kind) || def.kind == DefKind::Mod) {
+        // That of a module can be the start of its file.
+        if !def.is_macro_expansion && (!is_named(def.kind) || def.kind == DefKind::Mod && def.start_line <= 1) {
             return false;
         }
         let file = def.resolved_path();

@@ -44,6 +44,8 @@ impl IndexView {
         starts(&found.value, "", &mut covered);
         covered.retain(|place| !left.shared.contains(place));
         let (mut refused, lines): (Vec<In>, _) = (Vec::new(), Lines::default());
+        // The place in compiled code that is looked at: what it names now has to get the new name, or that code breaks.
+        let mut compiled = None;
         // What has to be renamed too, each with the refusal for when it cannot be.
         let (mut in_new_text, mut needed) = (HashSet::new(), BTreeMap::new());
         loop {
@@ -54,7 +56,8 @@ impl IndexView {
             others.retain(|other| !covered.contains(other));
             if others.is_empty() {
                 // Code that is compiled names what this configuration has.
-                others.extend(left.shared.pop_first());
+                compiled = left.shared.pop_first();
+                others.extend(compiled.clone());
             }
             if others.is_empty() {
                 others = self.others_to_follow(&mut found, &lines, &mut world)?;
@@ -71,6 +74,14 @@ impl IndexView {
                 if there.is_null() {
                     if let Some(refusal) = needed.get(&(file.clone(), at)) {
                         return Err(LspError::request_failed(refusal.message()));
+                    }
+                    if compiled.as_ref() == Some(&(file.clone(), at)) {
+                        let text = now(&file, &mut world);
+                        let name = raw_names::token_at(&text, byte_at(&text, at)).map_or("", |name| raw_names::of_token(&text[name]));
+                        let line = at.0 + 1;
+                        return Err(LspError::request_failed(format!(
+                            "Cannot rename `{name}`: with the settings in use it is another item that cannot be renamed, in line {line} of {file}"
+                        )));
                     }
                     refused.push((file.clone(), at));
                 }

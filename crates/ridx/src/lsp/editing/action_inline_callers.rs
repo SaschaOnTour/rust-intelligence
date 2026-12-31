@@ -81,6 +81,9 @@ pub fn build_inline_into_all_callers_workspace(
     let ItemKindInfo::Fn { is_unsafe: false, extern_abi: None, generics_src, params_src, ret_src, where_src: _, has_body: true, body_range: Some((bo, bc)) } = &item.kind else {
         return None;
     };
+    if !super::action_inline_callers_result::is_plain_function(item, masked_doc) {
+        return None;
+    }
     // The function's own type parameters take each call's turbofish; the impl's cannot be named at a call.
     let fn_generics = extract_type_generic_names(generics_src);
     let mut type_generics = fn_generics.clone();
@@ -220,6 +223,7 @@ pub fn build_inline_into_all_callers_workspace(
         }
         body_with_self_ty.trim().to_string()
     };
+    let body_transformed = super::action_inline_callers_result::with_closed_comment(&body_transformed);
     let body_transformed = match &effective_ret_ty {
         Some(ret_ty) if !ret_ty.contains("Self") => format!("let ret: {ret_ty} = {{ {body_transformed} }};\nret"),
         _ => body_transformed,
@@ -242,6 +246,9 @@ pub fn build_inline_into_all_callers_workspace(
         let abs = resolve_ref_to_absolute(ws, file, r);
         !is_same_doc(&abs, file, canonical_file.as_deref())
     });
+    if has_cross_file {
+        return None;
+    }
 
     let is_trait_member = matches!(&item.enclosing, super::action_parse::EnclosingContext::TraitImpl { .. } | super::action_parse::EnclosingContext::TraitDecl { .. })
         || item.enclosing_block.is_some_and(|(bo, _)| {
@@ -377,7 +384,8 @@ pub fn build_inline_into_all_callers_workspace(
         return None;
     }
 
-    if !any_skipped && !is_pub && !is_trait_member && !cfg_gated {
+    let is_unused = !any_skipped && !cfg_gated || super::action_inline_callers_result::is_named_nowhere_else(masked_doc, &item.name, (def_lo, *bc), &local_edits);
+    if is_unused && !is_pub && !is_trait_member {
         local_edits.push((del_lo, del_hi, String::new()));
     }
     let local_lsp_edits = if local_edits.is_empty() { Vec::new() } else { to_lsp_edits(doc_text, starts, local_edits)? };

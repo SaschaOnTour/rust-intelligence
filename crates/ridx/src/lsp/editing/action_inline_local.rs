@@ -201,7 +201,7 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
     let ItemKindInfo::Fn { is_unsafe: false, extern_abi: None, generics_src, params_src, ret_src, where_src, has_body: true, body_range: Some((bo, bc)) } = &item.kind else {
         return None;
     };
-    if !generics_src.trim().is_empty() || !where_src.trim().is_empty() {
+    if !generics_src.trim().is_empty() || !where_src.trim().is_empty() || !super::action_inline_callers_result::is_plain_function(item, masked_doc) {
         return None;
     }
     // Functions returning `impl Trait` cannot be reliably inlined into expressions without losing type inference (e.g. E0283).
@@ -247,7 +247,7 @@ pub fn build_inline_into_all_callers(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
 
-    let body_inner_src = doc_text[*bo + 1..*bc - 1].trim();
+    let body_inner_src = super::action_inline_callers_result::with_closed_comment(doc_text[*bo + 1..*bc - 1].trim());
     let (del_lo, del_hi) = line_deletion_span(doc_text, item.first_attr_byte, *bc);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
     let mb = masked_doc.as_bytes();

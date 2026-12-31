@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 #[path = "start_check/broken_library.rs"]
 mod broken_library;
+#[path = "start_check/extra_progress.rs"]
+mod extra_progress;
 #[path = "start_check/moved_file.rs"]
 mod moved_file;
 #[path = "start_check/server.rs"]

@@ -22,6 +22,7 @@ use super::extra_libraries::{self, is_on_disk, used_by, Left, Records};
 use super::last_good::{delete, kept_from_elsewhere, object_of, pick_sidecars, rebuilt, rewrite, settle_after_check, sidecars, unit_of, Checked, STALE_DIR};
 use super::not_indexed::Notes;
 use super::required_features::{check_args, SkippedTarget, SkippedTargets};
+use super::streamed_output::{self, EXTRA_MARK};
 use ridx_format::{EXTRA_DIR, KEEP_RUN_ENV};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -103,7 +104,7 @@ impl SkippedTargets {
     /// reported, and keep the index they have there. `taken` are the records this run took over from other variants, and `recorded` has
     /// the directories with those of dependencies.
     fn compile(&self, check: &Check, manifest_path: &Path, variant_out_dir: &Path, taken: &HashMap<PathBuf, PathBuf>, recorded: &[PathBuf]) -> Compiled {
-        eprintln!("  Extra targets  : {} with required features", self.targets.len());
+        eprintln!("{}{} with required features", streamed_output::EXTRA_START, self.targets.len());
         let scratch = variant_out_dir.with_file_name(format!(".required_features-{}", variant_out_dir.file_name().unwrap_or_default().to_string_lossy()));
         // The driver knows the crates of a unit by their records, and what the main check compiled is not compiled again.
         // The records of the targets themselves are written here.
@@ -124,7 +125,7 @@ impl SkippedTargets {
         let salt = format!("{}ridx-{}-{nonce}", std::env::var(MITTS_WRAPPER_SALT_ENV).unwrap_or_default(), std::process::id());
         let is_of_cargo = check.builder == IndexBuilder::Cargo;
         // Returns what the builder says when it fails without the cache, and the units Cargo names.
-        let run_once = |args: &[String], cached: bool| {
+        let run_once = |args: &[String], cached: bool, label: &str| {
             let mut cmd = Command::new(check.builder.program());
             cmd.current_dir(check.work_dir).args(args).args(super::low_memory::job_args()).args(is_of_cargo.then_some(NAME_UNITS));
             cmd.env_remove(MITTS_WRAPPER_CACHE_ENV).envs(check.envs.iter().map(|(name, value)| (name, value))).env("RIDX_OUT_DIR", &scratch);
@@ -134,12 +135,16 @@ impl SkippedTargets {
                 cmd.env(MITTS_WRAPPER_SALT_ENV, &salt);
             }
             super::kept_files::tell_given(&mut cmd);
-            cmd.output()
+            if is_of_cargo {
+                streamed_output::cargo_output(&mut cmd, label)
+            } else {
+                cmd.output()
+            }
         };
-        let run = |args: &[String], cached: bool| -> (String, Units) {
+        let run = |args: &[String], cached: bool, label: &str| -> (String, Units) {
             // Mitts rejects a command line with an option it does not know (see `check`).
             let is_rejected = |output: &Output| check.builder == IndexBuilder::Mitts && output.status.code() == Some(2);
-            let output = run_once(args, cached).and_then(|output| if is_rejected(&output) { run_once(&without_keep_going(args), cached) } else { Ok(output) });
+            let output = run_once(args, cached, label).and_then(|output| if is_rejected(&output) { run_once(&without_keep_going(args), cached, label) } else { Ok(output) });
             let output = match output {
                 Ok(output) => output,
                 Err(e) => {
@@ -154,15 +159,28 @@ impl SkippedTargets {
             eprintln!("  warning: check of required-feature targets failed ({}): {}", output.status, args.join(" "));
             (String::from_utf8_lossy(&output.stderr).into_owned(), units)
         };
-        let args_for = |targets: &[SkippedTarget]| {
-            let with_option = |args: Vec<String>| args.into_iter().chain(check.any_rust_version()).collect::<Vec<_>>();
-            check_args(targets, manifest_path, &self.features).into_iter().map(with_option).collect::<Vec<_>>()
+        let check_all = |targets: &[SkippedTarget], cached: bool| {
+            let (mut messages, mut units) = (String::new(), Units::default());
+            let all = check_args(targets, manifest_path, &self.features);
+            let count = all.len();
+            for (at, mut args) in all.into_iter().enumerate() {
+                let label = streamed_output::label(&args, at + 1, count);
+                eprintln!("{EXTRA_MARK}{label}");
+                args.extend(check.any_rust_version());
+                let (said, named) = run(&args, cached, &label);
+                messages.push_str(&said);
+                units.extend(named);
+            }
+            if count > 0 {
+                eprintln!("{EXTRA_MARK}done");
+            }
+            (messages, units)
         };
         // The feature sets share nearly all their dependencies, and only the targets' own shards are kept: Mitts may
         // serve the rest from its cache. A cached unit does not run the driver, so a target whose own unit was cached
         // gets no shard; it is checked again without the cache.
         if check.builder == IndexBuilder::Mitts {
-            args_for(&self.targets).iter().for_each(|args| drop(run(args, true)));
+            check_all(&self.targets, true);
         }
         let missing = self.missing_in(&scratch, SystemTime::UNIX_EPOCH);
         // Its library is compiled again too, under another name when Mitts names units by their content.
@@ -171,14 +189,7 @@ impl SkippedTargets {
             let _ = fs::remove_file(record);
         }
         let began = SystemTime::now();
-        let run_all = || {
-            let (mut messages, mut units) = (String::new(), Units::default());
-            for (said, named) in args_for(&missing.targets).iter().map(|args| run(args, false)) {
-                messages.push_str(&said);
-                units.extend(named);
-            }
-            (messages, units)
-        };
+        let run_all = || check_all(&missing.targets, false);
         let (mut messages, mut units) = run_all();
         let mut lost = self.lost(&units, &scratch, variant_out_dir, taken);
         let dependencies = self.lost_dependencies(&units, &scratch, variant_out_dir);

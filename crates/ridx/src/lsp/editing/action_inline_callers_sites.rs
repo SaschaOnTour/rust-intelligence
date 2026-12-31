@@ -73,6 +73,11 @@ pub(crate) fn process_call_sites_for_document(
             // expected to yield the referent (`&({ …; &x.f })` where `&T` was asked, E0308), which no rewrite of the
             // block avoids.
             let under_borrow = masked[..site_start].trim_end().ends_with('&');
+            // `Joined::<I, A>::new(source)`: without the function nothing says what `I` and `A` are.
+            if self_kind.is_none() && effective_ret_ty.is_none() && masked[site_start..ref_byte].contains('<') {
+                any_skipped = true;
+                continue;
+            }
             if borrowed_return && (!call_takes_only_places(&masked[site_start..site_end]) || under_borrow) {
                 any_skipped = true;
                 continue;

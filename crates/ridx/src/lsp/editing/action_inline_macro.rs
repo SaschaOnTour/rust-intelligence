@@ -68,6 +68,10 @@ pub fn plan_inline_macro(doc: &str, file: &str, cursor: usize, ws: &WorkspaceInd
     let (def_text, def_crate) = macro_definition(doc, &starts, file, call.name.0, name, ws, true)?;
     let def = MacroRulesDef::parse_body(&def_text)?;
     let inner = &doc[call.open + 1..call.close - 1];
+    // The matcher takes them as attributes, and the expansion here would lose them.
+    if ridx_syntax::lex(inner).iter().any(|token| is_doc_comment(token.text(inner))) {
+        return None;
+    }
     let prefix = crate_prefix(ws, file, &masked, &masked[call.path_start..call.name.0], def_crate.as_deref())?;
     let expansion = tidy_spacing(&rejoin_punctuation(&def.expand(inner, in_expansion(&prefix))?));
     let expansion = expansion.trim();
@@ -215,6 +219,12 @@ pub(super) fn crate_prefix(ws: &WorkspaceIndex, file: &str, masked_doc: &str, ca
     (named_root || ws.extern_crate_names_for_file(file).is_none_or(|l| l.contains(&def_crate))).then(|| format!("::{def_crate}"))
 }
 
+/// Whether `text` is a comment that documents an item: `/// a`, `/** a */` and those of the item around.
+fn is_doc_comment(text: &str) -> bool {
+    let of_item = |start: &str, more: &str| text.starts_with(start) && !text.starts_with(more);
+    of_item("///", "////") || (of_item("/**", "/***") && text != "/**/") || text.starts_with("//!") || text.starts_with("/*!")
+}
+
 /// The prefix as the expansion takes it: that puts the `::` in front of the name of a crate itself.
 pub(super) fn in_expansion(prefix: &str) -> &str {
     prefix.trim_start_matches("::")
@@ -332,7 +342,9 @@ fn place(doc: &str, masked: &str, starts: &[usize], call: &MacroCall, expansion:
         return Some((call.path_start, call.close, expansion.to_string()));
     }
     let in_expression = prev.ends_with(['=', '(', ',', '[', '>']) || has_keyword(prev.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or(""), "return");
-    (in_expression && in_fn).then(|| (call.path_start, call.close, format!("({{ {expansion} }})")))
+    let block = format!("{{ {expansion} }}");
+    let block = if super::action_inline_callers_result::is_value_place(masked, call.path_start) { block } else { format!("({block})") };
+    (in_expression && in_fn).then_some((call.path_start, call.close, block))
 }
 
 #[cfg(test)]

@@ -6,6 +6,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.
+- "Inline into all callers" is not offered for a call such as `Joined::<I, A>::new(source)` when only the call tells the types, nor for a body that builds a tuple struct with a private field when a call is in another module.
 - "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.
 - "Implement default members" and "Inline into all callers" check the visibility of associated functions even when the code passes one as a value.
 - Looking up the types of default methods now reads the trait's indexed source at most once for the batch of paths, even for large traits such as `Iterator`.

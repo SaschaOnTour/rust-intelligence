@@ -60,6 +60,40 @@ pub fn get() -> Entry { Entry::First }";
 }
 
 #[test]
+fn a_type_in_a_macro_that_is_not_found_is_not_left_behind() {
+    let _lock = lock_indexer_test();
+    // As `assert_impl_all!` in a test whose dependency is missing: the index knows nothing of the call.
+    for item in ["pub struct Row;", "pub enum Row { One }", "pub union Row { one: u8 }", "pub type Row = u8;", "pub trait Row {}"] {
+        let code =
+            format!("{item}\nmacro_rules! known {{ ($t:ident) => {{}} }}\nknown!(Row);\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    nothing::assert_all!(Row: Send);\n}}\n");
+        let Some(mut e) = Edited::with("type_in_unknown_macro", &code) else { return };
+        let mark = format!("{} |Row", item.split(" Row").next().unwrap());
+        let answer = e.ask("textDocument/rename", &e.lib.clone(), &mark, json!({"newName":"Line"}));
+        assert_eq!(answer["error"]["code"], -32803, "{item}: {answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains("line 7"), "{item}: {answer}");
+    }
+    let code = "pub struct Row;\nmacro_rules! sized { ($t:ident: $b:ident) => { const _: Option<$t> = None; }; }\nsized!(Row: Copy);\n";
+    let Some(mut e) = Edited::with("type_in_known_macro", code) else { return };
+    assert_eq!(e.renamed(&e.lib.clone(), "struct |Row", "Line")[&e.lib], code.replace("Row", "Line"));
+}
+
+#[test]
+fn items_of_two_blocks_are_renamed_apart() {
+    let _lock = lock_indexer_test();
+    for (item, used) in [("macro_rules! aa { () => {}; }", "aa!();"), ("const fn aa() {}", "aa();"), ("struct aa;", "let _ = aa;"), ("enum aa {}", "let _: Option<aa> = None;")] {
+        let block = format!("const _: () = {{\n    {item}\n    {used}\n}};\n");
+        let code = format!("{block}{block}");
+        let Some(mut e) = Edited::with("two_blocks", &code) else { return };
+        let mark = format!("{}\n    {used}\n}};\nconst", item.replace("aa", "|aa"));
+        assert_eq!(e.renamed(&e.lib.clone(), &mark, "bb")[&e.lib], format!("{}{block}", block.replace("aa", "bb")), "{item}");
+    }
+    // The second definition takes the place of the first from there on.
+    let code = "macro_rules! aa { () => {}; }\naa!();\nmacro_rules! aa { (1) => {}; }\naa!(1);\n";
+    let Some(mut e) = Edited::with("macro_again", code) else { return };
+    assert_eq!(e.renamed(&e.lib.clone(), "macro_rules! |aa { () ", "bb")[&e.lib], code.replacen("aa", "bb", 2));
+}
+
+#[test]
 fn importing_a_module_in_another_test_does_not_declare_it_here() {
     let _lock = lock_indexer_test();
     let files = [

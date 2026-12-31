@@ -91,7 +91,21 @@ impl WorkspaceIndex {
             let reader = &self.readers[r_idx];
             let source_root = self.source_roots.get(r_idx).and_then(|r| r.as_deref()).or(self.workspace_root.as_deref());
             let unit_key = self.unit_keys.get(r_idx).and_then(|u| u.as_deref());
-            if !is_fn_local_dup {
+            // One build has two items at two places: the blocks of two `const _: () = { … }` give theirs one path, and a macro can be defined again.
+            let is_alone = matches!(
+                def.kind,
+                DefKind::Macro
+                    | DefKind::Fn
+                    | DefKind::Struct
+                    | DefKind::StructCtor
+                    | DefKind::Enum
+                    | DefKind::Union
+                    | DefKind::TyAlias
+                    | DefKind::Trait
+                    | DefKind::Const
+                    | DefKind::Static
+            );
+            if !is_fn_local_dup && !is_alone {
                 if let Some(fid) = reader.find_file_id(def.file) {
                     let r_defs = reader.definitions();
                     for &(_, sl, d_idx) in self.unit_match.defs_in_file_up_to(r_idx, fid, u32::MAX) {

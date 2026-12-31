@@ -308,8 +308,9 @@ pub(crate) fn normalize_param_type_for_binding(ty: &str) -> String {
                 i = j;
             }
         } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            let c = ty[i..].chars().next().unwrap_or_default();
+            out.push(c);
+            i += c.len_utf8().max(1);
         }
     }
     out

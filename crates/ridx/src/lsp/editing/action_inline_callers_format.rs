@@ -11,6 +11,7 @@
 //! The text one inlined call becomes: the receiver and arguments bound before the body, as the call evaluated them.
 
 use super::action_inline_callers_params::{is_writable_binding_type, normalize_param_type_for_binding, FnParamInfo, SelfKind};
+use super::action_parse::mask_comments_and_strings;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_inlined_call(
@@ -67,15 +68,19 @@ pub(crate) fn format_inlined_call(
     for (p, arg) in non_self_params.iter().zip(args.iter()) {
         let arg_trimmed = arg.trim();
         if let Some(id) = &p.ident {
-            if arg_trimmed == id.as_str() {
+            // With its type the binding stays: `v` of the caller can be a `&String` where the function takes a `&str`.
+            if arg_trimmed == id.as_str() && p.decl_ty.is_none() {
                 continue;
             }
             let written = p.decl_ty.as_deref().map(normalize_param_type_for_binding).filter(|n| is_writable_binding_type(n));
-            if let (true, Some(norm_ty)) = (arg_trimmed.contains('('), written.clone()) {
+            let has_call = mask_comments_and_strings(arg_trimmed).contains('(');
+            if let (true, Some(norm_ty)) = (has_call, written.clone()) {
                 // A call argument: `let x: &T = &f();` keeps the temporary alive to the end of the block (`&*f()`
                 // would drop it at the `;`), and the written type coerces `&&T` to `&T`.
                 // One that is a reference already keeps it: `&&[a(), b()]` is no `&[T]`.
-                let borrow = if arg_trimmed.starts_with('&') {
+                // A block (`unsafe { &*p }`) takes no `&`: what it gives has to be the reference then.
+                let is_block = ["{", "unsafe", "if ", "match "].iter().any(|start| arg_trimmed.starts_with(start));
+                let borrow = if arg_trimmed.starts_with('&') || is_block {
                     ""
                 } else if norm_ty.starts_with("&mut ") {
                     "&mut "
@@ -85,7 +90,7 @@ pub(crate) fn format_inlined_call(
                     ""
                 };
                 bindings.push(format!("let {id}: {norm_ty} = {borrow}{arg_trimmed};"));
-            } else if let Some(norm_ty) = written.filter(|t| t.starts_with('&')) {
+            } else if let Some(norm_ty) = written.as_ref().filter(|t| t.starts_with('&')) {
                 // A reference parameter keeps its declared type: the argument coerces (`&&mut T` → `&T`, `&mut [T; 0]`
                 // → `&mut [T]`) and a `&mut` is reborrowed, as at the call.
                 bindings.push(format!("let {id}: {norm_ty} = {arg_trimmed};"));
@@ -93,6 +98,8 @@ pub(crate) fn format_inlined_call(
                 bindings.push(format!("let {id} = &mut *{arg_trimmed};"));
             } else if p.ty.as_deref().is_some_and(|t| t.starts_with('&') && !t.starts_with("&mut")) && !arg_trimmed.starts_with('&') {
                 bindings.push(format!("let {id} = &*{arg_trimmed};"));
+            } else if let Some(ty) = written {
+                bindings.push(format!("let {id}: {ty} = {arg_trimmed};"));
             } else if let Some(ty) = &p.ty {
                 let norm_ty = normalize_param_type_for_binding(ty);
                 if !norm_ty.contains('\'') && !norm_ty.contains("Self") && !norm_ty.contains("impl ") && !norm_ty.contains("dyn ") {

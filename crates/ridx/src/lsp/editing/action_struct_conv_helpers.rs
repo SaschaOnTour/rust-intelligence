@@ -301,7 +301,7 @@ pub(crate) fn is_bare_value_ctor_fn_ref(masked: &str, floor: usize, start: usize
     !(prev.ends_with(':') || prev.ends_with("->") || prev.ends_with('<') || prev.ends_with("as") || prev.ends_with("for") || prev.ends_with("impl"))
 }
 
-pub(crate) fn find_impl_body_spans_for(src: &str, masked: &str, lo: usize, hi: usize, struct_name: &str) -> Vec<(usize, usize)> {
+pub(crate) fn find_impl_body_spans_for(src: &str, masked: &str, lo: usize, hi: usize, struct_name: &str) -> Option<Vec<(usize, usize)>> {
     let mb = masked.as_bytes();
     let mut out = Vec::new();
     let mut i = lo;
@@ -315,9 +315,12 @@ pub(crate) fn find_impl_body_spans_for(src: &str, masked: &str, lo: usize, hi: u
                         let self_part = super::action_parse_decl::split_impl_trait_for(hs, hm).map(|(_, s)| s).unwrap_or(hs);
                         let leaf = self_part.split('<').next().unwrap_or(self_part).trim().rsplit("::").next().unwrap_or("").trim();
                         if leaf.strip_prefix("r#").unwrap_or(leaf) == struct_name {
+                            if super::action_struct_conv_named::coverage::ambiguous_body(&masked[bo..bc_after], struct_name) {
+                                return None;
+                            }
                             out.push((bo, bc_after - 1));
                         }
-                        i = bc_after;
+                        i = bo + 1;
                         continue;
                     }
                 }
@@ -325,7 +328,7 @@ pub(crate) fn find_impl_body_spans_for(src: &str, masked: &str, lo: usize, hi: u
         }
         i += 1;
     }
-    out
+    Some(out)
 }
 
 pub(crate) fn collect_typed_locals(mod_masked: &str, struct_name: &str) -> HashSet<String> {
@@ -352,16 +355,21 @@ pub(crate) fn collect_typed_locals(mod_masked: &str, struct_name: &str) -> HashS
     out
 }
 
-pub(crate) fn receiver_is_proven_owner(masked: &str, floor: usize, dot_byte: usize, in_impl: bool, known_locals: &HashSet<String>) -> bool {
+/// `Some(false)` is a known other owner. An unproven receiver stops a text-only conversion.
+pub(crate) fn receiver_is_proven_owner(masked: &str, floor: usize, dot_byte: usize, owner: impl FnOnce() -> Option<bool>, known_locals: &HashSet<String>) -> Option<bool> {
     let before = masked[floor..dot_byte].trim_end();
     let s = raw_names::typed_start(before);
     let recv = before[s..].strip_prefix("r#").unwrap_or(&before[s..]);
     // `a.self`/`m::x` are not the receiver itself; a field label (`Self { f: self.f }`) is.
     let lead = before[..s].trim_end();
     if lead.ends_with('.') || lead.ends_with("::") {
-        return false;
+        return None;
     }
-    (in_impl && recv == "self") || known_locals.contains(recv)
+    if recv == "self" {
+        owner()
+    } else {
+        known_locals.contains(recv).then_some(true)
+    }
 }
 
 pub(crate) fn to_lsp_edits(doc_text: &str, starts: &[usize], mut raw_edits: Vec<(usize, usize, String)>) -> Option<Vec<Value>> {

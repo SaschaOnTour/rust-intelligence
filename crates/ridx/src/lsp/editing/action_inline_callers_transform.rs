@@ -170,7 +170,8 @@ pub(crate) fn process_call_site(
             return None;
         }
         // `ModelMock::new(&[])`: what an empty list is of, the type of the parameter told.
-        if plain.get(i).is_some_and(|p| p.ty.is_none()) && (a == "None" || a.strip_suffix(']').is_some_and(|a| a.trim_end().ends_with('['))) {
+        let is_written = |p: &&FnParamInfo| p.decl_ty.as_deref().map(normalize_param_type_for_binding).is_some_and(|ty| is_writable_binding_type(&ty));
+        if plain.get(i).is_some_and(|p| !is_written(p)) && (a == "None" || a.strip_suffix(']').is_some_and(|a| a.trim_end().ends_with('['))) {
             return None;
         }
         // A call argument is bound with the parameter's type written out, else its generic return stays uninferred
@@ -183,16 +184,14 @@ pub(crate) fn process_call_site(
             let ty = plain.get(i).and_then(|p| p.decl_ty.as_deref()).map(normalize_param_type_for_binding);
             let typed = ty.as_deref().is_some_and(is_writable_binding_type);
             let self_typed = ty.is_none() && !INFERRED_FROM_USE.iter().any(|w| contains_word(arg, w));
-            let chained_temp = ty.as_deref().is_some_and(|t| t.starts_with('&')) && arg.matches('(').count() > 1;
+            let chained_temp = ty.as_deref().is_some_and(|t| t.contains('&') || super::action_inline_callers_result::is_unknown_type(t)) && arg.matches('(').count() > 1;
             if !(typed || self_typed) || chained_temp || (self_kind.is_some() && contains_word(arg, "self")) {
                 return None;
             }
         }
     }
 
-    let prev_ch = masked[..call_start].trim_end().as_bytes().last().copied().unwrap_or(b'{');
-    let next_ch = masked[call_end..].trim_start().as_bytes().first().copied().unwrap_or(b'}');
-    let standalone = matches!(prev_ch, b'{' | b';') && matches!(next_ch, b';' | b'}') || super::action_inline_callers_result::is_value_place(masked, call_start);
+    let standalone = super::action_inline_callers_result::is_value_place(masked, call_start, call_end);
 
     let inlined = format_inlined_call(recv_expr, self_kind, recv_ty, params, &raw_args, body_src, standalone, recv_in_match, args_at_once);
     Some((call_start, call_end, inlined))

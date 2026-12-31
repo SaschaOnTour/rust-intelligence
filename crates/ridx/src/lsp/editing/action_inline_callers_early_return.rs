@@ -52,14 +52,13 @@ pub(crate) fn transform_early_returns(body_src: &str, masked_body: &str) -> Opti
         return None;
     }
 
-    let mb = own.as_bytes();
     let return_indices: Vec<usize> = raw_names::keywords(&own, "return").collect();
     if return_indices.is_empty() {
         return None;
     }
 
     // A `return` in a closure leaves the closure, not the function: it stays as written.
-    let in_closure = closure_returns(mb, &return_indices);
+    let in_closure = closure_returns(body_src, &return_indices);
     let return_indices: Vec<usize> = return_indices.into_iter().zip(in_closure).filter(|(_, c)| !c).map(|(i, _)| i).collect();
     if return_indices.is_empty() {
         return Some((body_src.to_string(), masked_body.to_string()));
@@ -86,71 +85,16 @@ pub(crate) fn transform_early_returns(body_src: &str, masked_body: &str) -> Opti
     Some((new_body, new_masked))
 }
 
-/// For each `return` at `return_indices`, whether it lies in a closure (its braced body, or right after its `|…|`).
-fn closure_returns(mb: &[u8], return_indices: &[usize]) -> Vec<bool> {
-    let mut out = vec![false; return_indices.len()];
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut in_closure_params = false;
-    // Depths of the braced closure bodies open at `i`, innermost last.
-    let mut closure_bodies: Vec<usize> = Vec::new();
-    let mut after_params = false;
-    // Depths at which braceless closure bodies (`|x| expr`) run, until a `,`/`;` there or the group closes.
-    let mut braceless: Vec<usize> = Vec::new();
-    while i < mb.len() {
-        match mb[i] {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => {
-                depth = depth.saturating_sub(1);
-                braceless.retain(|&d| d <= depth);
-            }
-            b'{' => {
-                depth += 1;
-                if after_params {
-                    closure_bodies.push(depth);
-                    after_params = false;
-                }
-            }
-            b'}' => {
-                if closure_bodies.last() == Some(&depth) {
-                    closure_bodies.pop();
-                }
-                depth = depth.saturating_sub(1);
-                braceless.retain(|&d| d <= depth);
-            }
-            b',' | b';' => braceless.retain(|&d| d < depth),
-            b'|' if in_closure_params => {
-                in_closure_params = false;
-                after_params = true;
-                i += 1;
-                continue;
-            }
-            b'|' => {
-                let prev = mb[..i].iter().rposition(|&b| !b.is_ascii_whitespace());
-                let next_is_bar = mb.get(i + 1) == Some(&b'|');
-                if prev.is_none_or(|p| matches!(mb[p], b'=' | b'(' | b',' | b'[' | b'{' | b';' | b':' | b'>')) || (next_is_bar && prev.is_some_and(|p| mb[p] == b'(')) {
-                    if next_is_bar {
-                        after_params = true;
-                        i += 2;
-                        continue;
-                    }
-                    in_closure_params = true;
-                }
-            }
-            c if !c.is_ascii_whitespace() => {
-                if after_params {
-                    braceless.push(depth);
-                    after_params = false;
-                }
-                if let Some(k) = return_indices.iter().position(|&r| r == i) {
-                    out[k] = !closure_bodies.is_empty() || in_closure_params || !braceless.is_empty();
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    out
+/// For each `return` at `return_indices` of `body`, whether it leaves a closure.
+fn closure_returns(body: &str, return_indices: &[usize]) -> Vec<bool> {
+    const HEAD: &str = "fn f() {";
+    let text = format!(
+        "{HEAD}{body}
+}}"
+    );
+    let tree = ridx_syntax::parse(&text);
+    let is_in_closure = |&at: &usize| tree.ancestors(tree.covering(HEAD.len() + at)).any(|node| tree.kind(node) == ridx_syntax::SyntaxKind::ClosureExpr);
+    return_indices.iter().map(is_in_closure).collect()
 }
 
 #[cfg(test)]

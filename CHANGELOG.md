@@ -6,11 +6,16 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Changed
 
-- "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body calls only macros of the standard library, and whose calls are all in its own file. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
+- "Inline into all callers" is offered for fewer functions. It now needs a function without a receiver, type parameters or `Self`, whose result borrows nothing, whose body has no `?` and calls only macros of the standard library, and whose calls are all in its own module of its own file. Attributes such as `#[salsa::tracked]` rule it out too. In a check of 500 edits on 46 published crates, 38 left code with a new compiler error or a denied lint, and 37 of these were functions outside of these limits.
 
 ### Fixed
 
+- Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
+- Converting a tuple struct now writes `(self.field1)(x)` for a callable field and replaces numeric field names in patterns and literals. The action stays hidden when a macro supplies the constructor.
+- Struct conversions leave `Self` and `self` in a nested implementation of another type alone. A derive on the struct itself can now read fields that change shape.
 - Struct conversions now check field names supplied by derives and by macro bodies in other targets. They also skip Serde remote mirrors. "Generate single field From" skips fields marked `#[from]`, where a derive supplies the conversion already.
+- "Inline into all callers" is not offered when a caller has a variable, import or item with a name that the function takes from outside. The inlined body would have used that one. A `return` of a closure in the body stays a `return`.
+- "Inline into all callers" is not offered when a string names the function, as in `#[serde(default = "make")]`, or when a call stands in a macro definition or under another configuration. It writes the types of all parameters, and parentheses only where the block needs them.
 - "Inline into all callers" keeps the brace behind a body that ends with a line comment, and removes a private function under a `#[cfg]` when nothing names it anymore. It adds no second `&` to a reference to a list. It is not offered when another configuration declares the function again.
 - "Inline macro" adds no second pair of braces to an expansion that is a block.
 - "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.

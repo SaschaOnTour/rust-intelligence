@@ -97,57 +97,6 @@ fn query_actions_with_multi_file_resolve(uri: &str, line: u32, character: u32, w
 }
 
 #[test]
-fn test_inline_fn_with_question_mark_into_result_caller_compiles() {
-    let id = INLINE_TRY_TEST_ID.fetch_add(1, Ordering::Relaxed);
-    let temp_dir = std::env::temp_dir().join(format!("ridx_inline_try_{}_{}", std::process::id(), id));
-    let _ = fs::create_dir_all(&temp_dir);
-    let lib_file = temp_dir.join("lib.rs");
-    let lib_str = lib_file.to_str().unwrap().to_string();
-
-    let mut builder = FixtureIndexBuilder::new("test_try", "0.1.0");
-
-    let code = concat!(
-        "fn parse_num(s: &str) -> Result<i32, std::num::ParseIntError> {\n",
-        "    s.parse::<i32>()\n",
-        "}\n",
-        "fn «add_one»(s: &str) -> Result<i32, std::num::ParseIntError> {\n",
-        "    let val = parse_num(s)?;\n",
-        "    Ok(val + 1)\n",
-        "}\n",
-        "pub fn caller(s: &str) -> Result<i32, std::num::ParseIntError> {\n",
-        "    let res = add_one(s)?;\n",
-        "    Ok(res * 2)\n",
-        "}\n",
-    );
-
-    let (cleaned, def_ids) = builder.add_defs_with_ids(code, &lib_str, "test_try", DefKind::Fn);
-    let _ = fs::write(&lib_file, &cleaned);
-
-    builder.add_ref("test_try::add_one", &lib_str, 4, 4, 4, 11, Some(def_ids[0]), Some(&lib_str), 4, 4, DefKind::Fn);
-    builder.add_ref("test_try::add_one", &lib_str, 9, 15, 9, 22, Some(def_ids[0]), Some(&lib_str), 4, 4, DefKind::Fn);
-
-    let ridx_file = temp_dir.join("index.ridx");
-    builder.write_to_file(&ridx_file);
-    let mut ws = WorkspaceIndex::open(&ridx_file).unwrap();
-    ws.set_workspace_root(Some(temp_dir.clone()));
-    let mut ov = OverlayManager::new();
-    let uri = format!("file://{}", lib_str);
-    ov.open_document(&uri, &lib_str, 1, cleaned.clone());
-
-    let actions = query_actions_with_multi_file_resolve(&uri, 3, 4, &ws, &ov);
-    let inline_action = actions.iter().find(|(t, _)| t == "Inline into all callers");
-    assert!(inline_action.is_some(), "Expected 'Inline into all callers' for try-operator fn with Result caller");
-
-    let (_, changes) = inline_action.unwrap();
-    let edits = changes.get(&uri).expect("File edits missing");
-    let updated = apply_text_edits(&cleaned, edits);
-
-    assert!(!updated.contains("fn add_one("), "Declaration should be deleted");
-    assert!(!updated.contains("add_one(s)"), "Call site should be inlined");
-    assert_rustc_compiles(&updated, "Inline into all callers: fn with question mark into Result caller compiles");
-}
-
-#[test]
 fn test_inline_fn_with_question_mark_rejected_when_caller_does_not_return_result() {
     let id = INLINE_TRY_TEST_ID.fetch_add(1, Ordering::Relaxed);
     let temp_dir = std::env::temp_dir().join(format!("ridx_inline_try_rej_{}_{}", std::process::id(), id));

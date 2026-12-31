@@ -68,7 +68,8 @@ fn all_inlined(e: &mut Edited, mark: &str) -> Option<String> {
     e.after(&json!({ "result": action["edit"] })).map(|files| files[&file].clone())
 }
 
-const PLAIN: &str = r#"macro_rules! own { ($e:expr) => { $e + 1 } }
+const PLAIN: &str = r##"#![deny(unused_parens)]
+macro_rules! own { ($e:expr) => { $e + 1 } }
 pub struct S(u8);
 impl S {
     fn method(&self) -> u8 { self.0 }
@@ -76,10 +77,81 @@ impl S {
     fn count(a: u8) -> u8 { a + 1 }
     pub fn uses(&self) -> u8 { let s = S::make(); let n = S::count(2); n + s.0 + self.method() }
 }
+pub struct Mask<const N: usize>([u8; N]);
+impl<const N: usize> Mask<N> {
+    fn size() -> usize { N }
+    pub fn whole(&self) -> usize { let n = Mask::<N>::size(); n + self.0.len() }
+}
 fn generic<T: Copy>(a: T) -> T { a }
 fn borrows(a: &[u8]) -> &[u8] { &a[1..] }
 fn by_macro(a: u8) -> u8 { own!(a) }
+fn spaced(a: u8) -> u8 { own !(a) }
+macro_rules! matches { ($e:expr) => { $e } }
+fn shadowed(a: u8) -> u8 { matches!(a) }
 fn here() -> u32 { line!() }
+#[track_caller]
+fn attributed(a: u8) -> u8 { a + 1 }
+fn tried(a: Option<u8>) -> Option<u8> { Some(a? + 1) }
+fn nested(a: u8) -> u8 { a + 1 }
+fn never(a: u8) -> ! { panic!("{a}") }
+pub fn fails() { never(1) }
+fn pair(a: u8) -> Option<(u8, u8)> { Some((a, 1)) }
+fn last(a: Byte) -> u8 { a + 1 }
+type Byte = u8;
+impl Default for S {
+    fn default() -> S {
+        fn inner(a: u8) -> u8 { a + 1 }
+        S(inner(1))
+    }
+}
+fn first(a: Option<u8>) -> u8 { let get = move || { if a.is_none() { return 0; } 1 }; get() }
+fn half(a: usize) -> usize { a / 2 }
+fn quarter(a: usize) -> usize { half(a) / 2 }
+pub fn hidden_name(a: usize) -> usize { let half = half(a); half + quarter(a) }
+fn bytes(a: &[u8]) -> usize { a.len() }
+fn said(a: Option<&str>) -> usize { a.map_or(0, str::len) }
+pub fn arms(a: Option<u8>) -> usize {
+    let n = match a { Some(1) => bytes(b"()"), _ => bytes(b"a") };
+    n + usize::from(first(a)) + said(Some(1).map(|n: u8| n.to_string()).as_deref())
+}
+fn sum(a: &u8, b: u8) -> u8 { *a + b }
+fn wide(text: &str) -> usize { text.len() }
+fn positive(v: i32) -> bool { match v { n if n > 0 => true, _ => false } }
+pub fn either(v: i32) -> bool { positive(v) || positive(-v) }
+fn combine(x: usize, y: usize) -> usize { x + y * 2 }
+fn empty(a: &[u8]) -> u64 { if a.is_empty() { 1 } else { 2 } }
+fn hidden(text: &str) -> std::str::Chars { text.chars() }
+fn of_list(a: &[usize]) -> std::slice::Iter<usize> { a.iter() }
+pub fn arguments() -> usize {
+    let x = 4;
+    let n = empty(&[]);
+    combine(10, x) + n.to_le_bytes().len() + hidden(&String::from("a")).count() + of_list(&[x, n as usize]).count()
+}
+fn coerced(v: &str) -> bool { matches(v) }
+fn matches(v: &str) -> bool { v == "a" }
+pub fn by_reference(v: &String) -> bool { if coerced(v) { return coerced(v); } v.is_empty() }
+fn checked(a: usize) -> bool { a > 1 }
+fn elsewhere(a: usize) -> usize { a + 1 }
+#[cfg(any())]
+pub fn other_configuration() -> usize { elsewhere(1) }
+pub fn head(a: usize) -> usize { if checked(a) { elsewhere(a) } else { a } }
+pub fn places(p: *const u8) -> usize {
+    let by_closure = |text| wide(text);
+    by_closure("a") + usize::from(sum(unsafe { &(*p) }, 1))
+}
+#[doc(alias = "crate::in_text")]
+fn in_text(a: u8) -> u8 { a + 1 }
+pub fn more(a: u8) -> u8 {
+    let Some((b, _)) = pair(a) else { return attributed(a) };
+    if b > 1 {
+        return tried(Some(b)).unwrap_or(0);
+    }
+    let c = in_text(b);
+    if c > 9 {
+        return c;
+    }
+    last(b)
+}
 fn early(a: u8) -> Option<u8> { if a > 1 { return None; } Some(a) }
 fn noted(a: u8) -> u8 {
     a + 1 // one more
@@ -87,24 +159,44 @@ fn noted(a: u8) -> u8 {
 fn listed(a: u8) -> usize { vec![a].len() }
 pub fn all(v: &[u8]) -> (u8, usize, u8, u32) {
     let n = noted(early(1).unwrap_or(2));
-    (generic(n), borrows(v).len() + listed(3), by_macro(4), here())
+    (generic(n), borrows(v).len() + listed(3), by_macro(4) + spaced(5) + shadowed(6), here())
 }
 #[cfg(not(any()))]
 pub mod gated {
-    fn only(a: u8) -> u8 { a + 1 }
-    pub fn f() -> u8 { let n = only(1); n }
+    fn only(a: u8) -> u8 { let only = a + 1; only }
+    pub fn f() -> u8 { let n = only(1); if n > 1 { return only(n); } super::nested(1) }
 }
-"#;
+"##;
 
 /// A body whose meaning hangs on the call stays where it is. All others compile in place of the calls, and the function goes.
 #[test]
 fn only_a_plain_function_is_inlined() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
-    for name in ["method", "make", "generic", "borrows", "by_macro", "here"] {
+    for name in [
+        "method",
+        "make",
+        "size",
+        "generic",
+        "borrows",
+        "by_macro",
+        "spaced",
+        "shadowed",
+        "here",
+        "attributed",
+        "tried",
+        "nested",
+        "never",
+        "in_text",
+        "elsewhere",
+        "quarter",
+        "said",
+        "hidden",
+        "of_list",
+    ] {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
-    for name in ["count", "early", "noted", "listed", "only"] {
+    for name in ["count", "early", "noted", "listed", "only", "pair", "last", "sum", "wide", "coerced", "inner", "first", "bytes", "checked", "combine", "empty", "positive"] {
         let after = all_inlined(&mut e, &format!("fn |{name}")).unwrap_or_else(|| panic!("{name} is not offered"));
         assert!(!after.contains(&format!("fn {name}")), "{name}:\n{after}");
         assert_rustc_compiles(&after, name);

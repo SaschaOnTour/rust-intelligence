@@ -21,6 +21,7 @@ use super::action_struct_conv_helpers::{
     is_isolated_leaf_module, parse_named_fields_clean, receiver_is_proven_owner, skip_optional_turbofish, to_lsp_edits,
 };
 use super::action_struct_conv_index::{byte_to_line_col, field_name_bytes, indexed_field_refs, struct_name_byte, struct_ref_sites, FieldRefs};
+use super::action_struct_conv_named::coverage::owns_self;
 use super::action_struct_conv_outside::{convert_outside, doc_outside_edits, StructAt};
 use super::action_struct_conv_tuple_fields::{named_field_decl, parse_tuple_fields_clean};
 use ridx_format::{raw_names, WorkspaceIndex};
@@ -72,6 +73,7 @@ pub fn build_convert_to_tuple_struct(
     let first_cfg = super::action_struct_conv_fields::first_cfg_field(&fields.iter().map(|f| f.3.as_str()).collect::<Vec<_>>())?;
     let shape = (fields.len(), first_cfg);
     let private_fields = fields.iter().all(|f| f.0.is_empty());
+    let restricted = fields.iter().any(|f| f.0 != "pub");
     let field_index: HashMap<&str, usize> = fields.iter().enumerate().map(|(idx, (_, n, _, _))| (n.as_str(), idx)).collect();
     let mut indexed = None;
     let mut other_files = BTreeMap::new();
@@ -91,20 +93,21 @@ pub fn build_convert_to_tuple_struct(
             (field_refs, struct_refs.join().ok().flatten())
         });
         // A failed proof must block the text-only fallback as well.
-        if struct_refs.as_ref().is_some_and(|refs| ws.macro_uses_fields(file, refs, &names)) {
+        let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
+        if struct_refs.as_ref().is_some_and(|refs| ws.macro_uses_fields(file, header, refs, &names)) {
             return None;
         }
         match (field_refs, struct_refs) {
             // Built, destructured or implemented elsewhere: those sites are rewritten too, or nothing is offered.
             (Some(FieldRefs { sites, other_files: files }), Some(refs)) => {
-                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields };
+                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
                 (other_files, doc_literals) = convert_outside(&at, files, &field_index, shape)?;
                 struct_sites = struct_ref_sites(&refs, file, doc_text, starts);
                 indexed = Some(sites);
             }
             // Without the fields' references only the module's text is rewritten: nothing elsewhere may need it.
             (None, Some(refs)) => {
-                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields };
+                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
                 if !convert_outside(&at, BTreeMap::new(), &field_index, shape).is_some_and(|(o, dl)| o.is_empty() && dl.is_empty()) {
                     return None;
                 }
@@ -122,7 +125,7 @@ pub fn build_convert_to_tuple_struct(
         return None;
     }
 
-    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name);
+    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
     let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
@@ -151,6 +154,7 @@ pub fn build_convert_to_tuple_struct(
     raw_edits.push((name_end, *end_byte, decl));
 
     let reaches_struct = |at: usize| ws.is_some_and(|ws| super::action_struct_conv_deref::tuple_field_reaches_struct(ws, file, doc_text, starts, at, &item.name));
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
     let mut field_edits =
         field_access_edits(doc_text, masked_doc, (mod_lo, mod_hi), (item.decl_start_byte, *end_byte), &field_index, indexed.as_ref(), &impl_spans, &known_locals, &reaches_struct)?;
 
@@ -164,8 +168,7 @@ pub fn build_convert_to_tuple_struct(
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
             if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
                 let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                let in_impl = impl_spans.iter().any(|&(bo, bc)| i > bo && i < bc);
-                if (tok == item.name || (tok == "Self" && in_impl)) && !(i > 0 && mb[i - 1] == b'.') {
+                if (tok == item.name || (tok == "Self" && owns_self(&tree, i, &impl_spans) == Some(true))) && !(i > 0 && mb[i - 1] == b'.') {
                     let (_, after_tf) = skip_optional_turbofish(doc_text, masked_doc, tok_end);
                     let mut k = after_tf;
                     while k < mod_hi && mb[k].is_ascii_whitespace() {
@@ -227,7 +230,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
     let (mod_lo, mod_hi) = item.enclosing_block.unwrap_or_else(|| enclosing_module_span(masked_doc, item.decl_start_byte));
-    if !is_isolated_leaf_module(&masked_doc[mod_lo..mod_hi], &item.name) {
+    if !is_isolated_leaf_module(&masked_doc[mod_lo..mod_hi], &item.name) || names_a_variant_too(&masked_doc[mod_lo..mod_hi], &item.name) {
         return None;
     }
 
@@ -236,10 +239,12 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
 
-    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name);
+    let impl_spans = find_impl_body_spans_for(doc_text, masked_doc, mod_lo, mod_hi, &item.name)?;
     let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
+    let mut constructors = Vec::new();
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
     let named_defs: Vec<String> = fields.iter().enumerate().map(|(idx, f)| named_field_decl(idx, f)).collect();
     raw_edits.push((*open_delim_byte, *end_byte, format!(" {{ {} }}", named_defs.join(", "))));
 
@@ -253,8 +258,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         if mb[i].is_ascii_alphabetic() || mb[i] == b'_' {
             if let Some((raw_tok, tok_end)) = next_ident_token(masked_doc, i) {
                 let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
-                let in_impl = impl_spans.iter().any(|&(bo, bc)| i > bo && i < bc);
-                if (tok == item.name || (tok == "Self" && in_impl)) && !(i > 0 && mb[i - 1] == b'.') {
+                if (tok == item.name || (tok == "Self" && owns_self(&tree, i, &impl_spans) == Some(true))) && !(i > 0 && mb[i - 1] == b'.') {
                     let (_, after_tf) = skip_optional_turbofish(doc_text, masked_doc, tok_end);
                     let mut k = after_tf;
                     while k < mod_hi && mb[k].is_ascii_whitespace() {
@@ -262,10 +266,9 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
                     }
                     if k < mod_hi && mb[k] == b'(' {
                         let paren_end = skip_balanced(mb, k, b'(', b')')?;
-                        let named_init = convert_tuple_init_to_brace(&doc_text[k + 1..paren_end - 1], &masked_doc[k + 1..paren_end - 1], fields.len())?;
-                        raw_edits.push((after_tf, paren_end, named_init));
-                        i = paren_end;
-                        continue;
+                        constructors.push((after_tf, k, paren_end));
+                    } else if k < mod_hi && mb[k] == b'{' {
+                        super::action_struct_conv_named::fields::record(&tree, k, fields.len(), &mut raw_edits)?;
                     } else if tok == item.name && is_bare_value_ctor_fn_ref(masked_doc, mod_lo, i, after_tf) {
                         return None;
                     }
@@ -299,11 +302,9 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
             if k > num_start && (k == mod_hi || !is_ident_byte(mb[k])) {
                 if let Ok(idx) = doc_text[num_start..k].parse::<usize>() {
                     if idx < fields.len() {
-                        let in_impl = impl_spans.iter().any(|&(bo, bc)| d > bo && d < bc);
-                        if !receiver_is_proven_owner(masked_doc, mod_lo, d, in_impl, &known_locals) {
-                            return None;
+                        if receiver_is_proven_owner(masked_doc, mod_lo, d, || owns_self(&tree, d, &impl_spans), &known_locals)? {
+                            raw_edits.push((num_start, k, format!("field{}", idx + 1)));
                         }
-                        raw_edits.push((num_start, k, format!("field{}", idx + 1)));
                         d = k;
                         continue;
                     }
@@ -313,6 +314,23 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         d += 1;
     }
 
+    // A constructor can enclose a field read, e.g. Self(self.0). Rewrite the read first.
+    if raw_edits.iter().any(|e| masked_doc[e.1..].trim_start().starts_with('(')) {
+        super::action_struct_conv_named::fields::callable(&tree, masked_doc, &mut raw_edits)?;
+    }
+    for (after_tf, k, end) in constructors.into_iter().rev() {
+        let inside = |e: &(usize, usize, String)| k < e.0 && e.1 < end;
+        let nested: Vec<_> = raw_edits.iter().filter(|e| inside(e)).cloned().collect();
+        raw_edits.retain(|e| !inside(e));
+        let inner = splice(&doc_text[k + 1..end - 1], k + 1, &nested);
+        let inner_m = splice(&masked_doc[k + 1..end - 1], k + 1, &nested);
+        let mut named = convert_tuple_init_to_brace(&inner, &inner_m, fields.len())?;
+        if let Some(p) = super::action_struct_conv_named::cond_head::paren_start(&tree, k) {
+            raw_edits.push((p, p, "(".to_string()));
+            named.push(')');
+        }
+        raw_edits.push((after_tf, end, named));
+    }
     to_lsp_edits(doc_text, starts, raw_edits)
 }
 

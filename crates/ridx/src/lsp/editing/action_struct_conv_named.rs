@@ -28,6 +28,10 @@ use ridx_format::{raw_names, WorkspaceIndex};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub(super) mod cond_head;
+pub(super) mod coverage;
+pub(super) mod fields;
+
 /// A file the conversion edits: the document itself or another one.
 struct Work {
     shown: String,
@@ -37,13 +41,14 @@ struct Work {
     edits: Vec<RawEdit>,
     /// `(edit start, opening parenthesis)` of each `Name(..)` / `Self(..)` to rewrite.
     ctors: Vec<(usize, usize)>,
+    records: Vec<usize>,
 }
 
 impl Work {
     fn new(src: String, shown: String) -> Self {
         let masked = mask_comments_and_strings(&src);
         let starts = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        Work { shown, src, masked, starts, edits: Vec::new(), ctors: Vec::new() }
+        Work { shown, src, masked, starts, edits: Vec::new(), ctors: Vec::new(), records: Vec::new() }
     }
 }
 
@@ -138,7 +143,11 @@ pub fn build_convert_to_named_struct_indexed(
                 continue;
             }
             let before = w.masked[..at].trim_end();
-            if !(before.ends_with('.') && !before.ends_with("..")) || !w.src[at..].starts_with(&n) || w.src[at + n.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+            if !w.src[at..].starts_with(&n) || w.src[at + n.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            let label = w.masked[at + n.len()..].trim_start().starts_with(':');
+            if !label && !(before.ends_with('.') && !before.ends_with("..")) {
                 return None;
             }
             w.edits.push((at, at + n.len(), format!("field{}", idx + 1)));
@@ -161,6 +170,11 @@ pub fn build_convert_to_named_struct_indexed(
             let mb = m.as_bytes();
             let bo = find_header_terminator(mb, name_end).filter(|&p| mb.get(p) == Some(&b'{'))?;
             let bc = skip_balanced(mb, bo, b'{', b'}')?;
+            if coverage::ambiguous_body(&m[bo..bc], &item.name) {
+                return None;
+            }
+            let nested = coverage::may_nest(&m[bo..bc]);
+            let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(src));
             let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
             for (p, _) in m[bo..bc].match_indices("Self").map(|(p, s)| (bo + p, s)) {
                 // `-> Self {` returns the type; its brace opens the body.
@@ -168,9 +182,12 @@ pub fn build_convert_to_named_struct_indexed(
                     continue;
                 }
                 let k = p + 4 + m[p + 4..].len() - m[p + 4..].trim_start().len();
+                if nested && !coverage::owns_self(&tree, p, &[(bo, bc)])? {
+                    continue;
+                }
                 match mb.get(k) {
                     Some(b'(') => w.ctors.push((p + 4, k)),
-                    Some(b'{') => return None,
+                    Some(b'{') => w.records.push(k),
                     _ => {}
                 }
             }
@@ -180,14 +197,17 @@ pub fn build_convert_to_named_struct_indexed(
         let k = after_tf + m[after_tf..].len() - m[after_tf..].trim_start().len();
         match m.as_bytes().get(k) {
             Some(b'(') => w.ctors.push((after_tf, k)),
-            // `-> Name {` opens a body; elsewhere a brace after a tuple struct's name is no expression to rewrite.
-            Some(b'{') if !follows_type_prefix(m, b) => return None,
+            // `-> Name {` opens a body. A record can also spell a tuple field by number.
+            Some(b'{') if !follows_type_prefix(m, b) => w.records.push(k),
             Some(b'{') => {}
             _ if is_value_use(m, b, after_tf) => return None,
             _ => {}
         }
     }
 
+    if !coverage::complete(masked_doc, item, &works[&doc_key], fields.len()) {
+        return None;
+    }
     let mut decl_text = String::new();
     let names: Vec<String> = fields.iter().enumerate().map(|(i, f)| named_field_decl(i, f)).collect();
     decl_text.push_str(&format!(" {{ {} }}", names.join(", ")));
@@ -201,6 +221,15 @@ pub fn build_convert_to_named_struct_indexed(
         w.ctors.dedup();
         let mut edits: Vec<RawEdit> = Vec::new();
         let mut accesses = std::mem::take(&mut w.edits);
+        let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&w.src));
+        for k in w.records {
+            fields::record(&tree, k, fields.len(), &mut accesses)?;
+        }
+        accesses.sort_unstable();
+        accesses.dedup();
+        if accesses.iter().any(|e| w.masked[e.1..].trim_start().starts_with('(')) {
+            fields::callable(&tree, &w.masked, &mut accesses)?;
+        }
         for (lo, k) in w.ctors.clone() {
             let end = skip_balanced(w.masked.as_bytes(), k, b'(', b')')?;
             let (inner_lo, inner_hi) = (k + 1, end - 1);
@@ -208,7 +237,13 @@ pub fn build_convert_to_named_struct_indexed(
             accesses.retain(|e| !(e.0 >= inner_lo && e.1 <= inner_hi));
             let inner = splice(&w.src[inner_lo..inner_hi], inner_lo, &nested);
             let inner_m = splice(&w.masked[inner_lo..inner_hi], inner_lo, &nested);
-            edits.push((lo, end, convert_tuple_init_to_brace(&inner, &inner_m, fields.len())?));
+            let mut named = convert_tuple_init_to_brace(&inner, &inner_m, fields.len())?;
+            // A brace literal in an `if`/`while`/`match`/`for` head needs parentheses to parse.
+            if let Some(p) = cond_head::paren_start(&tree, k) {
+                edits.push((p, p, "(".to_string()));
+                named.push(')');
+            }
+            edits.push((lo, end, named));
         }
         edits.extend(accesses);
         edits.sort_by_key(|e| e.0);
@@ -228,8 +263,17 @@ pub fn build_convert_to_named_struct_indexed(
 /// `Convert to named struct`: through the index when it knows every reference, else within the struct's module.
 pub(crate) fn convert_to_named(doc_text: &str, masked_doc: &str, starts: &[usize], item: &ParsedCursorItem, ws: &WorkspaceIndex, file: &str) -> Option<ConversionEdits> {
     // A visible named field needs a doc comment where the crate denies `missing_docs`; a tuple field does not.
-    if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), .. } = &item.kind {
+    if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), open_delim_byte, .. } = &item.kind {
         let fields = parse_tuple_fields_clean(raw)?;
+        let (line, col) = byte_to_line_col(doc_text, starts, item.name_byte);
+        if let Some(target) = ws.find_direct_references_at(file, line, col) {
+            let numbers: Vec<_> = (0..fields.len()).map(|i| i.to_string()).collect();
+            let names: Vec<_> = numbers.iter().map(String::as_str).collect();
+            let header = byte_to_line_col(doc_text, starts, item.first_attr_byte)..byte_to_line_col(doc_text, starts, *open_delim_byte);
+            if ws.macro_uses_fields(file, header, &target, &names) {
+                return None;
+            }
+        }
         // The same safety check must hold before either the indexed or the text-only conversion.
         if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, fields.len(), Some(ws), file) {
             return None;

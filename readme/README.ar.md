@@ -1,7 +1,7 @@
-<!-- translation-source: 87a539faaf6994ff7fec30bfdea20351d6ab3795 -->
+<!-- translation-source: caad5a8e7937fecf7f7dd9965e7265fb3552e817 -->
 
 > [!NOTE]
-> هذه ترجمة لملف README الإنجليزي عند الإيداع [87a539f](https://github.com/alex09x/rust-intelligence/blob/87a539faaf6994ff7fec30bfdea20351d6ab3795/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
+> هذه ترجمة لملف README الإنجليزي عند الإيداع [caad5a8](https://github.com/alex09x/rust-intelligence/blob/caad5a8e7937fecf7f7dd9965e7265fb3552e817/README.md). النسخة المرجعية والأحدث هي [ملف README باللغة الإنجليزية](https://github.com/alex09x/rust-intelligence/blob/main/README.md).
 
 <p align="center">
   <img src="../site/assets/logo-minimal.svg" width="96" height="96" alt="ridx logo">
@@ -298,7 +298,7 @@ mitts test --workspace
 ## الاستشهاد
 
 إذا استخدمت ridx في بحث أو توثيق، فيُرجى الاستشهاد بالإصدار المؤرشف على Zenodo:
-[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) للمشروع (يشير إلى أحدث إصدار)، و[10.5281/zenodo.25818999](https://doi.org/10.5281/zenodo.25818999) للإصدار 0.7.2 تحديدًا.
+[10.5281/zenodo.24379816](https://doi.org/10.5281/zenodo.24379816) للمشروع (يشير إلى أحدث إصدار)، و[10.5281/zenodo.25845148](https://doi.org/10.5281/zenodo.25845148) للإصدار 0.7.3 تحديدًا.
 يحتوي [`CITATION.cff`](../CITATION.cff) على البيانات الوصفية التي يستخدمها زر "Cite this repository" في GitHub.
 
 </div>
@@ -306,15 +306,15 @@ mitts test --workspace
 <div dir="ltr">
 
 ```bibtex
-@software{panasenko_2026_25818999,
+@software{panasenko_2026_25845148,
   author    = {Panasenko, Alexander},
   title     = {Rust Intelligence (ridx) — a Rust language server answering from a compiler-built on-disk index},
   month     = dec,
   year      = 2026,
   publisher = {Zenodo},
-  version   = {0.7.2},
-  doi       = {10.5281/zenodo.25818999},
-  url       = {https://doi.org/10.5281/zenodo.25818999},
+  version   = {0.7.3},
+  doi       = {10.5281/zenodo.25845148},
+  url       = {https://doi.org/10.5281/zenodo.25845148},
 }
 ```
 

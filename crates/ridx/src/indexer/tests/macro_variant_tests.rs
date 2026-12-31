@@ -73,6 +73,7 @@ fn check(name: &str, macros: &str, declaration: &str) {
     if shared {
         let from_arg = index.find_references_at("src/lib.rs", 1, 17).unwrap();
         assert_eq!(from_arg.references.len(), 7, "the argument by a relative path");
+        assert_eq!(index.find_references_at(path, 1, 21).unwrap().references.len(), 7, "right after Alpha");
     }
 
     let expected = if shared { code.replace("Alpha", "Gamma") } else { code.replacen("Alpha", "Gamma", 1).replace("Tag::Alpha", "Tag::Gamma") };
@@ -156,4 +157,25 @@ pub fn desired() -> Desired { Desired::Alpha }
     assert_eq!(e.lines(&from_live["result"], &file, "Alpha"), ["lib:5"]);
     let all = e.ask("textDocument/references", &file, "enums!(Al|pha", context);
     assert_eq!(e.lines(&all["result"], &file, "Alpha"), ["lib:2", "lib:3", "lib:5", "lib:6"]);
+}
+
+#[test]
+fn fresh_uses_of_the_shared_argument_in_an_open_buffer() {
+    let _lock = lock_indexer_test();
+    let code = format!("{CALL}{USES}");
+    let files = [WITH_MACROS[0], (WITH_MACROS[1].0, LIBRARY), ("src/lib.rs", code.as_str()), ("macros/src/lib.rs", RULES)];
+    let Some(mut e) = Edited::of_files("ridx_variant_buffer", &files) else { return };
+    let file = e.lib.clone();
+    let mut now = code;
+    for owner in ["Tag", "Key", "Live", "Desired"] {
+        now += &format!("pub fn fresh_{owner}() -> {owner} {{ {owner}::Alpha }}\n");
+    }
+    e.edit(&file, &now);
+    for include in [false, true] {
+        for (mark, expected) in [("enums!(Al|pha", vec![2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13]), ("Tag::Al|pha", vec![2, 3, 10])] {
+            let found = e.ask("textDocument/references", &file, mark, json!({"context": {"includeDeclaration": include}}));
+            let lines: Vec<_> = include.then_some(1).into_iter().chain(expected).map(|n| format!("lib:{n}")).collect();
+            assert_eq!(e.lines(&found["result"], &file, "Alpha"), lines, "{mark}, include={include}");
+        }
+    }
 }

@@ -276,6 +276,7 @@ fn test_index_progress_extra_check_is_read_from_the_log_and_sent_as_progress() {
     let many = format!("{mark}1/1 pkg bin tool |     Building [=>] 2/3: dep   \r").repeat(1500);
     assert!(many.len() as u64 > LOG_TAIL);
     std::fs::write(&log, format!("{main}{many}")).unwrap();
+    assert_eq!(units_built(&root).unwrap().done, 5, "a new client can still recover the main count");
     let before = out.len();
     p.sync(&mut out, vec![root], vec![], || "2".into(), |_| None, units_built).unwrap();
     let said = String::from_utf8_lossy(&out[before..]).into_owned();
@@ -290,7 +291,20 @@ fn extra_progress_without_the_main_check_in_the_tail() {
     assert_eq!(b.all, 0);
     assert_eq!(b.building, "extra 1/2 app test behind: 3/8 slow(build)");
     assert_eq!(counts_of(&format!("{text}{EXTRA_MARK}2/2 app")).unwrap(), b);
-    assert_eq!(counts_of(&format!("{text}{EXTRA_MARK}done\n")), None);
+    assert_eq!(counts_of(&format!("{text}{EXTRA_MARK}done\n")), Some(Built::default()));
     let clipped = format!("pkg test behind |     Building [=>] 2/8: slow(build)\r{text}");
     assert_eq!(counts_of(&clipped), Some(b), "the preceding extra count cannot stand for the main check");
+}
+
+#[test]
+fn finishing_extra_checks_keeps_the_main_count_until_the_end() {
+    let root = PathBuf::from("/w/a");
+    let mut p = IndexProgress { look_every: Duration::ZERO, ..IndexProgress::default() };
+    let mut out = Vec::new();
+    for log in ["    Building [=>] 5/6: a\r", "  Extra check    : 1/1 pkg test it\n", "  Extra check    : done\n"] {
+        p.sync(&mut out, vec![root.clone()], vec![], || "1".into(), |_| None, |_| counts_of(log)).unwrap();
+    }
+    let last = messages(&out).pop().unwrap();
+    assert_eq!(last["params"]["value"]["percentage"], 83);
+    assert_eq!(last["params"]["value"]["message"], "a 5/6");
 }

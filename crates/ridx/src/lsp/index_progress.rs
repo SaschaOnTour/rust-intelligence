@@ -117,6 +117,7 @@ impl IndexProgress {
             .zip(&counts)
             .map(|(r, c)| match c {
                 // The crates being built say what a count stuck at 746/747 waits for.
+                Some(b) if b.all == 0 && b.building.is_empty() => name_of(r),
                 Some(b) if b.all == 0 => format!("{} ({})", name_of(r), b.building),
                 Some(b) if !b.building.is_empty() => format!("{} {}/{} ({})", name_of(r), b.done, b.all, b.building),
                 Some(b) => format!("{} {}/{}", name_of(r), b.done, b.all),
@@ -178,7 +179,11 @@ pub(crate) fn units_built(root: &Path) -> Option<Built> {
     };
     // Cargo writes the line again after each message, but a crate's warnings may run past the tail before it does: the
     // percentage would drop to 0 as if the run started over. Past `LOG_SCAN` it does.
-    read_from(len.saturating_sub(LOG_TAIL)).or_else(|| (len > LOG_TAIL).then(|| read_from(len.saturating_sub(LOG_SCAN))).flatten())
+    let tail = read_from(len.saturating_sub(LOG_TAIL));
+    if len > LOG_TAIL && tail.as_ref().is_none_or(|b| b.all == 0) {
+        return read_from(len.saturating_sub(LOG_SCAN)).or(tail);
+    }
+    tail
 }
 
 /// While checking a target behind features, report its own progress alongside
@@ -192,7 +197,9 @@ fn counts_of(text: &str) -> Option<Built> {
     main.building.clear();
     let line = after.split(['\r', '\n']).next()?;
     if line == "done" {
-        return (main.all > 0).then_some(main);
+        // An empty label clears the extra target. A zero total lets sync keep
+        // the root's last main count if the log no longer reaches that far.
+        return Some(main);
     }
     let label = line.split_once(" | ").map_or(line, |(label, _)| label);
     let label: String = label.chars().take(BUILDING_CHARS).collect();

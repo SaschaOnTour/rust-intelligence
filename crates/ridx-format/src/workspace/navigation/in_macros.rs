@@ -229,6 +229,11 @@ impl WorkspaceIndex {
         self.items_of_declarations(&self.reference_declarations(def))
     }
 
+    /// A query at a shared declaration names all the variants made from that token.
+    pub fn items_at_declaration<'a>(&'a self, def: &ResolvedDefinition<'a>) -> Items<'a> {
+        self.items_of_declarations(&self.declarations_of(def))
+    }
+
     fn items_of_declarations<'a>(&'a self, declared: &[ResolvedDefinition<'a>]) -> Items<'a> {
         let all: Vec<Meaning<'a>> = declared.iter().map(|def| self.meaning_of(def)).collect();
         Items { is_of_trait: extract_impl_trait(&all[0].path).is_none(), all, crates: declared.iter().filter_map(|def| def.reader_idx).collect() }

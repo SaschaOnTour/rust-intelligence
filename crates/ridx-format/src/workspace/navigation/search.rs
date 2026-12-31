@@ -296,7 +296,7 @@ impl WorkspaceIndex {
         let at_argument = || {
             matches!(def.kind, DefKind::Variant | DefKind::VariantCtor)
                 && line == def.start_line
-                && (def.start_col..def.end_col).contains(&col)
+                && (def.start_col..=def.end_col).contains(&col)
                 && def.reader_idx.is_some_and(|idx| self.target_file_id_for_reader(idx, file).is_some_and(|fid| Some(fid) == self.reader_find_file_id(idx, def.file)))
         };
         let declared = if rename || at_argument() { self.declarations_of(&def) } else { self.reference_declarations(&def) };

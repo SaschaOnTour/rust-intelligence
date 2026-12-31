@@ -47,8 +47,11 @@ impl Uses<'_> {
     fn is_itself(&self, found: &Result<ResolvedDefinition<'_>, LiveLocation>, conv: &mut PositionConverter) -> bool {
         match (found, self.target) {
             (Ok(def), Target::Indexed(target, places, items)) => {
+                // includeDeclaration can put the shared token of several variants in places.
+                // For those the selected items decide, even when the span is the same.
+                let by_place = items.is_none() || !matches!(target.kind, DefKind::Variant | DefKind::VariantCtor);
                 self.is_item(def, target)
-                    || !places.is_empty() && places.contains(&place_of(def, conv))
+                    || by_place && !places.is_empty() && places.contains(&place_of(def, conv))
                     || items.as_ref().is_some_and(|items| items.has_definition(self.texts.ws, def))
             }
             (Err(place), Target::New(new)) => *place == new.place || new.also.contains(place),

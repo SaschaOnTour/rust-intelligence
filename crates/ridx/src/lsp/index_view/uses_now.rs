@@ -72,7 +72,7 @@ pub(super) fn now<'m>(
     // It can be given to another item since.
     let is_other = |item: &Item<'_>| item.as_ref().map_or(true, |item| !ws.is_same_declaration(item, &def));
     let other = items.into_iter().find(|item| is_about_given && is_other(item));
-    let items = if found.is_rename() { ws.items_of_rename(&def) } else { ws.items_of_references(&def) };
+    let items = if found.is_rename() { ws.items_of_rename(&def) } else { texts.reference_items(&def, &asked.file, text, at) };
     let known = Target::Indexed(def, places, Some(items));
     let (target, former) = match other {
         Some(item) => (texts.target_of(item), Some(known)),

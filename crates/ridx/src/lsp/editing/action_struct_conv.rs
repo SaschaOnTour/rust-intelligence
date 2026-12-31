@@ -72,6 +72,7 @@ pub fn build_convert_to_tuple_struct(
     let first_cfg = super::action_struct_conv_fields::first_cfg_field(&fields.iter().map(|f| f.3.as_str()).collect::<Vec<_>>())?;
     let shape = (fields.len(), first_cfg);
     let private_fields = fields.iter().all(|f| f.0.is_empty());
+    let restricted = fields.iter().any(|f| f.0 != "pub");
     let field_index: HashMap<&str, usize> = fields.iter().enumerate().map(|(idx, (_, n, _, _))| (n.as_str(), idx)).collect();
     let mut indexed = None;
     let mut other_files = BTreeMap::new();
@@ -97,14 +98,14 @@ pub fn build_convert_to_tuple_struct(
         match (field_refs, struct_refs) {
             // Built, destructured or implemented elsewhere: those sites are rewritten too, or nothing is offered.
             (Some(FieldRefs { sites, other_files: files }), Some(refs)) => {
-                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields };
+                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
                 (other_files, doc_literals) = convert_outside(&at, files, &field_index, shape)?;
                 struct_sites = struct_ref_sites(&refs, file, doc_text, starts);
                 indexed = Some(sites);
             }
             // Without the fields' references only the module's text is rewritten: nothing elsewhere may need it.
             (None, Some(refs)) => {
-                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields };
+                let at = StructAt { file, doc: doc_text, starts, refs: &refs, module: (mod_lo, mod_hi), ws: Some(ws), private_fields, restricted };
                 if !convert_outside(&at, BTreeMap::new(), &field_index, shape).is_some_and(|(o, dl)| o.is_empty() && dl.is_empty()) {
                     return None;
                 }
@@ -227,7 +228,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         return None;
     }
     let (mod_lo, mod_hi) = item.enclosing_block.unwrap_or_else(|| enclosing_module_span(masked_doc, item.decl_start_byte));
-    if !is_isolated_leaf_module(&masked_doc[mod_lo..mod_hi], &item.name) {
+    if !is_isolated_leaf_module(&masked_doc[mod_lo..mod_hi], &item.name) || names_a_variant_too(&masked_doc[mod_lo..mod_hi], &item.name) {
         return None;
     }
 
@@ -240,6 +241,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
     let known_locals = collect_typed_locals(&masked_doc[mod_lo..mod_hi], &item.name);
     let mut raw_edits: Vec<(usize, usize, String)> = Vec::new();
 
+    let mut constructors = Vec::new();
     let named_defs: Vec<String> = fields.iter().enumerate().map(|(idx, f)| named_field_decl(idx, f)).collect();
     raw_edits.push((*open_delim_byte, *end_byte, format!(" {{ {} }}", named_defs.join(", "))));
 
@@ -262,14 +264,7 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
                     }
                     if k < mod_hi && mb[k] == b'(' {
                         let paren_end = skip_balanced(mb, k, b'(', b')')?;
-                        let mut named_init = convert_tuple_init_to_brace(&doc_text[k + 1..paren_end - 1], &masked_doc[k + 1..paren_end - 1], fields.len())?;
-                        // A brace literal in an `if`/`while`/`match`/`for` head needs parentheses to parse.
-                        let path_lo = super::action_struct_conv_named::cond_head::path_start(masked_doc, i);
-                        if let Some(p) = super::action_struct_conv_named::cond_head::paren_start(masked_doc, path_lo, paren_end) {
-                            raw_edits.push((p, p, "(".to_string()));
-                            named_init.push(')');
-                        }
-                        raw_edits.push((after_tf, paren_end, named_init));
+                        constructors.push((after_tf, k, paren_end));
                         i = paren_end;
                         continue;
                     } else if tok == item.name && is_bare_value_ctor_fn_ref(masked_doc, mod_lo, i, after_tf) {
@@ -319,6 +314,21 @@ pub fn build_convert_to_named_struct(doc_text: &str, masked_doc: &str, starts: &
         d += 1;
     }
 
+    // A constructor can enclose a field read, e.g. Self(self.0). Rewrite the read first.
+    let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(doc_text));
+    for (after_tf, k, end) in constructors {
+        let inside = |e: &(usize, usize, String)| k < e.0 && e.1 < end;
+        let nested: Vec<_> = raw_edits.iter().filter(|e| inside(e)).cloned().collect();
+        raw_edits.retain(|e| !inside(e));
+        let inner = splice(&doc_text[k + 1..end - 1], k + 1, &nested);
+        let inner_m = splice(&masked_doc[k + 1..end - 1], k + 1, &nested);
+        let mut named = convert_tuple_init_to_brace(&inner, &inner_m, fields.len())?;
+        if let Some(p) = super::action_struct_conv_named::cond_head::paren_start(&tree, k) {
+            raw_edits.push((p, p, "(".to_string()));
+            named.push(')');
+        }
+        raw_edits.push((after_tf, end, named));
+    }
     to_lsp_edits(doc_text, starts, raw_edits)
 }
 

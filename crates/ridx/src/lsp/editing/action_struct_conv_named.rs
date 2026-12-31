@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(super) mod cond_head;
+mod coverage;
 
 /// A file the conversion edits: the document itself or another one.
 struct Work {
@@ -37,8 +38,8 @@ struct Work {
     masked: String,
     starts: Vec<usize>,
     edits: Vec<RawEdit>,
-    /// `(path start, edit start, opening parenthesis)` of each `Name(..)` / `Self(..)` to rewrite.
-    ctors: Vec<(usize, usize, usize)>,
+    /// `(edit start, opening parenthesis)` of each `Name(..)` / `Self(..)` to rewrite.
+    ctors: Vec<(usize, usize)>,
 }
 
 impl Work {
@@ -171,7 +172,7 @@ pub fn build_convert_to_named_struct_indexed(
                 }
                 let k = p + 4 + m[p + 4..].len() - m[p + 4..].trim_start().len();
                 match mb.get(k) {
-                    Some(b'(') => w.ctors.push((p, p + 4, k)),
+                    Some(b'(') => w.ctors.push((p + 4, k)),
                     Some(b'{') => return None,
                     _ => {}
                 }
@@ -181,7 +182,7 @@ pub fn build_convert_to_named_struct_indexed(
         let (_, after_tf) = skip_optional_turbofish(src, m, name_end);
         let k = after_tf + m[after_tf..].len() - m[after_tf..].trim_start().len();
         match m.as_bytes().get(k) {
-            Some(b'(') => w.ctors.push((cond_head::path_start(m, b), after_tf, k)),
+            Some(b'(') => w.ctors.push((after_tf, k)),
             // `-> Name {` opens a body; elsewhere a brace after a tuple struct's name is no expression to rewrite.
             Some(b'{') if !follows_type_prefix(m, b) => return None,
             Some(b'{') => {}
@@ -190,6 +191,9 @@ pub fn build_convert_to_named_struct_indexed(
         }
     }
 
+    if !coverage::complete(masked_doc, item, &works[&doc_key], fields.len()) {
+        return None;
+    }
     let mut decl_text = String::new();
     let names: Vec<String> = fields.iter().enumerate().map(|(i, f)| named_field_decl(i, f)).collect();
     decl_text.push_str(&format!(" {{ {} }}", names.join(", ")));
@@ -203,7 +207,8 @@ pub fn build_convert_to_named_struct_indexed(
         w.ctors.dedup();
         let mut edits: Vec<RawEdit> = Vec::new();
         let mut accesses = std::mem::take(&mut w.edits);
-        for (path_lo, lo, k) in w.ctors.clone() {
+        let tree = std::cell::LazyCell::new(|| ridx_syntax::parse(&w.src));
+        for (lo, k) in w.ctors.clone() {
             let end = skip_balanced(w.masked.as_bytes(), k, b'(', b')')?;
             let (inner_lo, inner_hi) = (k + 1, end - 1);
             let nested: Vec<RawEdit> = accesses.iter().filter(|e| e.0 >= inner_lo && e.1 <= inner_hi).cloned().collect();
@@ -212,7 +217,7 @@ pub fn build_convert_to_named_struct_indexed(
             let inner_m = splice(&w.masked[inner_lo..inner_hi], inner_lo, &nested);
             let mut named = convert_tuple_init_to_brace(&inner, &inner_m, fields.len())?;
             // A brace literal in an `if`/`while`/`match`/`for` head needs parentheses to parse.
-            if let Some(p) = cond_head::paren_start(&w.masked, path_lo, end) {
+            if let Some(p) = cond_head::paren_start(&tree, k) {
                 edits.push((p, p, "(".to_string()));
                 named.push(')');
             }
@@ -238,6 +243,14 @@ pub(crate) fn convert_to_named(doc_text: &str, masked_doc: &str, starts: &[usize
     // A visible named field needs a doc comment where the crate denies `missing_docs`; a tuple field does not.
     if let ItemKindInfo::Adt { fields_kind: AdtFieldsKind::Tuple(raw), .. } = &item.kind {
         let fields = parse_tuple_fields_clean(raw)?;
+        let (line, col) = byte_to_line_col(doc_text, starts, item.name_byte);
+        if let Some(target) = ws.find_direct_references_at(file, line, col) {
+            let numbers: Vec<_> = (0..fields.len()).map(|i| i.to_string()).collect();
+            let names: Vec<_> = numbers.iter().map(String::as_str).collect();
+            if ws.macro_uses_fields(file, &target, &names) {
+                return None;
+            }
+        }
         // The same safety check must hold before either the indexed or the text-only conversion.
         if super::action_struct_conv_macro::uses_shape(masked_doc, &item.name, fields.len(), Some(ws), file) {
             return None;

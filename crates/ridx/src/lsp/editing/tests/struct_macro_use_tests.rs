@@ -15,11 +15,11 @@ use crate::overlay::OverlayManager;
 use ridx_format::writer::{IndexWriter, PlaceInMacro, RawDefinition, RawReference};
 use ridx_format::{DefKind, WorkspaceIndex, Written};
 
-fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
+fn offer(body: bool, field: &str, target_unit: &str, named: bool) -> bool {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("lib.rs");
     let path = file.to_str().unwrap();
-    let source = "pub struct S { pub x: u8 }\n";
+    let source = if named { "struct S(u8);\n" } else { "pub struct S { pub x: u8 }\n" };
     std::fs::write(path, source).unwrap();
     let other = tmp.path().join("test.rs");
     let code = if body { "macro_rules! read { ($p:expr) => { $p.x } }" } else { "#[derive(FromArgs)] struct Args;" };
@@ -27,6 +27,9 @@ fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
     let mut writer = IndexWriter::new("sample", "0.1.0");
     writer.set_unit_key("unit");
     for (id, name, full, kind) in [(1, "S", "sample::S", DefKind::Struct), (2, "x", "sample::S::x", DefKind::Field)] {
+        if named && name == "x" {
+            continue;
+        }
         let col = source.find(name).unwrap() as u32 + 1;
         writer.add_definition(RawDefinition {
             def_id: id,
@@ -55,7 +58,7 @@ fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
         target_file: Some(path.into()),
         target_unit: Some(target_unit.into()),
         target_line: 1,
-        target_col: source.find('x').unwrap() as u32 + 1,
+        target_col: source.find(if named { "u8" } else { "x" }).unwrap() as u32 + 1,
         kind: DefKind::Field,
         is_write: false,
         is_macro_expansion: !body,
@@ -72,7 +75,18 @@ fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
     let uri = format!("file://{path}");
     let mut ov = OverlayManager::new();
     ov.open_document(&uri, path, 1, source.to_string());
-    query_deferred_and_resolve(&uri, 0, 11, &ws, &ov).iter().any(|(title, _)| title == "Convert to tuple struct")
+    let title = if named { "Convert to named struct" } else { "Convert to tuple struct" };
+    query_deferred_and_resolve(&uri, 0, source.find('S').unwrap() as u32, &ws, &ov).iter().any(|(t, _)| t == title)
+}
+
+fn offers_tuple(body: bool, field: &str, target_unit: &str) -> bool {
+    offer(body, field, target_unit, false)
+}
+
+#[test]
+fn another_types_derive_reads_the_tuple_field() {
+    assert!(!offer(false, "sample::S::0", "unit", true));
+    assert!(offer(false, "sample::Other::0", "unit", true));
 }
 
 #[test]

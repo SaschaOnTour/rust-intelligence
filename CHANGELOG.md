@@ -10,6 +10,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- Converting a tuple struct now puts parentheses around a new literal in a condition, preserves field reads inside constructors and checks for uses in derives. An outside pattern no longer becomes a tuple pattern that needs access to private fields.
 - Struct conversions now check field names supplied by derives and by macro bodies in other targets. They also skip Serde remote mirrors. "Generate single field From" skips fields marked `#[from]`, where a derive supplies the conversion already.
 - "Inline into all callers" keeps the brace behind a body that ends with a line comment, and removes a private function under a `#[cfg]` when nothing names it anymore. It adds no second `&` to a reference to a list. It is not offered when another configuration declares the function again.
 - "Inline macro" adds no second pair of braces to an expansion that is a block.

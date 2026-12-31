@@ -37,6 +37,8 @@ pub(crate) struct StructAt<'a> {
     pub ws: Option<&'a ridx_format::WorkspaceIndex>,
     /// Whether every field is private to the struct's module.
     pub private_fields: bool,
+    /// A rest pattern can match from another module without seeing the private fields.
+    pub restricted: bool,
 }
 
 /// The literals and patterns of the struct to rewrite in the converted document outside its module, as
@@ -78,7 +80,11 @@ pub(crate) fn convert_outside(
             if aliases(&doc_masked, b) {
                 return None;
             }
-            doc_literals.extend(shape_sites(at.doc, &doc_masked, b));
+            let sites = shape_sites(at.doc, &doc_masked, b);
+            if at.restricted && !sites.is_empty() {
+                return None;
+            }
+            doc_literals.extend(sites);
             continue;
         }
         let canon = canon?;
@@ -91,7 +97,11 @@ pub(crate) fn convert_outside(
         if aliases(m, b) && !harmless_alias(at, &doc_masked, m, b) {
             return None;
         }
-        literals.entry(canon).or_default().extend(shape_sites(&of.src, m, b));
+        let sites = shape_sites(&of.src, m, b);
+        if at.restricted && !sites.is_empty() {
+            return None;
+        }
+        literals.entry(canon).or_default().extend(sites);
     }
     let mut out = BTreeMap::new();
     for (path, of) in files {

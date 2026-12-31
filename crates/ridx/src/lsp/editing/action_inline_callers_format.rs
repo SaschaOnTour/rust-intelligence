@@ -74,7 +74,10 @@ pub(crate) fn format_inlined_call(
             if let (true, Some(norm_ty)) = (arg_trimmed.contains('('), written.clone()) {
                 // A call argument: `let x: &T = &f();` keeps the temporary alive to the end of the block (`&*f()`
                 // would drop it at the `;`), and the written type coerces `&&T` to `&T`.
-                let borrow = if norm_ty.starts_with("&mut ") {
+                // One that is a reference already keeps it: `&&[a(), b()]` is no `&[T]`.
+                let borrow = if arg_trimmed.starts_with('&') {
+                    ""
+                } else if norm_ty.starts_with("&mut ") {
                     "&mut "
                 } else if norm_ty.starts_with('&') {
                     "&"

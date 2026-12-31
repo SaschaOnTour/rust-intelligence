@@ -116,6 +116,15 @@ pub fn build_inline_into_all_callers_workspace(
     // (for the `?` checks); the inlined block is left unannotated, `Self` being another type at an implementor's call.
     let in_trait_decl = matches!(item.enclosing, super::action_parse::EnclosingContext::TraitDecl { .. });
     let self_in_trait = in_trait_decl && ret_src.as_deref().is_some_and(|r| contains_word(r, "Self") && !type_generics.iter().any(|g| contains_word(r, g)));
+    // `Self` of `impl ServiceBuilder<Identity>` in the result: the type with its arguments left to the body.
+    let self_in_ret = match &item.enclosing {
+        super::action_parse::EnclosingContext::InherentImpl { self_ty, .. } | super::action_parse::EnclosingContext::TraitImpl { self_ty, .. }
+            if ret_src.as_deref().is_some_and(|r| contains_word(r, "Self")) && !impl_has_type_generics =>
+        {
+            Some(super::action_inline_callers_result::with_open_arguments(self_ty, self_type_name.as_ref()?)?)
+        }
+        _ => None,
+    };
     let effective_ret_ty = if let Some(r) = ret_src.as_deref() {
         if type_generics.iter().any(|g| contains_word(r, g)) {
             None
@@ -125,13 +134,13 @@ pub fn build_inline_into_all_callers_workspace(
             if impl_has_type_generics {
                 None
             } else {
-                Some(self_type_name.as_ref()?.clone())
+                Some(self_in_ret?)
             }
         } else if contains_word(r, "Self") {
             if impl_has_type_generics || r.contains("::") {
                 None
             } else {
-                self_type_name.as_ref().map(|ty_name| rewrite_self_type_to_name(r, &mask_comments_and_strings(r), ty_name))
+                self_in_ret.map(|ty_name| rewrite_self_type_to_name(r, &mask_comments_and_strings(r), &ty_name))
             }
         } else {
             // Named lifetimes are the callee's: the annotation keeps the type with them inferred (`Walker<I<'_>>`).
@@ -215,6 +224,10 @@ pub fn build_inline_into_all_callers_workspace(
     let body_transformed = if is_async { format!("async move {{ {body_transformed} }}") } else { body_transformed };
 
     let ws = ws?;
+    // Without the written result the calls in the last expression have to tell their type themselves.
+    if ret_src.is_some() && effective_ret_ty.is_none() && super::action_inline_callers_result::result_hangs_on_use(&body_transformed, ws) {
+        return None;
+    }
     let (decl_line, decl_col) = byte_to_line_col(doc_text, starts, item.name_byte);
     let refs_obj = ws.find_direct_references_at(file, decl_line, decl_col)?;
     if refs_obj.references.is_empty() {

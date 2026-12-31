@@ -50,6 +50,7 @@ mod action_inline_callers_members;
 mod action_inline_callers_params;
 mod action_inline_callers_qualify;
 mod action_inline_callers_recv;
+mod action_inline_callers_result;
 mod action_inline_callers_sites;
 pub mod action_inline_callers_transform;
 mod action_inline_callers_vis;

@@ -1,0 +1,60 @@
+/*
+ * rust-intelligence — Compiler-backed, mmap-indexed code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! The type of what a function gives, when its body stands in place of a call.
+
+use super::action_generics_sub::split_top_level_commas;
+use super::action_parse::mask_comments_and_strings;
+use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
+use ridx_format::{raw_names, DefKind, WorkspaceIndex, WorkspaceSymbol};
+
+/// `self_ty` as `name` with each argument left open: `Box<_>` for `Box<T, A>` has as many as that. None for one with a trait object, whose type only the
+/// annotation gives.
+pub(crate) fn with_open_arguments(self_ty: &str, name: &str) -> Option<String> {
+    let Some((_, arguments)) = self_ty.trim().strip_suffix('>').and_then(|ty| ty.split_once('<')) else { return Some(name.to_string()) };
+    if ["dyn", "impl", "fn"].iter().any(|word| has_keyword(arguments, word)) {
+        return None;
+    }
+    let parts = split_top_level_commas(arguments);
+    let open: Vec<&str> = parts.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).map(|part| if part.starts_with('\'') { "'_" } else { "_" }).collect();
+    Some(format!("{name}<{}>", open.join(", ")))
+}
+
+/// Whether the last expression of `body` calls a function whose result has a generic parameter that none of its arguments has: `wide<const N: usize>(a: &[u8])
+/// -> U<N>`. Its type comes from where the value goes.
+pub(crate) fn result_hangs_on_use(body: &str, ws: &WorkspaceIndex) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let mut depth = 0i32;
+    let last = masked.bytes().enumerate().filter(|&(_, b)| {
+        depth += i32::from(matches!(b, b'(' | b'[' | b'{')) - i32::from(matches!(b, b')' | b']' | b'}'));
+        b == b';' && depth == 0
+    });
+    let tail = last.last().map_or(0, |(at, _)| at + 1);
+    // The signature that the index has does not tell the generic parameters: those are read where the function is declared.
+    let is_open = |symbol: &WorkspaceSymbol<'_>| {
+        let Some(text) = std::fs::read_to_string(symbol.resolved_path()).ok() else { return false };
+        let from_line: Vec<&str> = text.lines().skip(symbol.span.start_line().saturating_sub(1) as usize).take(40).collect();
+        let text = mask_comments_and_strings(&from_line.join("\n"));
+        let Some(name) = raw_names::places(&text, symbol.name).next() else { return false };
+        let rest = text[name.end..].trim_start();
+        let Some(end) = rest.starts_with('<').then(|| skip_balanced(rest.as_bytes(), 0, b'<', b'>')).flatten() else { return false };
+        let (generics, rest) = rest.split_at(end);
+        let head = &rest[..rest.find(['{', ';']).unwrap_or(rest.len())];
+        let Some((arguments, result)) = head.rsplit_once("->") else { return false };
+        let names = split_top_level_commas(&generics[1..end - 1]);
+        let mut names = names.iter().map(|name| name.trim().trim_start_matches("const ").split(':').next().unwrap_or_default().trim());
+        names.any(|name| !name.is_empty() && !name.starts_with('\'') && contains_word(result, name) && !contains_word(arguments, name))
+    };
+    let calls = masked[tail..].match_indices('(').filter_map(|(at, _)| raw_names::token_at(&masked, tail + at)).map(|name| raw_names::of_token(&masked[name]).to_string());
+    calls.collect::<std::collections::BTreeSet<_>>().iter().any(|name| {
+        let named = ws.exact_symbols_by_name(name);
+        named.iter().filter(|symbol| matches!(symbol.kind, DefKind::Fn | DefKind::AssocFn)).any(is_open)
+    })
+}

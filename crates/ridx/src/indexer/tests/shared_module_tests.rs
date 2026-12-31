@@ -90,6 +90,19 @@ fn external_module_references_and_rename_follow_both_roots() {
 }
 
 #[test]
+fn external_module_from_a_closed_caller_that_shifted_on_disk() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a", "b"]) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let b = uri(&root.join("b"));
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"added":[{"name":"b","uri":b}],"removed":[]}}}));
+    let caller = root.join("a/src/lib.rs");
+    std::fs::write(&caller, format!("// new line\n{CALL}")).unwrap();
+    let refs = ask(&mut s, "references", &uri(&caller), 2, true);
+    assert_eq!(refs["result"].as_array().map(Vec::len), Some(3), "{refs}");
+}
+
+#[test]
 fn an_external_module_must_not_capture_another_roots_local_name() {
     let _lock = lock_indexer_test();
     let Some((_dir, root)) = packages(&["a", "b"]) else { return };

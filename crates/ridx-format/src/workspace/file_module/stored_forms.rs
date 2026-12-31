@@ -102,10 +102,21 @@ impl WorkspaceIndex {
         let root_rel = root_opt.filter(|_| in_root).and_then(relative_to);
         // A file outside the package that the package includes by `#[path = "../../shared/x.rs"]` is stored relative to the package
         // root with its `..` (`src/../../shared/x.rs`), found by the normalized form of that. Only a reader with such spellings looks.
-        let parents = root_opt
-            .filter(|root| !in_root && root.is_absolute() && self.unit_match.reader_has_special(reader_idx))
-            .and_then(|root| Some((Cow::Owned(relative_with_parents(p, root)?), root)));
+        let parents = root_opt.filter(|_| !in_root && self.unit_match.reader_has_special(reader_idx)).and_then(|root| {
+            let name = if root.is_absolute() { relative_with_parents(p, root)? } else { relative_with_parents(p, &ws_opt?.join(root))? };
+            Some((Cow::Owned(name), root))
+        });
         [ws_rel, root_rel, parents]
+    }
+
+    /// A client can also ask for the path relative to the workspace, outside the package.
+    pub(super) fn anchored_file_id(&self, reader: usize, file: &Path) -> Option<(u32, String)> {
+        if !self.unit_match.parent_files.get(file.file_name()?)?.contains(&reader) {
+            return None;
+        }
+        let path = self.workspace_root.as_ref()?.join(file);
+        let (id, stored) = self.lexical_file_id(reader, &path, false)?;
+        Some((id, stored.into_owned()))
     }
 
     /// The readers of the workspace packages that store the absolute `p` by a `..` spelling out of their own directory, found by a
@@ -174,6 +185,7 @@ impl WorkspaceIndex {
         let stored = Path::new(reader.get_file(fid));
         if stored.components().any(|c| c == Component::ParentDir) {
             let stored_abs = base.filter(|_| stored.is_relative()).map_or_else(|| stored.to_path_buf(), |b| b.join(stored));
+            let stored_abs = if stored_abs.is_relative() { self.workspace_root.as_ref()?.join(stored_abs) } else { stored_abs };
             // Not on disk is a missing path; any other failure to resolve `p` (a directory it may not read) proves
             // nothing (review of PR #22, round 7).
             let missing = || std::fs::symlink_metadata(p).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory));

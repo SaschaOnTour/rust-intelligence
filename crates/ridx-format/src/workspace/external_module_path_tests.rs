@@ -81,6 +81,23 @@ fn fixture() -> (tempfile::TempDir, Fixture) {
 }
 
 #[test]
+fn external_module_path_from_working_folder_and_relative_reader_root() {
+    let (_dir, Fixture { mut ws, base }) = fixture();
+    let absolute = base.join("ws/shared/x.rs");
+    let fid = ws.readers[0].find_file_id(STORED).unwrap();
+    for relative in [false, true] {
+        if relative {
+            ws.source_roots[0] = Some("a".into());
+        }
+        for file in [absolute.to_str().unwrap(), "shared/x.rs"] {
+            assert_eq!(ws.target_file_id_for_reader(0, file), Some(fid), "{file}, relative root: {relative}");
+            assert_eq!(ws.resolved_reader_file_ids(file), vec![(0, fid)]);
+            assert_eq!(ws.find_references_at(file, 1, 2).unwrap().references.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn external_module_path() {
     let (_dir, Fixture { ws, base }) = fixture();
     let canonical = base.join("ws/shared/x.rs");
@@ -183,6 +200,7 @@ fn parent_spellings_of_a_file_inside_another_package_are_all_readers() {
     assert_eq!(ws.reader_indices_for_file(file), vec![0, 1, 3]);
     assert_eq!(readers_of(ws.resolved_reader_file_ids(file)), vec![0, 1, 3]);
     assert_eq!(readers_of(union_of_queries(&ws, file)), vec![0, 1, 3]);
+    assert_eq!(readers_of(ws.resolved_reader_file_ids("a/src/util.rs")), vec![0, 1, 3]);
     // Another file of `a` is only `a`'s.
     assert_eq!(ws.reader_indices_for_file(base.join("ws/a/src/lib.rs").to_str().unwrap()), vec![0]);
 }

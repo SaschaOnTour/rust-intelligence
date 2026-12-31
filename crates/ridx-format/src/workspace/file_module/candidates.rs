@@ -109,6 +109,9 @@ impl WorkspaceIndex {
         if let Some(fid) = self.reader_find_file_id(reader_idx, file) {
             return Some(fid);
         }
+        if let Some((id, _)) = self.anchored_file_id(reader_idx, p) {
+            return Some(id);
+        }
         let roots = [self.workspace_root.as_deref(), root_opt];
         for anchor in roots.into_iter().flatten() {
             let joined = anchor.join(p);
@@ -178,6 +181,9 @@ impl WorkspaceIndex {
         // anchors to a stored file is not resolved.
         if stored(file) {
             return Some(std::borrow::Cow::Borrowed(file));
+        }
+        if let Some((_, name)) = self.anchored_file_id(reader_idx, p) {
+            return Some(std::borrow::Cow::Owned(name));
         }
         let roots = [self.workspace_root.as_deref(), root_opt];
         for anchor in roots.into_iter().flatten() {

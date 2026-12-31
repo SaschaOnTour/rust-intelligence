@@ -128,11 +128,17 @@ impl WorkspaceIndex {
             None
         };
         // 1b. A package that includes the file from outside its directory by `..` stores it under that spelling.
-        if p_is_abs {
-            let mut found: std::collections::BTreeSet<usize> = std::iter::once(p).chain(canon_p_opt.as_deref()).flat_map(|q| self.parent_spelling_readers(q)).collect();
+        if let Some(absolute) = abs_any {
+            let mut found: std::collections::BTreeSet<usize> = self.parent_spelling_readers(absolute).into_iter().collect();
+            if let Some(real) = canon_p_opt.as_deref().filter(|&p| p != absolute) {
+                found.extend(self.parent_spelling_readers(real));
+            }
             if !found.is_empty() {
                 // Another unit may store the same file literally (step 3): the `..` spelling does not hide it.
                 found.extend(self.readers_storing(file_path));
+                if let Some(absolute) = abs_p.as_deref().and_then(Path::to_str) {
+                    found.extend(self.readers_storing(absolute));
+                }
                 found.extend(canon_p_opt.as_deref().and_then(Path::to_str).filter(|&cs| cs != file_path).into_iter().flat_map(|cs| self.readers_storing(cs)));
                 return found.into_iter().collect();
             }

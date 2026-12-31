@@ -6,6 +6,8 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 ### Fixed
 
+- "Inline macro" is not offered for a call with doc comments, because the expansion lost them. It and "Inline into all callers" write a block without parentheses where a value stands, as in `let n = { … };`.
+- "Inline into all callers" is not offered for a call such as `Joined::<I, A>::new(source)` when only the call tells the types, nor for a body that builds a tuple struct with a private field when a call is in another module.
 - "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.
 - "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expandMacro` had the same mistakes.
 - "Replace qualified path with use" leaves `$crate::Name` in macros alone. It is not offered when a `cfg` decides about every place of the path, because the new `use` would be there without that feature too.

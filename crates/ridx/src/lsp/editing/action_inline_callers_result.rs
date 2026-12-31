@@ -15,6 +15,13 @@ use super::action_parse::mask_comments_and_strings;
 use super::action_parse_items::{contains_word, has_keyword, skip_balanced};
 use ridx_format::{raw_names, DefKind, WorkspaceIndex, WorkspaceSymbol};
 
+/// Whether the code before the byte `at` takes a value, so that a block stands there without parentheses: `let a = { … };`, `f({ … })`. At the start of a
+/// statement and behind `=>` a block would end there.
+pub(crate) fn is_value_place(masked: &str, at: usize) -> bool {
+    let before = masked[..at].trim_end();
+    before.ends_with(['(', '[', ',']) || before.strip_suffix('=').is_some_and(|rest| !rest.ends_with(['=', '!', '<', '>']))
+}
+
 /// `self_ty` as `name` with each argument left open: `Box<_>` for `Box<T, A>` has as many as that. None for one with a trait object, whose type only the
 /// annotation gives.
 pub(crate) fn with_open_arguments(self_ty: &str, name: &str) -> Option<String> {

@@ -126,6 +126,13 @@ impl WorkspaceIndex {
         } else {
             None
         };
+        // 1b. A package that includes the file from outside its directory by `..` stores it under that spelling.
+        if p_is_abs {
+            let found: std::collections::BTreeSet<usize> = std::iter::once(p).chain(canon_p_opt.as_deref()).flat_map(|q| self.parent_spelling_readers(q)).collect();
+            if !found.is_empty() {
+                return found.into_iter().collect();
+            }
+        }
 
         let abs_str = abs_p.as_deref().and_then(|ap| ap.to_str());
 

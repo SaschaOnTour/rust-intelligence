@@ -14,8 +14,9 @@
 use super::{fast_path_starts_with, is_clean_posix_bytes};
 use crate::paths::{canonicalize_cached, normalize_path, resolve_cached};
 use crate::workspace::WorkspaceIndex;
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 impl WorkspaceIndex {
     /// `top`, the readers whose source root holds `file_path`, unless none of them compiles it while workspace crates
@@ -58,6 +59,8 @@ impl WorkspaceIndex {
         } else {
             candidates.extend(0..self.readers.len());
         }
+        // A package that reaches the file by `..` out of its own directory stores it so: the form relative to its root.
+        candidates.extend(std::iter::once(abs).chain(canonical()).flat_map(|q| self.parent_spelling_readers(q)));
         candidates.sort_unstable();
         candidates.dedup();
         // Each one confirmed by spelling, never resolving paths of other packages (`lexical_file_id`).
@@ -84,7 +87,7 @@ impl WorkspaceIndex {
     /// (`crates/core/src/../../../src/api/client.rs`), so for it a file anywhere under the workspace root is tried in that
     /// form as well: a crate that takes all of the root package's `src/` that way had no go to definition in those files.
     /// A dependency stores its paths relative to its own package, where that form would name another file.
-    fn stored_forms_of_absolute<'p, 's>(&'s self, reader_idx: usize, p: &'p Path, p_clean: bool) -> [Option<(&'p str, &'s Path)>; 2] {
+    fn stored_forms_of_absolute<'p, 's>(&'s self, reader_idx: usize, p: &'p Path, p_clean: bool) -> [Option<(Cow<'p, str>, &'s Path)>; 3] {
         let root_opt = self.reader_root(reader_idx);
         let ws_opt = self.workspace_root.as_deref();
         let in_root = match (root_opt, ws_opt) {
@@ -94,10 +97,24 @@ impl WorkspaceIndex {
             (None, Some(ws)) => fast_path_starts_with(p, p_clean, ws),
             (None, None) => true,
         };
-        let relative_to = |base: &'s Path| p.strip_prefix(base).ok().and_then(|r| r.to_str()).map(|s| (s, base));
+        let relative_to = |base: &'s Path| p.strip_prefix(base).ok().and_then(|r| r.to_str()).map(|s| (Cow::Borrowed(s), base));
         let ws_rel = ws_opt.filter(|_| in_root || !self.is_reader_dependency(reader_idx)).and_then(relative_to);
         let root_rel = root_opt.filter(|_| in_root).and_then(relative_to);
-        [ws_rel, root_rel]
+        // A file outside the package that the package includes by `#[path = "../../shared/x.rs"]` is stored relative to the package
+        // root with its `..` (`src/../../shared/x.rs`), found by the normalized form of that. Only a reader with such spellings looks.
+        let has_parents = !self.unit_match.is_valid_for_readers(&self.readers) || self.unit_match.reader_has_special(reader_idx);
+        let parents = root_opt.filter(|root| !in_root && has_parents && root.is_absolute()).and_then(|root| Some((Cow::Owned(relative_with_parents(p, root)?), root)));
+        [ws_rel, root_rel, parents]
+    }
+
+    /// The readers of the workspace packages that store the absolute `p` by a `..` spelling out of their own directory, found by a
+    /// table lookup per reader that has such spellings, never by a scan of the files of a reader.
+    pub(in crate::workspace) fn parent_spelling_readers(&self, p: &Path) -> Vec<usize> {
+        if !p.is_absolute() || !self.unit_match.is_valid_for_readers(&self.readers) {
+            return Vec::new();
+        }
+        let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
+        (0..self.readers.len()).filter(|&i| self.unit_match.reader_has_special(i) && !self.is_reader_dependency(i) && self.lexical_file_id(i, p, p_clean).is_some()).collect()
     }
 
     /// The file id of the absolute `p` in the file table of the reader at `reader_idx`, and the spelling that found it:
@@ -107,10 +124,10 @@ impl WorkspaceIndex {
     /// spelling that does not resolve at all (a directory on the way gone) is no proof; only a `p` not on disk (a buffer
     /// never saved) is compared by its lexical reading (reviews of PR #22). Resolutions are remembered, so the check
     /// costs no file system call after the first.
-    pub(crate) fn lexical_file_id<'p>(&self, reader_idx: usize, p: &'p Path, p_clean: bool) -> Option<(u32, &'p str)> {
+    pub(crate) fn lexical_file_id<'p>(&self, reader_idx: usize, p: &'p Path, p_clean: bool) -> Option<(u32, Cow<'p, str>)> {
         let (reader, file) = (self.readers.get(reader_idx)?, p.to_str()?);
-        let mut forms = std::iter::once((file, None)).chain(self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().map(|(s, base)| (s, Some(base))));
-        let (fid, spelling, base) = forms.find_map(|(s, base)| self.reader_find_file_id(reader_idx, s).map(|fid| (fid, s, base)))?;
+        let mut forms = std::iter::once((Cow::Borrowed(file), None)).chain(self.stored_forms_of_absolute(reader_idx, p, p_clean).into_iter().flatten().map(|(s, base)| (s, Some(base))));
+        let (fid, spelling, base) = forms.find_map(|(s, base)| self.reader_find_file_id(reader_idx, &s).map(|fid| (fid, s, base)))?;
         let stored = Path::new(reader.get_file(fid));
         if stored.components().any(|c| c == Component::ParentDir) {
             let stored_abs = base.filter(|_| stored.is_relative()).map_or_else(|| stored.to_path_buf(), |b| b.join(stored));
@@ -127,4 +144,19 @@ impl WorkspaceIndex {
         }
         Some((fid, spelling))
     }
+}
+
+/// `p` from `root`, both absolute: the `..` to leave the part of `root` that `p` is not under, then the rest of `p`. Only plain
+/// names are followed; a `.` or `..` in either path gives none.
+fn relative_with_parents(p: &Path, root: &Path) -> Option<String> {
+    let (p_parts, root_parts): (Vec<_>, Vec<_>) = (p.components().collect(), root.components().collect());
+    let common = p_parts.iter().zip(&root_parts).take_while(|(a, b)| a == b).count();
+    let plain = |parts: &[Component]| parts.iter().all(|c| matches!(c, Component::Normal(_)));
+    if common == 0 || !plain(&p_parts[common..]) || !plain(&root_parts[common..]) {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    root_parts[common..].iter().for_each(|_| out.push(".."));
+    p_parts[common..].iter().for_each(|c| out.push(c));
+    out.to_str().map(str::to_string)
 }

@@ -21,7 +21,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// Writes a shard whose file table holds `files`, each with one function at `(line, 1..10)`.
-fn write_shard(dir: &Path, crate_name: &str, files: &[(&str, &str, u32)]) -> PathBuf {
+pub(super) fn write_shard(dir: &Path, crate_name: &str, files: &[(&str, &str, u32)]) -> PathBuf {
     let path = dir.join(format!("{crate_name}.ridx"));
     let mut writer = IndexWriter::new(crate_name, "0.1.0");
     for (i, (file, item, line)) in files.iter().enumerate() {
@@ -46,7 +46,7 @@ fn write_shard(dir: &Path, crate_name: &str, files: &[(&str, &str, u32)]) -> Pat
 }
 
 /// A workspace of `shards`: (shard path, source root, is_dependency), rooted at `ws_root`.
-fn workspace(shards: &[(PathBuf, Option<&str>, bool)], ws_root: &str) -> WorkspaceIndex {
+pub(super) fn workspace(shards: &[(PathBuf, Option<&str>, bool)], ws_root: &str) -> WorkspaceIndex {
     let readers: Vec<_> = shards.iter().map(|(p, _, _)| crate::reader::IndexReader::open(p).unwrap()).collect();
     let n = readers.len();
     let unit_keys: Vec<Option<String>> = (0..n).map(|i| Some(format!("unit{i}"))).collect();

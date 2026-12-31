@@ -1,0 +1,131 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! A library module declared `#[path = "../../shared/x.rs"]` lies outside its package. The shard stores it as rustc spells it
+//! relative to the package, `src/../../shared/x.rs`, and a client asks by the canonical absolute path `<ws>/shared/x.rs`.
+
+use super::file_id_routing_tests::{workspace, write_shard};
+use super::WorkspaceIndex;
+use crate::writer::{IndexWriter, RawReference};
+use crate::{DefKind, RawDefinition};
+use std::path::{Path, PathBuf};
+
+const STORED: &str = "src/../../shared/x.rs";
+
+/// Package `a`: `take` defined in the outside module, called from `src/lib.rs` line 3.
+fn write_package_a(dir: &Path) -> PathBuf {
+    let mut writer = IndexWriter::new("a", "0.1.0");
+    writer.add_definition(RawDefinition {
+        def_id: 1,
+        kind: DefKind::Fn,
+        visibility: 1,
+        is_macro_expansion: false,
+        name: "take".into(),
+        path: "a::x::take".into(),
+        signature: None,
+        file: STORED.into(),
+        start_line: 1,
+        start_col: 1,
+        end_line: 1,
+        end_col: 10,
+    });
+    writer.add_reference(RawReference {
+        file: "src/lib.rs".into(),
+        start_line: 3,
+        start_col: 8,
+        end_line: 3,
+        end_col: 12,
+        target_def_id: Some(1),
+        target_path: "a::x::take".into(),
+        target_file: Some(STORED.into()),
+        target_unit: None,
+        target_line: 1,
+        target_col: 1,
+        kind: DefKind::Fn,
+        is_write: false,
+        is_macro_expansion: false,
+    });
+    let path = dir.join("a.ridx");
+    writer.write_to(&mut std::fs::File::create(&path).unwrap()).unwrap();
+    path
+}
+
+struct Fixture {
+    ws: WorkspaceIndex,
+    base: PathBuf,
+}
+
+fn fixture() -> (tempfile::TempDir, Fixture) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for d in ["ws/a/src", "ws/b/src", "ws/shared", "shards"] {
+        std::fs::create_dir_all(base.join(d)).unwrap();
+    }
+    for f in ["ws/a/src/lib.rs", "ws/b/src/lib.rs", "ws/shared/x.rs", "ws/shared/y.rs", "ws/shared/unrelated.rs"] {
+        std::fs::write(base.join(f), "").unwrap();
+    }
+    let shards = base.join("shards");
+    let a = write_package_a(&shards);
+    // Package `b` reaches another file of `shared` the same way: its `../shared/y.rs` is not the file of `a`.
+    let b = write_shard(&shards, "b", &[("src/../../shared/y.rs", "other", 1), ("src/lib.rs", "b_item", 1)]);
+    let (ws_root, a_root, b_root) = (base.join("ws"), base.join("ws/a"), base.join("ws/b"));
+    let ws = workspace(&[(a, a_root.to_str(), false), (b, b_root.to_str(), false)], ws_root.to_str().unwrap());
+    (dir, Fixture { ws, base })
+}
+
+#[cfg(unix)]
+#[test]
+fn external_module_path() {
+    let (_dir, Fixture { ws, base }) = fixture();
+    let canonical = base.join("ws/shared/x.rs");
+    let canonical = canonical.to_str().unwrap();
+    let fid = ws.readers[0].find_file_id(STORED).expect("the stored spelling");
+
+    // Asking by the stored spelling relative to the package works, as before.
+    let by_spelling = base.join("ws/a").join(STORED);
+    assert_eq!(ws.resolved_reader_file_ids(by_spelling.to_str().unwrap()), vec![(0, fid)], "the package-relative spelling");
+
+    // And so does the canonical absolute path: exactly the owning reader and file id.
+    assert_eq!(ws.reader_indices_for_file(canonical), vec![0]);
+    assert_eq!(ws.target_file_id_for_reader(0, canonical), Some(fid));
+    assert_eq!(ws.target_file_id_for_reader(1, canonical), None, "another package's `../shared` is another file");
+    assert_eq!(ws.resolved_reader_file_ids(canonical), vec![(0, fid)]);
+
+    // The definition and the references found from that path.
+    assert_eq!(ws.find_definition_at(canonical, 1, 2).map(|d| d.name), Some("take"));
+    let refs = ws.find_references_at(canonical, 1, 2).expect("references of take");
+    assert_eq!(refs.target_symbol, "take");
+    let at: Vec<_> = refs.references.iter().map(|r| (r.span.file_id(), r.span.start_line())).collect();
+    assert_eq!(at.len(), 1, "the call in src/lib.rs: {at:?}");
+    assert_eq!(at[0].1, 3);
+
+    // The other package's file, and files no package includes, are not matched.
+    let y = base.join("ws/shared/y.rs");
+    assert_eq!(ws.reader_indices_for_file(y.to_str().unwrap()), vec![1]);
+    for unrelated in ["ws/shared/unrelated.rs", "ws/shared/missing.rs", "ws/a/src/lib.rs"] {
+        let file = base.join(unrelated);
+        let want: Vec<usize> = if unrelated == "ws/a/src/lib.rs" { vec![0] } else { Vec::new() };
+        let got: Vec<usize> = ws.resolved_reader_file_ids(file.to_str().unwrap()).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(got.len(), want.len(), "{unrelated}: {got:?}");
+        assert_eq!(ws.find_definition_at(file.to_str().unwrap(), 1, 2).map(|d| d.name), None, "{unrelated}");
+    }
+}
+
+/// A link on the path: the canonical name is the target's, and a spelling `..` through a link is another file.
+#[cfg(unix)]
+#[test]
+fn external_module_path_through_a_symlinked_directory() {
+    let (_dir, Fixture { ws, base }) = fixture();
+    let link = base.join("ws/shared_link");
+    std::os::unix::fs::symlink(base.join("ws/shared"), &link).unwrap();
+    let fid = ws.readers[0].find_file_id(STORED).unwrap();
+    let through_link = link.join("x.rs");
+    assert_eq!(ws.resolved_reader_file_ids(through_link.to_str().unwrap()), vec![(0, fid)], "a client's name through the link");
+}

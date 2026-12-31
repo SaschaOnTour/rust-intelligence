@@ -57,6 +57,8 @@ mod cursor_path_tests;
 #[cfg(test)]
 mod definition_at_tests;
 #[cfg(test)]
+mod external_module_path_tests;
+#[cfg(test)]
 mod file_id_routing_tests;
 #[cfg(test)]
 mod file_module_tests;

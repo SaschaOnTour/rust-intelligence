@@ -26,6 +26,10 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bo
     let body = &masked_doc[*open..*close];
     // `line!()` and the like tell the place where they are written.
     let tells_its_place = |name: &str| matches!(name, "line" | "column" | "module_path");
+    // `macro_rules! vec { … }` in the file: which one a call means depends on where it stands.
+    let is_declared = |name: &str| {
+        raw_names::places(masked_doc, name).any(|place| masked_doc[..place.start].trim_end().strip_suffix('!').is_some_and(|before| before.trim_end().ends_with("macro_rules")))
+    };
     generics_src.trim().is_empty()
         && where_src.trim().is_empty()
         && !contains_word(params_src, "self")
@@ -35,8 +39,9 @@ pub(crate) fn is_plain_function(item: &ParsedCursorItem, masked_doc: &str) -> bo
         && ![params_src.as_str(), result, body].iter().any(|code| contains_word(code, "Self"))
         && tokens(body).into_iter().all(|(start, end)| {
             let name = raw_names::of_token(&body[start..end]);
-            let is_macro = body[end..].starts_with('!') && !body[end..].starts_with("!=");
-            !is_macro || STD_MACROS.contains(&name) && !body[..start].ends_with("::") && !tells_its_place(name)
+            let rest = body[end..].trim_start();
+            let is_macro = rest.starts_with('!') && !rest.starts_with("!=");
+            !is_macro || STD_MACROS.contains(&name) && !body[..start].trim_end().ends_with("::") && !tells_its_place(name) && !is_declared(name)
         })
 }
 

@@ -79,6 +79,9 @@ impl S {
 fn generic<T: Copy>(a: T) -> T { a }
 fn borrows(a: &[u8]) -> &[u8] { &a[1..] }
 fn by_macro(a: u8) -> u8 { own!(a) }
+fn spaced(a: u8) -> u8 { own !(a) }
+macro_rules! matches { ($e:expr) => { $e } }
+fn shadowed(a: u8) -> u8 { matches!(a) }
 fn here() -> u32 { line!() }
 fn early(a: u8) -> Option<u8> { if a > 1 { return None; } Some(a) }
 fn noted(a: u8) -> u8 {
@@ -87,7 +90,7 @@ fn noted(a: u8) -> u8 {
 fn listed(a: u8) -> usize { vec![a].len() }
 pub fn all(v: &[u8]) -> (u8, usize, u8, u32) {
     let n = noted(early(1).unwrap_or(2));
-    (generic(n), borrows(v).len() + listed(3), by_macro(4), here())
+    (generic(n), borrows(v).len() + listed(3), by_macro(4) + spaced(5) + shadowed(6), here())
 }
 #[cfg(not(any()))]
 pub mod gated {
@@ -101,7 +104,7 @@ pub mod gated {
 fn only_a_plain_function_is_inlined() {
     let _lock = lock_indexer_test();
     let Some(mut e) = Edited::with("plain_functions", PLAIN) else { return };
-    for name in ["method", "make", "generic", "borrows", "by_macro", "here"] {
+    for name in ["method", "make", "generic", "borrows", "by_macro", "spaced", "shadowed", "here"] {
         assert_eq!(all_inlined(&mut e, &format!("fn |{name}")), None, "{name}");
     }
     for name in ["count", "early", "noted", "listed", "only"] {

@@ -400,6 +400,9 @@ does the same. The variable works for every command.
   `target/ridx_cargo/<id>/ridx-kept/`: the files the build scripts wrote, and the libraries. A workspace has an index
   for each set of features and other build options. The generated files stay for all of them, and the libraries for the
   two built last. **available**, and the copies are kept since 0.5.2
+  Checks for targets with `required-features` use the same uncached wrapper mode as the main check.
+  Downloaded sources remain available offline. Separate feature groups can compile the same dependencies
+  more than once. A new worktree can reuse dependency index shards but still runs the compiler. **next release**
 - `RIDX_CARGO` names the Cargo to run in place of the `cargo` in `PATH`, for the index and for the check of saved files.
   `CARGO` is not read: Cargo sets it for all that it starts, to the program of one toolchain, and the index needs the
   toolchain of `ridx-driver`. **available since 0.6.0**

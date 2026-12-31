@@ -109,17 +109,18 @@ fn redirected_cargo_keeps_the_target_without_terminal_progress() {
 }
 
 #[test]
-fn redirected_mitts_finishes_only_after_the_retry() {
+fn redirected_mitts_reports_the_failure_without_a_cached_pass() {
     if find_driver_binary().is_none() || Command::new("mitts").arg("--version").output().is_err() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("app");
     project(&root);
-    // A syntax error leaves no shard. Mitts has to try the target again without the cache.
+    // A syntax error leaves no shard. A second check would fail in the same way.
     fs::write(root.join("tests/behind.rs"), "fn broken( {\n").unwrap();
     let log = redirected(dir.path(), "mitts");
     let (checks, rest) = log.split_once("Extra check    : done").unwrap_or_else(|| panic!("{log}"));
-    assert_eq!(checks.matches("1/1 app test behind").count(), 2, "{log}");
+    assert_eq!(checks.matches("1/1 app test behind").count(), 1, "{log}");
+    assert!(checks.contains("check of required-feature targets failed"), "{log}");
     assert!(!rest.contains("Extra check"), "{log}");
 }

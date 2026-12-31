@@ -15,6 +15,7 @@ use super::alternatives::{now, In};
 use super::found::starts;
 use super::givers::place_in;
 use super::moved_modules::{Lines, Names};
+use super::places::Place;
 use super::typed::{file_of, is_item, name_of, Texts};
 use super::uses::is_external;
 use super::{byte_at, byte_of_place, edited, Asked, IndexView, World};
@@ -52,8 +53,9 @@ impl IndexView {
             let texts_of: Vec<(&String, String)> = known.iter().chain(&own).map(|file| (*file, now(file, world))).collect();
             let open = edited(world.mr, world.ov);
             let texts = Texts { ws, now: world.ov, files: &open };
-            // Each name with the modules between the root and what it stands for, when the text tells them.
-            let items = |file: &str, text: &str| -> Vec<(In, Option<Vec<String>>)> {
+            // Each name with the modules between the root and what it stands for, when the text tells them. `is_asked`: the places to look at. To find out what
+            // stands at one place can take as long as reading the crate again.
+            let items = |file: &str, text: &str, is_asked: &dyn Fn(Place) -> bool| -> Vec<(In, Option<Vec<String>>)> {
                 let having: Vec<usize> = ws.resolved_reader_file_ids(file).into_iter().map(|(unit, _)| unit).collect();
                 let of_others = |at: usize| match texts.item_there((file, text, at), true)? {
                     // Those that a program declares outside of the files that both have.
@@ -68,15 +70,27 @@ impl IndexView {
                         is_own.then(|| texts.text_now(&name_of(&place.file)).filter(|_| is_of_root).map(|text| modules_around(&text, byte_of_place(&text, &place))))
                     }
                 };
-                raw_names::places(text, name).filter_map(|place| Some(((file.to_string(), place_in(text, place.start)), of_others(place.start)?))).collect()
+                let places = raw_names::places(text, name).map(|place| (place_in(text, place.start), place.start));
+                let asked = places.filter(|&(place, _)| is_asked(place));
+                asked.filter_map(|(place, at)| Some(((file.to_string(), place), of_others(at)?))).collect()
             };
-            let all: Vec<(In, Option<Vec<String>>)> = texts_of.iter().flat_map(|(file, text)| items(file, text)).collect();
-            let (of_program, in_common): (Vec<_>, Vec<_>) = all.into_iter().partition(|((file, _), _)| own.contains(&file));
+            // What the program has of its own counts only when a file of others has the name where it does not change: a test can have it a hundred times.
+            let in_common = |is_asked: &dyn Fn(&str, Place) -> bool| -> Vec<(In, Option<Vec<String>>)> {
+                let common = texts_of.iter().filter(|(file, _)| !own.contains(file));
+                common.flat_map(|(file, text)| items(file, text, &|at| is_asked(file, at))).collect()
+            };
             // `crate::setup` is the one in the root, and none of a module there.
             let can_be = |one: &Option<Vec<String>>, other: &Option<Vec<String>>| one.as_ref().zip(other.as_ref()).is_none_or(|(one, other)| one == other);
-            let is_changed =
-                |((file, at), path): &(In, Option<Vec<String>>)| is_renamed(file, *at) || of_program.iter().any(|((file, at), own)| can_be(path, own) && is_renamed(file, *at));
-            if let Some(((file, at), _)) = in_common.iter().find(|name| is_changed(name)) {
+            let mut changed = in_common(&|file, at| is_renamed(file, at));
+            if changed.is_empty() {
+                changed = in_common(&|file, at| !is_renamed(file, at));
+                if !changed.is_empty() {
+                    let of_program = texts_of.iter().filter(|(file, _)| own.contains(file));
+                    let of_program: Vec<_> = of_program.flat_map(|(file, text)| items(file, text, &|at| is_renamed(file, at))).collect();
+                    changed.retain(|(_, path)| of_program.iter().any(|(_, own)| can_be(path, own)));
+                }
+            }
+            if let Some(((file, at), _)) = changed.first() {
                 let root = name_of(root);
                 return Err(LspError::request_failed(format!(
                     "Cannot rename `{name}`: {root} compiles {file} too, and has no index that tells what the one in line {} is there",

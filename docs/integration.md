@@ -35,6 +35,9 @@ configured for rust-analyzer can start it unchanged.
   being built (`shop 464/747 (darling, signatory, …)`), and the report has a `percentage` over all the roots
   being indexed. There is no count before Cargo starts building, on the fast path, or with Mitts as the builder.
   **available since 0.3.23**
+  When a target needs `required-features`, the extra check reports the package, the target and Cargo's
+  progress for that check (`extra 1/2 shop test api: 3/8 serde`). The percentage still belongs to
+  the main check. **available since 0.7.2**
   To tell a loaded index from a failed run, per folder, ask `ridx/status` (§7) after `end`: each root's
   `generation` changes when a new index loads, and `error` says why its last run failed. **available since
   0.3.9** (there `error` names only the log; the last error line of the run's output in it: **available since 0.3.10**).
@@ -107,6 +110,10 @@ The index is built by the compiler from the files on disk. For text that is open
 **Call hierarchy (since 0.7.0).** Incoming and outgoing calls include direct calls and uses of a function or method as a value, such as `map(name)`, `let f = name;` and `T::go`. The range points to the function name, including inside a closure. An import alone does not count.
 
 When you ask about a method in a particular `impl Draw for Circle`, references and incoming calls include both `c.draw()` and `Draw::draw(c)` when the receiver is known to be a `Circle`. Calls through `dyn Draw` or a type parameter bounded by `Draw` belong to the trait method. With `includeDeclaration`, references also include the method declaration in that impl.
+
+When one macro argument declares variants in several enums, references at a use such as `Tag::Alpha` belong
+to that enum alone. Asking at the argument itself finds the uses of all the variants it declares. A rename
+from either place changes them together. **available since 0.7.2**
 
 For files that were saved, these requests go by the files on disk: the server compares them with the index by
 their time and length and reads the ones that changed. So the client need not open them, and need not wait until

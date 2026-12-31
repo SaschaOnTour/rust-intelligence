@@ -257,6 +257,41 @@ impl WorkspaceIndex {
     /// gen as other; other()`): which of them the name means is what the compiler recorded there, `recorded`.
     pub(crate) fn written_definition_at<'a>(&'a self, file: &str, line: u32, col: u32, recorded: Option<&ResolvedDefinition<'a>>) -> Option<ResolvedDefinition<'a>> {
         let written = self.resolve_cursor_path_at(file, line, col)?;
-        Some(recorded.filter(|def| self.full_path(def) == self.full_path(&written)).cloned().unwrap_or(written))
+        Some(self.prefer_recorded(written, recorded))
+    }
+
+    fn prefer_recorded<'a>(&'a self, written: ResolvedDefinition<'a>, recorded: Option<&ResolvedDefinition<'a>>) -> ResolvedDefinition<'a> {
+        recorded.filter(|def| self.full_path(def) == self.full_path(&written)).cloned().unwrap_or(written)
+    }
+}
+
+/// Resolves batches of positions in one file during a request. The first fallback to a written
+/// path reads the compiler's source snapshot. Later lookups in this request reuse that text.
+pub struct FileDefinitions<'w, 'f> {
+    ws: &'w WorkspaceIndex,
+    file: &'f str,
+    pairs: &'f [(usize, u32)],
+    source: std::cell::OnceCell<Option<String>>,
+}
+
+impl<'w, 'f> FileDefinitions<'w, 'f> {
+    /// Use the pairs returned by [`WorkspaceIndex::resolved_reader_file_ids`] for this file.
+    pub fn new(ws: &'w WorkspaceIndex, file: &'f str, pairs: &'f [(usize, u32)]) -> Self {
+        Self { ws, file, pairs, source: std::cell::OnceCell::new() }
+    }
+
+    /// Same precedence as [`WorkspaceIndex::resolve_definitions_in`], across successive batches.
+    pub fn resolve(&self, positions: &[(u32, u32)]) -> Vec<Option<ResolvedDefinition<'w>>> {
+        positions.iter().map(|&(line, col)| self.at(line, col)).collect()
+    }
+
+    fn at(&self, line: u32, col: u32) -> Option<ResolvedDefinition<'w>> {
+        let (exact, wide, module) = self.ws.find_indexed_definition_candidates_in_pairs(self.pairs, self.file, line, col);
+        let written = || {
+            let text = self.source.get_or_init(|| self.ws.read_source_file(self.file)).as_deref()?;
+            let def = self.ws.resolve_cursor_path_in(self.file, text, line, col)?;
+            Some(self.ws.prefer_recorded(def, wide.as_ref()))
+        };
+        exact.or_else(written).or(wide).or(module)
     }
 }

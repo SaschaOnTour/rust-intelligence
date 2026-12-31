@@ -208,10 +208,27 @@ fn implemented_from_model(tag: &str, model_src: &str, type_name: &str, type_path
     let ty = builder.add_def(type_name, type_path, DefKind::Struct, &df, line, col, line, col + type_name.len() as u32);
     let ref_col = model_src.lines().nth(ref_line as usize - 1).unwrap().rfind(type_name).unwrap() as u32 + 1;
     builder.add_ref(type_path, m, ref_line, ref_col, ref_line, ref_col + type_name.len() as u32, Some(ty), Some(&df), line, col, DefKind::Struct);
+    if let Some(col) = model_src.lines().nth(1).unwrap().find("new(") {
+        let col = col as u32 + 1;
+        let name = "fx::model::Pair::new";
+        let id = builder.add_def("new", name, DefKind::AssocFn, m, 2, col, 2, col + 3);
+        if !model_src.contains("pub fn new") {
+            builder.set_visibility(id, ridx_format::ItemVis::Private);
+        }
+        let start = model_src.lines().nth(ref_line as usize - 1).unwrap().rfind("new").unwrap() as u32 + 1;
+        builder.add_ref(name, m, ref_line, start, ref_line, start + 3, Some(id), Some(m), 2, col, DefKind::AssocFn);
+    }
     let ridx = root.join("index.ridx");
     builder.write_to_file(&ridx);
     let mut ws = WorkspaceIndex::open(&ridx).unwrap();
     ws.set_workspace_root(Some(root.clone()));
+    if let Some(start) = model_src.find("Pair::") {
+        // The same body moved by "Inline into all callers" must stay inside model as well.
+        let body = model_src[start..].split_once(';').unwrap().0;
+        let paths = crate::lsp::editing::action_inline_callers_qualify::cross_file_paths(body, model_src, m, start, &ws, "fx", &Default::default(), false).unwrap();
+        let expected = (!model_src.contains("pub fn new")).then_some("model");
+        assert_eq!(paths.within.as_deref(), expected, "inline {body}");
+    }
     let out = implemented(code, &format!("file://{l}"), 3, &ws, &OverlayManager::new());
     let _ = fs::remove_dir_all(&root);
     out
@@ -233,6 +250,12 @@ fn test_default_members_never_write_a_private_module_or_associated_function() {
     assert_eq!(implemented_from_model("private_new", &pair(""), "Pair", "fx::model::Pair", 1, 5), None);
     let public = implemented_from_model("pub_new", &pair("pub "), "Pair", "fx::model::Pair", 1, 5).expect("a public `new` is callable");
     assert!(public.contains("crate::model::Pair::new()"), "{public}");
+    for (tag, call) in [("space", "Pair:: new()"), ("value", "Pair::new")] {
+        let src = pair("").replace("Pair::new()", call);
+        assert_eq!(implemented_from_model(tag, &src, "Pair", "fx::model::Pair", 1, 5), None, "{call}");
+        let ctrl = pair("pub ").replace("Pair::new()", call);
+        assert!(implemented_from_model(tag, &ctrl, "Pair", "fx::model::Pair", 1, 5).is_some(), "{call}");
+    }
 }
 
 #[test]

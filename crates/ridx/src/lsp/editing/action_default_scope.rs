@@ -16,6 +16,19 @@ use super::action_parse_decl::next_ident_token;
 use super::action_parse_items::skip_balanced;
 use std::collections::HashSet;
 
+/// The index supplies the file module. A nested impl may have access to a narrower scope.
+pub(super) fn append_inline_modules(doc: &str, at: usize, dest: &mut String) {
+    use ridx_syntax::SyntaxKind as K;
+    let tree = ridx_syntax::parse(doc);
+    let modules: Vec<_> = tree.ancestors(tree.covering(at)).filter(|&n| tree.kind(n) == K::Module).filter_map(|n| tree.child(n, K::Name)).collect();
+    for m in modules.into_iter().rev() {
+        if !dest.is_empty() {
+            dest.push_str("::");
+        }
+        dest.push_str(ridx_syntax::sema_fn::norm_ident(tree.text(m)));
+    }
+}
+
 pub fn has_top_level_macro_call(masked_slice: &str) -> bool {
     let b = masked_slice.as_bytes();
     let (mut brace, mut paren, mut bracket) = (0i32, 0i32, 0i32);

@@ -124,13 +124,14 @@ pub(crate) fn skip_field_attrs(m: &str) -> Option<usize> {
 /// update from a plain path (`{ a: x, ..base }`) fills them with `base.N`, which moves the same fields in the same
 /// order. Any other base would be evaluated once per field, so it is refused. An entry's `#[cfg(…)]` travels with its
 /// value; the fields from `first_cfg` on exist only under theirs, so neither a rest pattern nor a base fills them.
-pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, (expected, first_cfg): (usize, usize), field_idx: &HashMap<&str, usize>) -> Option<String> {
+pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, (doc, open): (&str, usize), (expected, first_cfg): (usize, usize), field_idx: &HashMap<&str, usize>) -> Option<String> {
     let entries = merge_continuations(split_top_level_commas(inner_src));
     let mut rest: Option<String> = None;
     let mut slots: Vec<Option<String>> = vec![None; expected];
     // A tuple evaluates arguments in declaration order. Don't move a borrow, call or other
     // expression across an earlier initializer. Plain names and literals may trade places.
     let mut last_complex = None;
+    let mut reordered = false;
     for (n, entry) in entries.iter().enumerate() {
         let (comments, t) = split_leading_comments(entry.trim());
         let (cfgs, t) = split_leading_cfgs(t)?;
@@ -162,7 +163,7 @@ pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, 
         }
         let plain = val_str.strip_prefix("r#").unwrap_or(&val_str).chars().all(|c| c.is_alphanumeric() || c == '_');
         if last_complex.is_some_and(|i| i > idx) || (!plain && slots[idx + 1..].iter().any(Option::is_some)) {
-            return None;
+            reordered = true;
         }
         if !plain {
             last_complex = Some(idx);
@@ -171,8 +172,16 @@ pub(crate) fn convert_brace_init_to_tuple(inner_src: &str, _inner_masked: &str, 
         let eol = if val_str.rsplit('\n').next().is_some_and(|l| l.contains("//")) { "\n" } else { "" };
         slots[idx] = Some(format!("{comments}{val_str}{eol}"));
     }
-    if rest.as_deref().is_some_and(|s| s != "_") && last_complex.is_some_and(|i| slots[..i].iter().any(Option::is_none)) {
-        return None;
+    if reordered || (rest.as_deref().is_some_and(|s| s != "_") && last_complex.is_some_and(|i| slots[..i].iter().any(Option::is_none))) {
+        // A ref binding evaluates no argument. Keep the drop order of by-value bindings.
+        use ridx_syntax::SyntaxKind as K;
+        let tree = ridx_syntax::parse(doc);
+        let n = tree.covering(open);
+        let pat = std::iter::once(n).chain(tree.ancestors(n)).find(|&id| matches!(tree.kind(id), K::RecordPat | K::RecordExpr))?;
+        let moves = |&id: &_| tree.kind(id) == K::IdentPat && !tree.own_tokens(id).any(|(_, t)| t.kind == ridx_syntax::TokenKind::Ref);
+        if tree.kind(pat) != K::RecordPat || tree.descendants(pat).filter(moves).take(2).count() > 1 {
+            return None;
+        }
     }
     let ordered: Option<Vec<String>> = slots
         .into_iter()

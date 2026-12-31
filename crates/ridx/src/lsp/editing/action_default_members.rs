@@ -90,7 +90,8 @@ pub fn build_implement_default_members(
     let colliding_methods = collect_colliding_self_methods(masked_doc, *body_open_byte, *body_close_byte, self_ty, &all_trait_fns, ws);
     let (mod_lo, mod_hi) = enclosing_module_span(masked_doc, *body_open_byte);
     let doc_scope = collect_module_scope_idents(&masked_doc[mod_lo..mod_hi]);
-    let impl_non_lt_gens: HashSet<String> = parse_generics_list(generics_src).into_iter().filter(|g| g.kind != GenKind::Lifetime).map(|g| g.name).collect();
+    let impl_params = parse_generics_list(generics_src);
+    let impl_non_lt_gens: HashSet<String> = impl_params.iter().filter(|g| g.kind != GenKind::Lifetime).map(|g| g.name.clone()).collect();
     let mut impl_hdr_idents = collect_tokens_and_lifetimes(generics_src);
     impl_hdr_idents.extend(collect_tokens_and_lifetimes(self_ty));
     impl_hdr_idents.extend(collect_tokens_and_lifetimes(trait_ty));
@@ -138,7 +139,12 @@ pub fn build_implement_default_members(
     let trait_shadowed = if resolved_trait.same_module { HashSet::new() } else { trait_shadowed_prelude(&resolved_trait.masked, resolved_trait.body_open) };
     let trait_module = resolved_trait.def_path.as_deref().and_then(|p| p.rsplit_once("::")).map(|(m, _)| m);
     let shadow_paths = shadowed_paths(&resolved_trait.masked, resolved_trait.body_open, &trait_shadowed, trait_module, &dest_crate);
-    let impl_sees = |t: &str| !std_trait && doc_scope.contains(t) && super::action_default_shadow::imported_together(&masked_doc[mod_lo..mod_hi], simple_clean, t);
+    let impl_sees = |t: &str| {
+        !std_trait
+            && !impl_params.iter().any(|g| g.kind == GenKind::Type && g.name == t)
+            && doc_scope.contains(t)
+            && super::action_default_shadow::imported_together(&masked_doc[mod_lo..mod_hi], simple_clean, t)
+    };
     let unshadow_scope: HashSet<String> = doc_scope.difference(&trait_shadowed).cloned().collect();
     allowed_idents.extend(shadow_paths.values().filter_map(|p| p.split("::").next()).map(str::to_string));
     // The trait's file is located among the index's units once for all its members.
@@ -147,14 +153,15 @@ pub fn build_implement_default_members(
         _ => Vec::new(),
     };
 
+    let definitions = resolved_trait.file.as_deref().map(|file| ridx_format::workspace::FileDefinitions::new(ws, file, &trait_file_ids));
+    let mut paths = std::collections::HashMap::new();
     for m in missing {
         // Names the impl's module does not see are written as the paths the index resolved them to.
         let (fn_src, fn_masked, params_masked, member_methods) = match (&resolved_trait.file, resolved_trait.same_module) {
             (Some(trait_file), false) => {
                 let origin = MemberOrigin {
                     trait_src: &resolved_trait.src,
-                    trait_file,
-                    file_ids: &trait_file_ids,
+                    definitions: definitions.as_ref()?,
                     start: resolved_trait.body_open + 1 + m.start,
                     trait_path: resolved_trait.def_path.as_deref(),
                 };
@@ -170,7 +177,19 @@ pub fn build_implement_default_members(
                         || m.fn_gen_names.contains(t)
                         || trait_gen_names.contains(t)
                 };
-                let Some((src, roots)) = qualify_member_paths(&m.fn_src, &origin, ws, &dest_crate, dest_std, &visible) else {
+                // A visible type may have a private associated function in another file.
+                if !std_trait && m.fn_masked.contains("::") {
+                    let mut within = None;
+                    super::action_inline_callers_members::assoc_calls_reachable(&m.fn_src, origin.trait_src, trait_file, origin.start, ws, &dest_crate, !same_unit, &mut within)?;
+                    if let Some(scope) = within {
+                        let mut dest = ws.module_of_file(current_file)?;
+                        super::action_default_scope::append_inline_modules(doc_text, *body_open_byte, &mut dest);
+                        if !super::action_inline_callers_vis::inside(&dest, &scope) {
+                            return None;
+                        }
+                    }
+                }
+                let Some((src, roots)) = qualify_member_paths(&m.fn_src, &origin, ws, &dest_crate, dest_std, &visible, &mut paths) else {
                     if std_trait {
                         continue;
                     }
@@ -197,7 +216,23 @@ pub fn build_implement_default_members(
             _ => (m.fn_src.clone(), m.fn_masked.clone(), m.params_masked.clone(), HashSet::new()),
         };
         let member_method = |name: &str| std_method(name) || member_methods.contains(name);
-        let (sub_src, _, sub_params) = substitute_trait_generics(&fn_src, &fn_masked, &params_masked, &resolved_trait.generics, &trait_args, &m.fn_gen_names);
+        // Check names from the trait before replacing parameters with types written by the impl.
+        let unresolved = |t: &str| trait_shadowed.contains(t) && !trait_gen_names.contains(t) && !m.fn_gen_names.contains(t) && !impl_sees(t);
+        if !bare_uses(&fn_masked, &unresolved).is_empty() {
+            if std_trait {
+                continue;
+            }
+            return None;
+        }
+        let (sub_src, sub_masked, sub_params) = substitute_trait_generics(&fn_src, &fn_masked, &params_masked, &resolved_trait.generics, &trait_args, &m.fn_gen_names);
+        // A placeholder lifetime in the impl header cannot be copied into a where bound (E0637).
+        if sub_masked.contains("'_") && trait_args.iter().any(|a| a.contains("'_")) {
+            use ridx_syntax::SyntaxKind as K;
+            let tree = ridx_syntax::parse(&sub_src);
+            if tree.descendants(tree.root()).any(|n| matches!(tree.kind(n), K::WhereClause | K::GenericParamList) && tree.text(n).contains("'_")) {
+                return None;
+            }
+        }
         // A standard library trait has members whose bodies use the library's internals: those are left out and the
         // others implemented; any other trait's members are implemented all or not at all.
         let Some((alpha_src, eff_gen_names)) = alpha_rename_colliding_fn_generics(&sub_src, &m.fn_gens, &m.fn_gen_names, &impl_non_lt_gens, doc_text, replace_ident_or_lt) else {
@@ -209,12 +244,6 @@ pub fn build_implement_default_members(
         let alpha_masked = mask_comments_and_strings(&alpha_src);
         // A prelude name the body relies on (`Result`, `Option`, …) that the impl's module redefines or imports
         // (`type Result<T> = …`) would change meaning once copied: it is written as its full path.
-        if !bare_uses(&alpha_masked, &|t| trait_shadowed.contains(t) && !impl_sees(t)).is_empty() {
-            if std_trait {
-                continue;
-            }
-            return None;
-        }
         let (alpha_src, alpha_masked) = if !resolved_trait.same_module && shadows_prelude_name(&alpha_masked, &unshadow_scope) {
             let Some(src) = unshadow_prelude(&alpha_src, &alpha_masked, &unshadow_scope, dest_std) else {
                 if std_trait {

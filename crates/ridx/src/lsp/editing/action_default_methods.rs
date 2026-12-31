@@ -48,7 +48,7 @@ pub(crate) fn resolvable_method_calls(src: &str, origin: &MemberOrigin<'_>, ws: 
     }
     let positions: Vec<(u32, u32)> = calls.iter().map(|c| c.1).collect();
     let (mut ok, mut bad) = (HashSet::new(), HashSet::new());
-    for ((name, _), def) in calls.iter().zip(ws.resolve_definitions_in(origin.file_ids, origin.trait_file, &positions)) {
+    for ((name, _), def) in calls.iter().zip(origin.definitions.resolve(&positions)) {
         let resolves = def.is_some_and(|def| {
             if def.path.rsplit("::").next() != Some(name) {
                 return false;

@@ -224,13 +224,7 @@ impl WorkspaceIndex {
     /// [`Self::resolve_definitions_at`] with the file's `(reader, file id)` pairs from
     /// [`Self::resolved_reader_file_ids`], for callers that resolve in one file many times.
     pub fn resolve_definitions_in<'a>(&'a self, pairs: &[(usize, u32)], file: &str, positions: &[(u32, u32)]) -> Vec<Option<ResolvedDefinition<'a>>> {
-        positions
-            .iter()
-            .map(|&(line, col)| {
-                let (exact, fallback_wide_ref, fallback_mod) = self.find_indexed_definition_candidates_in_pairs(pairs, file, line, col);
-                exact.or_else(|| self.written_definition_at(file, line, col, fallback_wide_ref.as_ref())).or(fallback_wide_ref).or(fallback_mod)
-            })
-            .collect()
+        crate::workspace::FileDefinitions::new(self, file, pairs).resolve(positions)
     }
 
     /// Finds all references to the symbol at cursor location across the workspace, including

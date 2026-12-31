@@ -7,6 +7,9 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 ### Fixed
 
 - "Inline into all callers" writes the type of the result for `Self` with arguments, as in `impl ServiceBuilder<Identity>`, and adds no second `&` to a reference to a list. It is not offered where only the result of the function tells the type of its last call.
+- "Implement default members" and "Inline into all callers" check the visibility of associated functions even when the code passes one as a value.
+- Looking up the types of default methods now reads the trait's indexed source at most once for the batch of paths, even for large traits such as `Iterator`.
+- "Implement default members" now checks for private paths and methods, shadowed return types and lifetime bounds that cannot be copied. Struct conversions preserve tracing fields and builder attributes. Safe patterns with `ref` and constructors using private aliases of public types are available again. A nested function stays an item when a method could borrow it mutably.
 - "Inline macro" writes the crate of a macro from another crate correctly. `info!(…)` became `::::log::log!(…)`, which does not compile. In an integration test, `$crate` of the package's own library is now its name and no longer `crate`. The answer of `ridx/expandMacro` had the same mistakes.
 - "Replace qualified path with use" leaves `$crate::Name` in macros alone. It is not offered when a `cfg` decides about every place of the path, because the new `use` would be there without that feature too.
 - A code action request inside of an attribute with a brace in its arguments no longer fails.

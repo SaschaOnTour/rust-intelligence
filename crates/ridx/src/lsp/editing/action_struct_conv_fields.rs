@@ -80,6 +80,9 @@ pub(crate) fn field_access_edits(
                                 }
                             }
                         }
+                        if super::action_struct_conv_outside::needs_field_name(masked_doc, k) {
+                            return None;
+                        }
                         out.push((k, f_end, idx.to_string()));
                         d = f_end;
                         continue;

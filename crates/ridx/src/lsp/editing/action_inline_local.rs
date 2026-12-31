@@ -70,6 +70,14 @@ pub fn build_nested_fn_to_closure(doc_text: &str, masked_doc: &str, starts: &[us
         return None;
     }
     let after_slice = &masked_doc[*bc..blk_close];
+    // A function item can be borrowed mutably as a temporary. The new closure binding cannot.
+    if raw_names::places(after_slice, &item.name).any(|r| {
+        let after = after_slice[r.end..].trim_start_matches(|c: char| c == ')' || c.is_whitespace());
+        let before = after_slice[..r.start].trim_end_matches(|c: char| c == '(' || c.is_whitespace());
+        (after.starts_with('.') && !after.starts_with("..")) || before.strip_suffix("mut").is_some_and(|s| s.trim_end().ends_with('&'))
+    }) {
+        return None;
+    }
     if after_slice.contains(&format!("{}::<", item.name)) || nested_fn_has_non_runtime_ref(after_slice, &masked_doc[blk_open..blk_close], &item.name) {
         return None;
     }

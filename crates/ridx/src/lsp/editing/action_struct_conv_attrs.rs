@@ -85,7 +85,7 @@ pub(crate) fn outer_attrs_allow_shape_change(doc: &str, lo: usize, hi: usize, ct
                 at += d.len() + 1;
                 let d = d.trim();
                 let short = d.rsplit("::").next().unwrap_or(d).trim();
-                if matches!(short, "Snafu" | "Error") {
+                if matches!(short, "Snafu" | "Error" | "Builder") {
                     return false;
                 }
                 if short.is_empty() || STD_DERIVES.contains(&short) || (!has_helpers && KNOWN_DERIVES.contains(&short)) {
@@ -121,6 +121,9 @@ pub(crate) fn tuple_attributes<'a>(leading: impl Iterator<Item = &'a str>) -> Op
         let mut default = false;
         let mut skipped = false;
         for a in parse_attrs(text, 0, text.len())? {
+            if a.name == "builder" {
+                return None;
+            }
             if a.name == "serde" {
                 for (_, key) in helper_keys(a.name, &mask_comments_and_strings(a.args)) {
                     match key.as_str() {

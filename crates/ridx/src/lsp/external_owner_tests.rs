@@ -110,6 +110,12 @@ fn external_module_is_owned_while_the_link_is_in_a_buffer() {
     }
     mr.note_links(parent, "// include!(\"../../shared.rs\");\nfn unrelated() {}");
     assert!(mr.find_workspace_for_path(&file).is_none());
+    std::fs::write(parent, "include!(\"../../shared.rs\");").unwrap();
+    mr.close_links(parent);
+    assert_eq!(mr.owners(&file).count(), 1);
+    std::fs::write(parent, "pub fn unrelated() {}").unwrap();
+    mr.refresh_links(&crate::overlay::OverlayManager::new());
+    assert!(mr.find_workspace_for_path(&file).is_none());
     std::fs::create_dir_all(b.join("src/inner")).unwrap();
     mr.note_links(parent, "mod inner { #[path = \"../../../shared.rs\"] mod shared; }");
     assert_eq!(mr.owners(&file).count(), 1);

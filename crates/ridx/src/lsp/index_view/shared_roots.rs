@@ -154,7 +154,14 @@ impl IndexView {
         if files.is_empty() {
             return Ok(());
         }
-        if let Some((folder, file)) = mr.missing_owner(&files, ov) {
+        let missing = match mr.check_pending(&files, ov) {
+            Ok(missing) => missing,
+            Err(root) => {
+                self.messages.push(format!("{} has no index yet. Uses in computed includes could not be checked.", root.display()));
+                return Ok(());
+            }
+        };
+        if let Some((folder, file)) = missing {
             let why = format!("{} has no index yet and may use {}", folder.display(), file.display());
             if rename {
                 return Err(LspError::request_failed(format!("Cannot rename: {why}")));

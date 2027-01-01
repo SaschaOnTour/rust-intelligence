@@ -52,6 +52,9 @@ pub(crate) fn reload_changed_index<W: Write>(
             ws.workspace_root().into_iter().for_each(|root| lifecycle.reindex.compare_again(root));
         }
     }
+    if any_reloaded {
+        mr.refresh_links(ov);
+    }
     refresh_after_load(writer, lifecycle, any_reloaded)
 }
 
@@ -237,7 +240,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
             let file = uri_to_path(uri);
             ov.close_document(&file);
-            mr.note_links(&file, "");
+            mr.close_links(&file);
             conv.invalidate(&file);
             lifecycle.index_view.look_again();
             mr.file_changed(&file);
@@ -287,6 +290,7 @@ pub fn dispatch_lsp_message<W: Write>(
             }
             lifecycle.index_view.look_again();
             lifecycle.reindex.watched(&msg, mr, lifecycle.flycheck.clone());
+            mr.refresh_links(ov);
             return Ok(true);
         }
 

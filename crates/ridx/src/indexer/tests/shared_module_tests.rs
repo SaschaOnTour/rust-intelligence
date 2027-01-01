@@ -96,6 +96,13 @@ fn an_unindexed_folder_does_not_block_renames_of_unrelated_sources() {
     let rename = json!({"method":"textDocument/rename","params":{"textDocument":{"uri":source},"position":{"line":1,"character":7},"newName":"other"}});
     let ok = s.send(rename.clone());
     assert!(ok["result"]["changes"].is_object(), "{ok}");
+    for src in ["include!(concat!(env!(\"OUT_DIR\"), \"/proto.rs\"));", "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/own.rs\"));", "include!(env!(\"UNKNOWN\"));"] {
+        s.shown.clear();
+        write(&b, "src/lib.rs", src);
+        let answer = s.send(rename.clone());
+        assert!(answer["result"]["changes"].is_object(), "{src}: {answer}");
+        assert_eq!(!s.shown.is_empty(), src.contains("UNKNOWN"), "{src}: {:?}", s.shown);
+    }
     write(&root, "link.rs", "include!(\"a/src/lib.rs\");");
     for link in ["#[path = \"../../a/src/lib.rs\"] mod shared;", "include!(\"../../a/src/lib.rs\");", "include!(\"../../link.rs\");"] {
         write(&b, "src/lib.rs", link);
@@ -231,20 +238,27 @@ fn another_roots_uses_prevent_a_deletion_or_a_partial_struct_conversion() {
     let delete = json!({"method":"ridx/safeDelete","params":{"textDocument":{"uri":shared},"position":{"line":0,"character":8}}});
     assert!(s.send(delete.clone())["result"]["edit"].is_object());
     let convert = |v: &Value| matches!(v["title"].as_str(), Some("Convert to tuple struct" | "Convert to named struct"));
-    let action = s.code_actions(&shared, 1, 11).into_iter().find(convert).expect("one root");
+    let actions = |s: &mut Server, line: u32| {
+        let at = json!({"line":line,"character":11});
+        let answer = s.send(json!({"method":"textDocument/codeAction","params":{"textDocument":{"uri":shared},"range":{"start":at,"end":at},"context":{"diagnostics":[]}}}));
+        let actions = answer["result"].as_array().expect("code actions succeed");
+        assert!(actions.iter().any(|a| a["data"]["id"] == "generate_impl"), "{answer}");
+        actions.clone()
+    };
+    let action = actions(&mut s, 1).into_iter().find(convert).expect("one root");
     let missing = root.join("missing");
     write(&missing, "Cargo.toml", "[package]\nname = \"missing\"\nversion = \"0.1.0\"\n");
     write(&missing, "src/lib.rs", "include!(\"../../a/src/x.rs\");\n");
     folder_event(&mut s, &missing, true);
     assert_eq!(s.send(delete.clone())["result"]["reason"], "staleIndex");
-    assert!(!s.code_actions(&shared, 1, 11).iter().any(convert));
+    assert!(!actions(&mut s, 1).iter().any(convert));
     folder_event(&mut s, &missing, false);
     folder_event(&mut s, &b, true);
     let rejected = s.send(delete);
     assert_eq!(rejected["result"]["reason"], "used", "{rejected}");
     assert_eq!(rejected["result"]["remainingUses"][0]["uri"], uri(&b.join("src/lib.rs")));
     for line in [1, 2] {
-        assert!(!s.code_actions(&shared, line, 11).iter().any(convert));
+        assert!(!actions(&mut s, line).iter().any(convert));
     }
     let late = s.send(json!({"method":"codeAction/resolve","params":action}));
     assert_eq!(late["error"]["code"], -32803, "{late}");
@@ -259,5 +273,52 @@ fn another_roots_uses_prevent_a_deletion_or_a_partial_struct_conversion() {
     folder_event(&mut s, &dependent, true);
     let answer = s.send(json!({"method":"ridx/safeDelete","params":{"textDocument":{"uri":shared},"position":{"line":0,"character":8}}}));
     assert!(answer["result"]["refused"] == true, "{answer}");
-    assert!(!s.code_actions(&shared, 1, 11).iter().any(convert));
+    assert!(!actions(&mut s, 1).iter().any(convert));
+}
+
+#[test]
+fn closing_a_saved_link_does_not_lose_the_other_owner() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages_with(&["a", "b"], |name| if name == "a" { CALL } else { "pub fn empty() {}" }) else { return };
+    let mut s = Server::start(&root.join("a"));
+    folder_event(&mut s, &root.join("b"), true);
+    let b = root.join("b/src/lib.rs");
+    let uri_b = s.open_with(&b, CALL);
+    std::fs::write(&b, CALL).unwrap();
+    s.notify(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri_b}}}));
+    s.notify(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri_b}}}));
+    let result = ask(&mut s, "rename", &uri(&root.join("a/src/lib.rs")), 1, true);
+    assert!(result.get("error").is_some() || result["result"]["changes"][&uri_b].is_array(), "{result}");
+}
+
+#[test]
+fn a_conversion_also_checks_the_files_of_the_callers() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_shared_constructor");
+    let root = dir.0.canonicalize().unwrap();
+    write(&root, "a/src/shared.rs", "pub fn make() -> crate::S { crate::S { x: 1 } }\n");
+    for name in ["a", "b"] {
+        let package = root.join(name);
+        write(&package, "Cargo.toml", &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+        let prefix = if name == "a" { "" } else { "#[path = \"../../a/src/shared.rs\"] " };
+        write(&package, "src/lib.rs", &format!("pub struct S {{ pub x: u8 }}\n{prefix}pub mod shared;\n"));
+        let mut opts = index_opts(&package, &root.join("cas"), &driver);
+        opts.builder = Some(IndexBuilder::Mitts);
+        try_run_indexing(opts).expect("index");
+    }
+    let mut s = Server::start(&root.join("a"));
+    let source = s.open(&root.join("a/src/lib.rs"));
+    let query = json!({"method":"textDocument/codeAction","params":{"textDocument":{"uri":source},
+        "range":{"start":{"line":0,"character":11},"end":{"line":0,"character":11}},"context":{"diagnostics":[]}}});
+    let first = s.send(query.clone());
+    let convert = |a: &Value| a["title"] == "Convert to tuple struct";
+    let mut deferred = first["result"].as_array().and_then(|list| list.iter().find(|a| convert(a))).unwrap_or_else(|| panic!("{first}")).clone();
+    deferred.as_object_mut().unwrap().remove("edit");
+    folder_event(&mut s, &root.join("b"), true);
+    let second = s.send(query);
+    let list = second["result"].as_array().expect("code actions succeed");
+    assert!(!list.iter().any(convert) && !list.is_empty(), "{second}");
+    let result = s.send(json!({"method":"codeAction/resolve","params":deferred}));
+    assert!(result.get("error").is_some(), "{result}");
 }

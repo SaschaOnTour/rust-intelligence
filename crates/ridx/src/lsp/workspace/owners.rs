@@ -91,6 +91,19 @@ impl MultiRootWorkspace {
         }
     }
 
+    /// A save can introduce a module before the new index knows it. On close keep the
+    /// links on disk, but drop any which only the discarded buffer contained.
+    pub(crate) fn close_links(&mut self, file: &str) {
+        self.note_links(file, &std::fs::read_to_string(file).unwrap_or_default());
+    }
+
+    pub(crate) fn refresh_links(&mut self, ov: &crate::overlay::OverlayManager) {
+        let closed: Vec<_> = self.links.keys().filter_map(|p| p.to_str()).filter(|p| ov.get(p).is_none()).map(str::to_owned).collect();
+        for file in closed {
+            self.close_links(&file);
+        }
+    }
+
     fn linked(&self, ws: &WorkspaceIndex, path: &Path) -> bool {
         if self.links.is_empty() {
             return false;

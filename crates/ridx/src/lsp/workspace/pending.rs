@@ -11,6 +11,7 @@
 //! Before a second index arrives, even a successful rename in the first root may be partial.
 use super::owners::{linked_files, module_dir};
 use super::{MultiRootWorkspace, Path, PathBuf};
+use crate::lsp::editing::safe_delete_scan::string_value;
 use crate::overlay::OverlayManager;
 use ridx_syntax::SyntaxKind as K;
 use std::collections::{BTreeSet, HashSet};
@@ -23,27 +24,40 @@ impl MultiRootWorkspace {
     /// For an external declaration any open package could be a caller. Inside a loaded
     /// workspace require evidence that the missing one links to a file in the answer.
     pub(crate) fn missing_owner<'a>(&'a self, files: &'a BTreeSet<PathBuf>, ov: &OverlayManager) -> Option<(&'a Path, &'a Path)> {
-        let first = self.unloaded.first()?;
-        if let Some(file) = files.iter().find(|p| !self.roots().any(|root| p.starts_with(root))) {
-            return Some((first, file));
+        match self.check_pending(files, ov) {
+            Ok(missing) => missing,
+            Err(folder) => Some((folder, files.first()?)),
         }
+    }
+
+    /// An unresolved include is a reason to warn, not evidence that an unrelated edit is unsafe.
+    pub(crate) fn check_pending<'a>(&'a self, files: &'a BTreeSet<PathBuf>, ov: &OverlayManager) -> Result<Option<(&'a Path, &'a Path)>, &'a Path> {
+        let Some(first) = self.unloaded.first() else { return Ok(None) };
+        if let Some(file) = files.iter().find(|p| !self.roots().any(|root| p.starts_with(root))) {
+            return Ok(Some((first, file)));
+        }
+        let mut unknown = None;
         for root in &self.unloaded {
             for (_, targets) in self.links.iter().filter(|(src, _)| src.starts_with(root)) {
                 if let Some(file) = targets.iter().find_map(|path| files.get(path)) {
-                    return Some((root, file));
+                    return Ok(Some((root, file)));
                 }
             }
-            if let Some(file) = included_from(root, files, ov) {
-                return Some((root, file));
+            let mut uncertain = false;
+            if let Some(file) = included_from(root, files, ov, &mut uncertain) {
+                return Ok(Some((root, file)));
+            }
+            if uncertain {
+                unknown = Some(root.as_path());
             }
         }
-        None
+        unknown.map_or(Ok(None), Err)
     }
 }
 
 /// Only for requests about uses while a folder lacks an index. A false positive here
 /// delays a rename until that folder finishes indexing.
-fn included_from<'a>(root: &Path, files: &'a BTreeSet<PathBuf>, ov: &OverlayManager) -> Option<&'a Path> {
+fn included_from<'a>(root: &Path, files: &'a BTreeSet<PathBuf>, ov: &OverlayManager, uncertain: &mut bool) -> Option<&'a Path> {
     let mut todo = vec![root.to_owned()];
     let mut seen = HashSet::new();
     while let Some(path) = todo.pop() {
@@ -78,10 +92,7 @@ fn included_from<'a>(root: &Path, files: &'a BTreeSet<PathBuf>, ov: &OverlayMana
             &disk
         };
         todo.extend(linked_files(&path, text));
-        if !follow_children(&path, text, !real.starts_with(root), &mut todo) {
-            // Only the compiler can tell where this include leads.
-            return files.first().map(PathBuf::as_path);
-        }
+        *uncertain |= !follow_children(&path, text, !real.starts_with(root), &mut todo);
     }
     None
 }
@@ -89,11 +100,12 @@ fn included_from<'a>(root: &Path, files: &'a BTreeSet<PathBuf>, ov: &OverlayMana
 /// The folder walk already covers ordinary modules inside the root. Outside it, look for
 /// children beside a linked file and under the directory named after its stem.
 fn follow_children(path: &Path, text: &str, outside: bool, todo: &mut Vec<PathBuf>) -> bool {
+    let mut known = true;
     if text.contains("include") {
         let words: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|t| !t.is_trivia()).map(|t| t.text(text)).collect();
         for (i, word) in words.iter().enumerate() {
-            if *word == "include" && words.get(i + 1) == Some(&"!") && !words.get(i + 3).is_some_and(|s| s.starts_with('"') || s.starts_with('r') && s.contains('"')) {
-                return false;
+            if *word == "include" && words.get(i + 1) == Some(&"!") {
+                known &= include_target(path, words.get(i + 3..).unwrap_or_default(), outside, todo);
             }
         }
     }
@@ -109,5 +121,25 @@ fn follow_children(path: &Path, text: &str, outside: bool, todo: &mut Vec<PathBu
             }
         }
     }
-    true
+    known
+}
+
+/// Resolve the package's directory, never the server process's environment. An ordinary
+/// generated file under OUT_DIR cannot point back into another project's sources.
+fn include_target(path: &Path, args: &[&str], outside: bool, todo: &mut Vec<PathBuf>) -> bool {
+    let literal = |s: &str| s.starts_with('"') || s.starts_with('r') && s.contains('"');
+    if args.first().is_some_and(|s| literal(s)) {
+        return true; // Already collected by linked_files.
+    }
+    let ["concat", "!", "(", "env", "!", "(", key, ")", ",", suffix, ")", ..] = args else { return false };
+    let Some(suffix) = string_value(suffix).filter(|s| s.starts_with(['/', '\\'])) else { return false };
+    match string_value(key).as_deref() {
+        Some("OUT_DIR") => !suffix.split(['/', '\\']).any(|part| part == ".."),
+        Some("CARGO_MANIFEST_DIR") if !outside => {
+            let Some(dir) = path.ancestors().skip(1).find(|p| p.join("Cargo.toml").is_file()) else { return false };
+            todo.push(dir.join(suffix.trim_start_matches(['/', '\\'])));
+            true
+        }
+        _ => false,
+    }
 }

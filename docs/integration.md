@@ -31,7 +31,8 @@ configured for rust-analyzer can start it unchanged.
   `workspace/didChangeWorkspaceFolders`. Wait for each root's index before asking for references or a rename.
   The server combines uses of the same declaration across loaded roots and refuses incompatible edits.
   If an open folder that may use the file has no index yet, the server refuses the rename and warns
-  that references may be incomplete. Safe Delete checks for uses in each owner. The server withholds
+  that references may be incomplete. A computed `include!` path can require waiting for the compiler
+  even when the file turns out to be unrelated. Safe Delete checks for uses in each owner. The server withholds
   struct conversions on shared files. It cannot check callers in a package the client never opened.
   **available since 0.7.4**
 - While an index is built, the server reports work-done progress with a token starting `ridx-index-`

@@ -9,8 +9,10 @@
  */
 
 //! Before a second index arrives, even a successful rename in the first root may be partial.
-use super::{owners::linked_files, MultiRootWorkspace, Path, PathBuf};
+use super::owners::{linked_files, module_dir};
+use super::{MultiRootWorkspace, Path, PathBuf};
 use crate::overlay::OverlayManager;
+use ridx_syntax::SyntaxKind as K;
 use std::collections::{BTreeSet, HashSet};
 
 impl MultiRootWorkspace {
@@ -62,13 +64,50 @@ fn included_from<'a>(root: &Path, files: &'a BTreeSet<PathBuf>, ov: &OverlayMana
                     todo.push(child);
                 }
             }
-        } else if let Some(open) = path.to_str().and_then(|s| ov.get(s)).or_else(|| real.to_str().and_then(|s| ov.get(s))) {
-            todo.extend(linked_files(&path, &open.text));
-        } else if path.is_file() {
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                todo.extend(linked_files(&path, &text));
+            continue;
+        }
+        let disk;
+        let text = if let Some(open) = path.to_str().and_then(|s| ov.get(s)).or_else(|| real.to_str().and_then(|s| ov.get(s))) {
+            &open.text
+        } else {
+            if !path.is_file() {
+                continue;
             }
+            let Ok(saved) = std::fs::read_to_string(&path) else { continue };
+            disk = saved;
+            &disk
+        };
+        todo.extend(linked_files(&path, text));
+        if !follow_children(&path, text, !real.starts_with(root), &mut todo) {
+            // Only the compiler can tell where this include leads.
+            return files.first().map(PathBuf::as_path);
         }
     }
     None
+}
+
+/// The folder walk already covers ordinary modules inside the root. Outside it, look for
+/// children beside a linked file and under the directory named after its stem.
+fn follow_children(path: &Path, text: &str, outside: bool, todo: &mut Vec<PathBuf>) -> bool {
+    if text.contains("include") {
+        let words: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|t| !t.is_trivia()).map(|t| t.text(text)).collect();
+        for (i, word) in words.iter().enumerate() {
+            if *word == "include" && words.get(i + 1) == Some(&"!") && !words.get(i + 3).is_some_and(|s| s.starts_with('"') || s.starts_with('r') && s.contains('"')) {
+                return false;
+            }
+        }
+    }
+    if outside && text.contains("mod") {
+        let tree = ridx_syntax::parse(text);
+        for module in tree.descendants(tree.root()).filter(|&n| tree.kind(n) == K::Module && tree.child(n, K::ItemList).is_none()) {
+            let Some(id) = tree.child(module, K::Name) else { return false };
+            let name = ridx_syntax::sema_fn::norm_ident(tree.text(id));
+            let Some(dir) = module_dir(&tree, path, module) else { return false };
+            for base in [dir, path.with_extension("")] {
+                todo.push(base.join(format!("{name}.rs")));
+                todo.push(base.join(name).join("mod.rs"));
+            }
+        }
+    }
+    true
 }

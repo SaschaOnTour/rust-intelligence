@@ -29,8 +29,7 @@ fn path_attr(tree: &SyntaxTree<'_>, module: NodeId) -> Option<String> {
     })
 }
 
-fn module_path(tree: &SyntaxTree<'_>, file: &Path, module: NodeId) -> Option<PathBuf> {
-    let name = path_attr(tree, module)?;
+pub(super) fn module_dir(tree: &SyntaxTree<'_>, file: &Path, module: NodeId) -> Option<PathBuf> {
     let mut dir = file.parent()?.to_owned();
     let parents: Vec<_> = tree.ancestors(module).filter(|&id| tree.kind(id) == K::Module).collect();
     for (i, parent) in parents.into_iter().rev().enumerate() {
@@ -43,7 +42,7 @@ fn module_path(tree: &SyntaxTree<'_>, file: &Path, module: NodeId) -> Option<Pat
             dir.push(ridx_syntax::sema_fn::norm_ident(tree.text(tree.child(parent, K::Name)?)));
         }
     }
-    Some(dir.join(name))
+    Some(dir)
 }
 
 pub(super) fn linked_files(file: &Path, text: &str) -> Vec<PathBuf> {
@@ -55,7 +54,7 @@ pub(super) fn linked_files(file: &Path, text: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for n in tree.descendants(tree.root()) {
         let path = match tree.kind(n) {
-            K::Module if tree.child(n, K::ItemList).is_none() => module_path(&tree, file, n),
+            K::Module if tree.child(n, K::ItemList).is_none() => path_attr(&tree, n).and_then(|name| Some(module_dir(&tree, file, n)?.join(name))),
             K::MacroCall if tree.text(n).contains("include") => {
                 let call = tree.text(n);
                 let tokens: Vec<_> = ridx_syntax::lex(call).into_iter().filter(|t| !t.is_trivia()).map(|t| t.text(call)).collect();

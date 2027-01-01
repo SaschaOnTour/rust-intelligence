@@ -33,6 +33,38 @@ fn loading_or_removing_the_missing_folder_clears_its_warning() {
 }
 
 #[test]
+fn an_unloaded_root_can_reach_a_child_or_compute_an_include_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = ridx_format::canonicalize_best_effort(temp.path());
+    let (a, b) = (root.join("a"), root.join("b"));
+    package(&a);
+    package(&b);
+    publish_index(&a);
+    let mut mr = MultiRootWorkspace::new();
+    assert!(mr.add_root(a.clone()));
+    assert!(!mr.add_root(b.clone()));
+    let shared = a.join("src/shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("mod.rs"), "pub mod child;").unwrap();
+    let child = shared.join("child.rs");
+    std::fs::write(&child, "pub fn take() {}").unwrap();
+    let files = [child.clone()].into();
+    let ov = crate::overlay::OverlayManager::new();
+    for source in ["#[path = \"../../a/src/shared/mod.rs\"] pub mod shared;", "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../a/src/shared/child.rs\"));"] {
+        std::fs::write(b.join("src/lib.rs"), source).unwrap();
+        assert_eq!(mr.missing_owner(&files, &ov), Some((b.as_path(), child.as_path())), "{source}");
+    }
+    std::fs::write(b.join("src/lib.rs"), "const S: &str = include_str!(concat!(\"a\", \"b\"));").unwrap();
+    assert!(mr.missing_owner(&files, &ov).is_none());
+    std::fs::write(b.join("src/lib.rs"), "#[path = \"../../a/src/shared/mod.rs\"] pub mod shared;").unwrap();
+    std::fs::write(shared.join("mod.rs"), "mod outer { pub mod child; }").unwrap();
+    std::fs::create_dir_all(shared.join("outer")).unwrap();
+    let nested = shared.join("outer/child.rs");
+    std::fs::write(&nested, "pub fn take() {}").unwrap();
+    assert!(mr.missing_owner(&[nested].into(), &ov).is_some());
+}
+
+#[test]
 fn another_project_does_not_borrow_the_first_index() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

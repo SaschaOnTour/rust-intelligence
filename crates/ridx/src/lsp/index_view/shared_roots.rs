@@ -14,6 +14,7 @@
 use super::{about, canonicalize_cached, path_to_uri, uri_to_path, Asked, IndexView, LspResult, MultiRootWorkspace, OverlayManager, PositionConverter, World};
 use crate::lsp::editing::rename_alias_mod::build_workspace_edit_json;
 use crate::lsp::error::LspError;
+use crate::lsp::navigation::variable::places_in_text;
 use ridx_format::{DefKind, WorkspaceIndex};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -72,6 +73,16 @@ fn incomplete() -> LspError {
 
 fn path(uri: &str) -> PathBuf {
     canonicalize_cached(Path::new(&uri_to_path(uri)))
+}
+
+/// Local bindings, parameters, lifetimes and labels are resolved in the current text.
+/// No index of a sibling package can add a caller of one of these.
+fn local_name(msg: &Value, mr: &MultiRootWorkspace, ov: &OverlayManager) -> bool {
+    let asked = Asked::of(msg);
+    let Some((line, col)) = asked.at else { return false };
+    let Some(open) = ov.get(&asked.file) else { return false };
+    let line = line.saturating_add(1);
+    !places_in_text(mr.doc_ws(msg), open, line, open.utf16_col_to_char_col(line, col)).all.is_empty()
 }
 
 fn merge_locations(answers: Vec<(usize, Value)>) -> Value {
@@ -134,6 +145,9 @@ impl IndexView {
             return Some(answer);
         }
         Some(answer.and_then(|first| {
+            if (mr.has_unloaded() || mr.len() > 1) && local_name(msg, mr, ov) {
+                return Ok(first);
+            }
             let result = if mr.len() < 2 { first } else { Self::other_owners(msg, first, mr, ov, conv)? };
             if mr.has_unloaded() || msg["method"] == "textDocument/rename" && mr.len() == 1 {
                 self.check_owners(msg, &result, mr, ov, conv)?;
@@ -167,9 +181,11 @@ impl IndexView {
                 return Err(LspError::request_failed(format!("Cannot rename: {why}")));
             }
             self.messages.push(format!("References may be incomplete: {why}"));
-        } else if rename && mr.len() == 1 {
+        } else if rename && mr.len() == 1 && !mr.has_unloaded() {
             if let Some(file) = files.iter().find(|p| !mr.roots().any(|root| p.starts_with(root))) {
-                self.messages.push(format!("{} is outside this workspace. Rename cannot check other packages that use it.", file.display()));
+                if !local_name(msg, mr, ov) {
+                    self.messages.push(format!("{} is outside this workspace. Rename cannot check other packages that use it.", file.display()));
+                }
             }
         }
         Ok(())

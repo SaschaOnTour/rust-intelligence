@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 /// Source files named in open buffers, before their next compiler run.
 pub(super) type Links = HashMap<PathBuf, Vec<PathBuf>>;
 
-fn path_attr(tree: &SyntaxTree<'_>, module: NodeId) -> Option<String> {
+pub(super) fn path_attr(tree: &SyntaxTree<'_>, module: NodeId) -> Option<String> {
     tree.children(module).filter(|&n| tree.kind(n) == K::Attr).find_map(|attr| {
         let text = tree.text(attr);
         let words: Vec<_> = ridx_syntax::lex(text).into_iter().filter(|t| !t.is_trivia()).map(|t| t.text(text)).collect();

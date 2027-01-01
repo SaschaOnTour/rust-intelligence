@@ -58,6 +58,36 @@ fn ask(s: &mut Server, method: &str, file: &str, line: u32, declaration: bool) -
 }
 
 #[test]
+fn an_unloaded_folder_cannot_have_uses_of_a_local_binding() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a"]) else { return };
+    let b = root.join("b");
+    write(&b, "Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n");
+    for indexed in [false, true] {
+        let mut s = Server::start(&if indexed { root.join("a") } else { b.clone() });
+        if indexed {
+            folder_event(&mut s, &b, true);
+        }
+        for (text, name) in [
+            ("fn f() { let first = 1; let _ = first; }", "first"),
+            ("fn f(first: u8) -> u8 { first }", "first"),
+            ("fn f<'first>(x: &'first u8) {}", "first"),
+            ("fn f() { 'first: loop { break 'first; } }", "first"),
+        ] {
+            s.shown.clear();
+            let file = s.open_with(&root.join("loose.rs"), text);
+            let at = text.find(name).unwrap() + 1;
+            let result = s.send(json!({"method":"textDocument/rename","params":{"textDocument":{"uri":file},"position":{"line":0,"character":at},"newName":"other"}}));
+            assert_eq!(result["result"]["changes"][&file].as_array().map(Vec::len), Some(2), "{text} {result}");
+            assert!(s.shown.is_empty(), "{:?}", s.shown);
+        }
+        let item = s.open_with(&root.join("loose.rs"), SHARED);
+        let result = ask(&mut s, "rename", &item, 0, true);
+        assert!(result.get("error").is_some(), "{result}");
+    }
+}
+
+#[test]
 fn external_module_rename_waits_for_an_open_project_without_an_index() {
     let _lock = lock_indexer_test();
     let Some((_dir, root)) = packages(&["a"]) else { return };

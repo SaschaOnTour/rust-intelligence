@@ -9,7 +9,7 @@
  */
 
 //! Before a second index arrives, even a successful rename in the first root may be partial.
-use super::owners::{linked_files, module_dir};
+use super::owners::{linked_files, module_dir, path_attr};
 use super::{MultiRootWorkspace, Path, PathBuf};
 use crate::lsp::editing::safe_delete_scan::string_value;
 use crate::overlay::OverlayManager;
@@ -112,6 +112,9 @@ fn follow_children(path: &Path, text: &str, outside: bool, todo: &mut Vec<PathBu
     if outside && text.contains("mod") {
         let tree = ridx_syntax::parse(text);
         for module in tree.descendants(tree.root()).filter(|&n| tree.kind(n) == K::Module && tree.child(n, K::ItemList).is_none()) {
+            if path_attr(&tree, module).is_some() {
+                continue; // linked_files already followed the explicit path.
+            }
             let Some(id) = tree.child(module, K::Name) else { return false };
             let name = ridx_syntax::sema_fn::norm_ident(tree.text(id));
             let Some(dir) = module_dir(&tree, path, module) else { return false };

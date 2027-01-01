@@ -57,6 +57,8 @@ fn an_unloaded_root_can_reach_a_child_or_compute_an_include_path() {
     std::fs::write(b.join("src/lib.rs"), "const S: &str = include_str!(concat!(\"a\", \"b\"));").unwrap();
     assert!(mr.missing_owner(&files, &ov).is_none());
     std::fs::write(b.join("src/lib.rs"), "#[path = \"../../a/src/shared/mod.rs\"] pub mod shared;").unwrap();
+    std::fs::write(shared.join("mod.rs"), "#[path = \"actual.rs\"] pub mod child;").unwrap();
+    assert!(mr.missing_owner(&files, &ov).is_none(), "an explicit path replaces the default child path");
     std::fs::write(shared.join("mod.rs"), "mod outer { pub mod child; }").unwrap();
     std::fs::create_dir_all(shared.join("outer")).unwrap();
     let nested = shared.join("outer/child.rs");

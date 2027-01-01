@@ -231,3 +231,35 @@ fn a_changed_import_reaches_the_lines_that_stayed() {
     assert_eq!(ws.at("implementation", SIDE_FILE, "trait |Port"), [format!("{ABOVE_FILE}:7:15")]);
     assert_eq!(ws.at("implementation", BASE_FILE, "trait |Port"), ["crates/sound/src/lib.rs:3:21"]);
 }
+
+/// The index has an item of the same file on another line than the text of now.
+#[test]
+fn questions_about_an_item_of_the_changed_file_itself() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let before = "pub mod part;\npub trait Local {}\npub struct Own;\nimpl Local for Own {}\npub fn helper() {}\npub fn usage() {\n    helper();\n}\n";
+    let more = "pub struct Late;\nimpl Local for Late {}\npub fn late() {\n    helper(); // late\n    side::side();\n}\n";
+    ws.write("crates/above/src/part.rs", "use crate::helper;\npub struct Two;\nimpl crate::Local for Two {}\npub fn part() {\n    helper();\n}\n");
+    let at = |places: &[&str]| places.iter().map(|place| format!("crates/above/src/{place}")).collect::<Vec<_>>();
+    // With a `*` all lines are read anew, and else the new ones.
+    for import in ["use side::*;", "use side::Given;"] {
+        ws.write("crates/middle/src/lib.rs", MIDDLE);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle"])));
+        ws.write(ABOVE_FILE, before);
+        ws.index();
+        ws.write("crates/middle/src/lib.rs", BROKEN);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+        ws.write(ABOVE_FILE, &format!("{import}\n\n{before}{more}"));
+        ws.index();
+        let uses = at(&["lib.rs:14:5", "lib.rs:7:8", "lib.rs:9:5", "part.rs:1:12", "part.rs:5:5"]);
+        for mark in ["fn |helper", "    |helper();\n", "    |helper(); // late"] {
+            assert_eq!(ws.at("definition", ABOVE_FILE, mark), at(&["lib.rs:7:8"]), "{import} {mark}");
+            assert_eq!(ws.at("references", ABOVE_FILE, mark), uses, "{import} {mark}");
+            assert_eq!(ws.callers(ABOVE_FILE, mark), ["late", "part", "usage"], "{import} {mark}");
+            assert_eq!(rename(&mut ws, ABOVE_FILE, mark).0, uses, "{import} {mark}");
+        }
+        for mark in ["trait |Local", "impl |Local for Own", "impl |Local for Late"] {
+            assert_eq!(ws.at("implementation", ABOVE_FILE, mark), at(&["lib.rs:12:16", "lib.rs:6:16", "part.rs:3:23"]), "{import} {mark}");
+        }
+    }
+}

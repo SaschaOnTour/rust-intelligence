@@ -14,11 +14,12 @@
 use super::found::{starts, Found};
 use super::given::item_before;
 use super::givers::{names_given, names_in_index};
+use super::in_macros::place_to_ask;
 use super::possible::Gaps;
 use super::target::{Item, Target};
 use super::text_crates::{Beside, TextCrates};
 use super::typed::{name_of, Texts, Uses};
-use super::uses::{about_def, has_self, is_external, is_keyword, text_of, uri_of};
+use super::uses::{has_self, is_external, is_keyword, text_of, uri_of};
 use super::uses_left_out::Left;
 use super::without_index::{is_seen_elsewhere, item_at, name_to_look_for};
 use super::{about, byte_at, byte_of_place, edited, of_index, Asked, Files, Handler, IndexView, Place, World};
@@ -70,7 +71,12 @@ impl IndexView {
         let word = raw_names::token_at(&text, byte_at(&text, at)).filter(|word| !is_keyword(&text[word.clone()]))?;
         let texts = Texts { ws, now: world.ov, files: &files };
         match texts.named_at(&asked.file, &text, word.start)? {
-            Ok(def) => is_seen_elsewhere(def.kind).then(|| There::Indexed(about_def(msg, &def, &files, world, ws))),
+            Ok(def) => is_seen_elsewhere(def.kind).then(|| {
+                // The question is about the texts of now, and the index can have the item on another line.
+                let of_index = place_to_ask(ws, &def, &mut of_index(&files));
+                let (file, at) = texts.now_of(&def, of_index.clone()).unwrap_or(of_index);
+                There::Indexed(about(msg, &uri_of(&file, world.ov), at))
+            }),
             Err(place) => is_seen_elsewhere(texts.new_at(place.clone()).kind).then_some(There::New(place)),
         }
     }

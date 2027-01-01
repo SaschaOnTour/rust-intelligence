@@ -158,7 +158,7 @@ impl<'a> Texts<'a> {
             let behind = tree.tokens.iter().filter(|token| token.start as usize > at).map(|token| token.kind);
             behind.take_while(|kind| !matches!(kind, T::LBrace | T::RBrace | T::Semi)).any(|kind| kind == T::For)
         };
-        let can_be = |at: usize| calls.iter().any(|call| call.contains(&at)) || is_in_header(at) && is_in_rules(at);
+        let can_be = |at: usize| calls.iter().any(|call| call.contains(&at)) || is_in_rules(at) && is_in_header(at);
         raw_names::places(text, name).map(|place| place.start).filter(|&at| moved.is_read_anew(place_at(text, at).0) && can_be(at)).collect()
     }
 

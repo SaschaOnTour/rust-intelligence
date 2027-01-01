@@ -25,6 +25,16 @@ pub fn handle_code_action(msg: &Value, workspace: Option<&WorkspaceIndex>, overl
 }
 
 pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&WorkspaceIndex>, overlay_mgr: &OverlayManager, defer_edit: bool) -> LspResult<Value> {
+    collect_actions(msg, workspace, overlay_mgr, defer_edit, |_| true)
+}
+
+pub(in crate::lsp) fn collect_actions(
+    msg: &Value,
+    workspace: Option<&WorkspaceIndex>,
+    overlay_mgr: &OverlayManager,
+    defer_edit: bool,
+    keep: impl Fn(&Value) -> bool,
+) -> LspResult<Value> {
     let params = msg.get("params").ok_or_else(|| LspError::invalid_params("Missing params object"))?;
 
     let uri = params["textDocument"]["uri"].as_str().ok_or_else(|| LspError::invalid_params("Missing textDocument.uri"))?;
@@ -158,6 +168,7 @@ pub fn handle_code_action_with_options(msg: &Value, workspace: Option<&Workspace
     }
 
     let content_hash = ridx_format::normalized_source_hash(doc_text.as_bytes());
+    actions.retain(keep);
     for action in &mut actions {
         let mut has_data = false;
         if let Some(data) = action.get_mut("data").and_then(|d| d.as_object_mut()) {

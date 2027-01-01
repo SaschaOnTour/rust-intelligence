@@ -14,9 +14,28 @@ use ridx_format::WorkspaceIndex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+mod owners;
+mod pending;
+
+/// A loaded folder or one still indexing takes precedence over a member package. An external
+/// source belongs to the workspace that compiled it, even if a different manifest is closer.
+pub(crate) fn workspace_root_of(mr: &MultiRootWorkspace, reindex: &super::reindex::Reindexer, file: &Path) -> Option<PathBuf> {
+    let file = ridx_format::canonicalize_best_effort(file);
+    let loaded = mr.roots().filter(|r| file.starts_with(r)).map(Path::to_path_buf);
+    loaded
+        .chain(reindex.root_for(&file))
+        .max_by_key(|r| r.as_os_str().len())
+        .or_else(|| mr.find_workspace_for_path(&file).and_then(|ws| ws.workspace_root().map(Path::to_path_buf)))
+        .or_else(|| (!super::reindex::is_cached_source(&file)).then(|| file.ancestors().find(|d| d.join("Cargo.toml").is_file()).map(Path::to_path_buf)).flatten())
+}
+
 pub struct MultiRootWorkspace {
     pub(crate) moves: super::live_move::Moves,
+    links: owners::Links,
+    focus: Option<(PathBuf, usize)>,
     roots: Vec<(PathBuf, WorkspaceIndex)>,
+    /// Cargo folders the client opened, but for which no index could be loaded yet.
+    unloaded: std::collections::BTreeSet<PathBuf>,
     /// Per root, the path its index was opened by when that is not the root itself (`W/target/ridx`, a variant
     /// directory, an index kept elsewhere): removing that path removes the root, and only it (review of 6b8ee66c).
     opened_as: Vec<(PathBuf, PathBuf)>,
@@ -36,7 +55,16 @@ impl Default for MultiRootWorkspace {
 
 impl MultiRootWorkspace {
     pub fn new() -> Self {
-        Self { moves: Default::default(), roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new(), published: Vec::new() }
+        Self {
+            moves: Default::default(),
+            links: Default::default(),
+            focus: None,
+            roots: Vec::new(),
+            unloaded: Default::default(),
+            opened_as: Vec::new(),
+            ready: Vec::new(),
+            published: Vec::new(),
+        }
     }
 
     pub(crate) fn prepare_moves(&mut self, ov: &crate::overlay::OverlayManager) {
@@ -106,12 +134,10 @@ impl MultiRootWorkspace {
         self.roots.iter().enumerate().filter(|(i, _)| loaded.contains(i)).map(|(_, (_, ws))| ws).collect()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.roots.len()
     }
@@ -124,6 +150,8 @@ impl MultiRootWorkspace {
 
     pub fn clear(&mut self) {
         self.moves = Default::default();
+        self.links.clear();
+        self.unloaded.clear();
         self.roots.clear();
         self.opened_as.clear();
         self.ready.clear();
@@ -171,6 +199,8 @@ impl MultiRootWorkspace {
         }
 
         if let Ok(ws) = WorkspaceIndex::open(&norm_path) {
+            self.unloaded.remove(&norm_path);
+            self.unloaded.remove(&root_dir);
             // An index opened by where it is kept (`W/target/ridx`, flat or with a manifest, a variant directory, a shard,
             // one kept elsewhere) answers for the workspace it records (`W`): the guard of a failed index and the choice of
             // the index answering a file go by the same roots (reviews of 3e51faf9 and 6b8ee66c). A source folder (with a
@@ -189,11 +219,18 @@ impl MultiRootWorkspace {
             self.roots.push((root_dir, ws));
             return true;
         }
+        if root_dir.join("Cargo.toml").is_file() {
+            self.unloaded.insert(root_dir);
+        }
         false
     }
 
     pub fn remove_root(&mut self, path: &Path) -> bool {
         let norm_path = ridx_format::canonicalize_best_effort(path);
+        self.unloaded.remove(&norm_path);
+        if let Some(dir) = norm_path.parent().filter(|_| norm_path.ends_with("Cargo.toml")) {
+            self.unloaded.remove(dir);
+        }
         let before_len = self.roots.len();
         // A root named exactly is removed alone; only a path no root has is taken for an alias.
         let exact = self.roots.iter().any(|(p, _)| p == &norm_path || p == path);
@@ -214,31 +251,6 @@ impl MultiRootWorkspace {
         self.opened_as.retain(|(r, _)| roots.iter().any(|(p, _)| p == r));
         self.published.retain(|(r, _)| roots.iter().any(|(p, _)| p == r));
         self.roots.len() < before_len
-    }
-
-    pub fn find_workspace_for_path(&self, file_path: &Path) -> Option<&WorkspaceIndex> {
-        if self.roots.len() <= 1 {
-            return self.roots.first().map(|(_, ws)| ws);
-        }
-        let canon = ridx_format::canonicalize_cached(file_path);
-        let mut best_match: Option<(usize, &WorkspaceIndex)> = None;
-
-        for (root, ws) in &self.roots {
-            if canon.starts_with(root) {
-                let match_len = root.as_os_str().len();
-                if let Some((best_len, _)) = best_match {
-                    if match_len > best_len {
-                        best_match = Some((match_len, ws));
-                    }
-                } else {
-                    best_match = Some((match_len, ws));
-                }
-            }
-        }
-
-        // The source of a library is in none of them. One may not have that library.
-        let with_library = || self.all_workspaces().find(|ws| file_path.to_str().is_some_and(|file| super::closed_files::has_source(ws, file)));
-        best_match.map(|(_, ws)| ws).or_else(with_library).or_else(|| self.roots.first().map(|(_, ws)| ws))
     }
 
     pub fn first_workspace(&self) -> Option<&WorkspaceIndex> {
@@ -302,6 +314,9 @@ impl MultiRootWorkspace {
     #[inline]
     pub fn doc_ws(&self, msg: &Value) -> Option<&WorkspaceIndex> {
         let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+        if uri.is_empty() {
+            return self.first_workspace();
+        }
         let file = super::protocol::uri_to_path(uri);
         self.find_workspace_for_path(Path::new(&file))
     }
@@ -333,8 +348,18 @@ impl MultiRootWorkspace {
     }
     /// `file` changed on disk, or a document that had another text was closed.
     pub fn file_changed(&self, file: &str) {
-        if let Some(ws) = self.find_workspace_for_path(Path::new(file)) {
-            super::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).file_changed(Path::new(file));
+        let path = Path::new(file);
+        let notify = |ws| super::navigation::live_db_for(ws).lock().unwrap_or_else(|e| e.into_inner()).file_changed(path);
+        let primary = self.find_workspace_for_path(path);
+        if let Some(ws) = primary {
+            notify(ws);
+        }
+        if self.len() > 1 {
+            for (_, _, ws) in self.owners(&ridx_format::canonicalize_cached(path)) {
+                if primary.is_none_or(|w| !std::ptr::eq(w, ws)) {
+                    notify(ws);
+                }
+            }
         }
     }
 
@@ -344,14 +369,21 @@ impl MultiRootWorkspace {
                 for op in files {
                     let old_uri = op["oldUri"].as_str().unwrap_or("");
                     let new_uri = op["newUri"].as_str().unwrap_or("");
-                    overlay_mgr.rename(&super::protocol::uri_to_path(old_uri), new_uri, &super::protocol::uri_to_path(new_uri));
+                    let (old, new) = (super::protocol::uri_to_path(old_uri), super::protocol::uri_to_path(new_uri));
+                    self.note_links(&old, "");
+                    overlay_mgr.rename(&old, new_uri, &new);
+                    if let Some(open) = overlay_mgr.get(&new) {
+                        self.note_links(&new, &open.text);
+                    }
                 }
             }
         } else if method == "workspace/didDeleteFiles" {
             if let Some(files) = msg["params"]["files"].as_array() {
                 for op in files {
                     let uri = op["uri"].as_str().unwrap_or("");
-                    overlay_mgr.close(&super::protocol::uri_to_path(uri));
+                    let file = super::protocol::uri_to_path(uri);
+                    self.note_links(&file, "");
+                    overlay_mgr.close(&file);
                 }
             }
         }

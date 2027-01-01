@@ -194,6 +194,7 @@ pub mod session_cache_tests;
 pub mod session_library_tests;
 pub mod shard_tests;
 mod shared_files_tests;
+mod shared_module_tests;
 mod shared_names_tests;
 mod shared_text_tests;
 pub mod snapshot_tests;

@@ -40,7 +40,7 @@ impl WorkspaceIndex {
             // The resolved path as stored or in a stored form, by the same rules as the path asked for: a workspace crate
             // may store a linked file's target relative to the workspace root, outside its own package (review of PR #22).
             if let Some((fid, s)) = self.lexical_file_id(reader_idx, &canon_p, is_clean_posix_bytes(canon_p.as_os_str().as_encoded_bytes())) {
-                return Some((s.to_string(), Some(fid)));
+                return Some((s.into_owned(), Some(fid)));
             }
             if let Some(ref cr) = canon_root {
                 if !canon_p.starts_with(cr) {
@@ -109,6 +109,9 @@ impl WorkspaceIndex {
         if let Some(fid) = self.reader_find_file_id(reader_idx, file) {
             return Some(fid);
         }
+        if let Some((id, _)) = self.anchored_file_id(reader_idx, p) {
+            return Some(id);
+        }
         let roots = [self.workspace_root.as_deref(), root_opt];
         for anchor in roots.into_iter().flatten() {
             let joined = anchor.join(p);
@@ -166,7 +169,7 @@ impl WorkspaceIndex {
             // package root).
             let p_clean = is_clean_posix_bytes(p.as_os_str().as_encoded_bytes());
             if let Some((_, s)) = self.lexical_file_id(reader_idx, p, p_clean) {
-                return if s == file { Some(std::borrow::Cow::Borrowed(file)) } else { owned(s) };
+                return if s == file { Some(std::borrow::Cow::Borrowed(file)) } else { owned(&s) };
             }
             return self.canonical_target_for_reader(reader_idx, p, false).map(|(s, _)| std::borrow::Cow::Owned(s));
         }
@@ -178,6 +181,9 @@ impl WorkspaceIndex {
         // anchors to a stored file is not resolved.
         if stored(file) {
             return Some(std::borrow::Cow::Borrowed(file));
+        }
+        if let Some((_, name)) = self.anchored_file_id(reader_idx, p) {
+            return Some(std::borrow::Cow::Owned(name));
         }
         let roots = [self.workspace_root.as_deref(), root_opt];
         for anchor in roots.into_iter().flatten() {

@@ -9,7 +9,7 @@
  */
 
 use super::*;
-use crate::lsp::{dispatch::workspace_root_of, presentation::flycheck::FlycheckState, protocol::uri_to_path, MultiRootWorkspace};
+use crate::lsp::{presentation::flycheck::FlycheckState, protocol::uri_to_path, MultiRootWorkspace};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -93,14 +93,18 @@ impl Reindexer {
         self.received.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|one| root.is_none_or(|root| one == root))
     }
 
-    pub(crate) fn saved(&self, root: &Path, file: &Path, flycheck: &FlycheckState) {
+    pub(crate) fn saved(&self, mr: &MultiRootWorkspace, file: &Path, flycheck: &FlycheckState) {
         let file = ridx_format::canonicalize_best_effort(file);
-        if file.strip_prefix(root).unwrap_or(&file).components().any(|c| c.as_os_str() == "target") {
-            return;
+        let mut roots = mr.affected_roots(self, &file);
+        roots.retain(|root| !file.strip_prefix(root).unwrap_or(&file).components().any(|c| c.as_os_str() == "target"));
+        for root in &roots {
+            self.trigger_for_change(root, &file);
         }
-        self.trigger_for_change(root, &file);
-        if flycheck.mark_saved_for_check(&file) && !self.check_deferred(root) {
-            flycheck.saved_checks(vec![root.to_owned()]);
+        if !roots.is_empty() && flycheck.mark_saved_for_check(&file) {
+            roots.retain(|root| !self.check_deferred(root));
+            if !roots.is_empty() {
+                flycheck.saved_checks(roots);
+            }
         }
     }
 
@@ -109,27 +113,32 @@ impl Reindexer {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|change| {
-                let file = uri_to_path(change["uri"].as_str()?);
+            .filter_map(|change| change["uri"].as_str())
+            .filter_map(|uri| {
+                let file = uri_to_path(uri);
                 mr.file_changed(&file);
                 let file = PathBuf::from(file);
-                Some((workspace_root_of(mr, self, &file)?, file))
+                let owners = mr.affected_roots(self, &file);
+                (!owners.is_empty()).then_some((owners, file))
             })
             .collect();
         if changes.is_empty() {
             return;
         }
         let reindex = self.clone();
-        let batch = self.receive(changes.iter().map(|(root, _)| root.clone()).collect());
+        let batch = self.receive(changes.iter().flat_map(|(owners, _)| owners.iter().cloned()).collect());
         // Zed can report a whole tree on rescan. Keep its disk reads off the server loop.
         std::thread::spawn(move || {
             let _batch = batch;
             let mut roots = Vec::new();
-            for (root, file) in changes {
+            for (owners, file) in changes {
                 let file = ridx_format::canonicalize_best_effort(&file);
-                reindex.trigger_for_change(&root, &file);
-                if is_checked_source(&root, &file) && flycheck.mark_changed_for_check(&file) && !roots.contains(&root) && !reindex.check_deferred(&root) {
-                    roots.push(root);
+                let changed = std::cell::LazyCell::new(|| flycheck.mark_changed_for_check(&file));
+                for root in owners {
+                    reindex.trigger_for_change(&root, &file);
+                    if is_checked_source(&root, &file) && *changed && !roots.contains(&root) && !reindex.check_deferred(&root) {
+                        roots.push(root);
+                    }
                 }
             }
             if !roots.is_empty() {

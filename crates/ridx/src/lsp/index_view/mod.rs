@@ -49,6 +49,7 @@ mod other_crates;
 mod places;
 mod requests;
 mod setting;
+mod shared_roots;
 mod taken;
 mod target;
 mod through_crates;

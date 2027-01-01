@@ -23,7 +23,7 @@ pub(crate) fn note_edit(session: &SessionIndexer, msg: &serde_json::Value, mr: &
         return;
     }
     let file = super::protocol::uri_to_path(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""));
-    if let Some(root) = super::dispatch::workspace_root_of(mr, reindex, Path::new(&file)) {
+    for root in mr.affected_roots(reindex, Path::new(&file)) {
         session.edited(&root);
     }
 }
@@ -65,7 +65,8 @@ pub(crate) fn step(
             replaced |= back_to_published(mr, ov, &root);
         }
     }
-    for root in session.start_due(|root| edited_buffers(ov, root, &|p| session.is_wanted(root, p))) {
+    let due = session.start_due(|root| edited_buffers(ov, root, mr, &|p| session.is_wanted(root, p)));
+    for root in due {
         touched.extend(diags.clear(&root, &has_check));
         if session.retire(&root) {
             replaced |= back_to_published(mr, ov, &root);
@@ -165,14 +166,14 @@ fn back_to_published(mr: &mut super::MultiRootWorkspace, ov: &mut crate::overlay
     true
 }
 
-/// The open buffers under `root` whose text is not the file's on disk: every edited one, not only those changed since
+/// The open buffers of `root`, including linked modules, whose text differs from disk: every edited one, not only those changed since
 /// the last session index (that one compiled the others from their buffers too); and those as saved a request waits
 /// for the diagnostics of (`wanted`). Not one that is gone from disk: a file that was moved would be there twice.
-fn edited_buffers(ov: &crate::overlay::OverlayManager, root: &Path, wanted: &dyn Fn(&Path) -> bool) -> Vec<Snapshot> {
+fn edited_buffers(ov: &crate::overlay::OverlayManager, root: &Path, mr: &super::MultiRootWorkspace, wanted: &dyn Fn(&Path) -> bool) -> Vec<Snapshot> {
     let mut out = Vec::new();
     for key in ov.open_file_paths() {
         let path = ridx_format::canonicalize_best_effort(Path::new(&key));
-        if !path.starts_with(root) || path.extension().is_none_or(|x| x != "rs") {
+        if !(path.starts_with(root) && path.extension().is_some_and(|x| x == "rs")) && !mr.owners(&path).any(|(_, r, _)| r == root) {
             continue;
         }
         let Some(o) = ov.get(&key) else { continue };
@@ -233,11 +234,12 @@ mod tests {
         std::fs::write(&path, "x").unwrap();
         let mut ov = crate::overlay::OverlayManager::new();
         ov.open_with_provenance("file:///a.rs", &path, 1, "x".into(), true);
-        assert!(edited_buffers(&ov, &root, &|_| false).is_empty(), "as saved: not compiled");
+        let mr = super::super::MultiRootWorkspace::new();
+        assert!(edited_buffers(&ov, &root, &mr, &|_| false).is_empty(), "as saved: not compiled");
         let session = SessionIndexer::default();
         session.want(&PathBuf::from(&path), &root);
         assert!(session.is_wanted(&root, &PathBuf::from(&path)) && session.state_of(&root).0, "a session is due");
-        assert_eq!(edited_buffers(&ov, &root, &|p| session.is_wanted(&root, p)).len(), 1);
+        assert_eq!(edited_buffers(&ov, &root, &mr, &|p| session.is_wanted(&root, p)).len(), 1);
         // Review of 7501440b: opened through a link, wanted by its path: the same buffer. (Unix: a symlink on Windows
         // needs a privilege the user may not have.)
         #[cfg(unix)]
@@ -246,7 +248,7 @@ mod tests {
             std::os::unix::fs::symlink(root.join("a.rs"), &link).unwrap();
             let mut by_link = crate::overlay::OverlayManager::new();
             by_link.open_with_provenance("file:///link.rs", &link.to_string_lossy(), 1, "x".into(), true);
-            assert_eq!(edited_buffers(&by_link, &root, &|p| session.is_wanted(&root, p)).len(), 1);
+            assert_eq!(edited_buffers(&by_link, &root, &mr, &|p| session.is_wanted(&root, p)).len(), 1);
         }
     }
 
@@ -260,10 +262,11 @@ mod tests {
         let mut ov = crate::overlay::OverlayManager::new();
         ov.open_with_provenance("file:///a.rs", &path, 1, "x".into(), true);
         std::fs::remove_file(&path).unwrap();
-        assert!(edited_buffers(&ov, &root, &|_| false).is_empty());
-        assert!(edited_buffers(&ov, &root, &|_| true).is_empty(), "asked about");
+        let mr = super::super::MultiRootWorkspace::new();
+        assert!(edited_buffers(&ov, &root, &mr, &|_| false).is_empty());
+        assert!(edited_buffers(&ov, &root, &mr, &|_| true).is_empty(), "asked about");
         ov.update_document(&path, 2, "y".into());
-        assert_eq!(edited_buffers(&ov, &root, &|_| false).len(), 1, "not saved");
+        assert_eq!(edited_buffers(&ov, &root, &mr, &|_| false).len(), 1, "not saved");
     }
 
     /// Review of 88fe53d0: a build of a buffer closed or opened again since is not installed.

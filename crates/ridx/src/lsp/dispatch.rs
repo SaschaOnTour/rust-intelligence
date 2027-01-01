@@ -28,19 +28,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The root of the workspace `file` belongs to: the innermost loaded workspace holding it, else the root being indexed
-/// for the first time that holds it, else the nearest directory with a `Cargo.toml` (not in a library's sources),
-/// else the workspace a single-root session falls back to. Review of 30e62913: a file of an unindexed second root
-/// went to the first one, and one of a member crate to that crate rather than to its workspace being indexed.
-pub(crate) fn workspace_root_of(mr: &MultiRootWorkspace, reindex: &super::reindex::Reindexer, file: &Path) -> Option<PathBuf> {
-    let file = ridx_format::canonicalize_best_effort(file);
-    let loaded = mr.all_workspaces().filter_map(|ws| ws.workspace_root()).map(ridx_format::canonicalize_best_effort).filter(|r| file.starts_with(r));
-    loaded
-        .max_by_key(|r| r.as_os_str().len())
-        .or_else(|| reindex.root_for(&file))
-        .or_else(|| (!super::reindex::is_cached_source(&file)).then(|| file.ancestors().find(|d| d.join("Cargo.toml").is_file()).map(Path::to_path_buf)).flatten())
-        .or_else(|| mr.find_workspace_for_path(&file).and_then(|ws| ws.workspace_root().map(Path::to_path_buf)))
-}
+pub(crate) use super::workspace::workspace_root_of;
 
 /// Loads an index written since it was last read (a background reindex, `ridx index` by hand, a variant switch):
 /// rebases the open buffers, drops what was derived from the old one, and has the client fetch again what it shows
@@ -63,6 +51,9 @@ pub(crate) fn reload_changed_index<W: Write>(
             any_reloaded = true;
             ws.workspace_root().into_iter().for_each(|root| lifecycle.reindex.compare_again(root));
         }
+    }
+    if any_reloaded {
+        mr.refresh_links(ov);
     }
     refresh_after_load(writer, lifecycle, any_reloaded)
 }
@@ -218,6 +209,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let text = msg["params"]["textDocument"]["text"].as_str().unwrap_or("");
             let version = msg["params"]["textDocument"]["version"].as_i64().unwrap_or(1) as i32;
             super::closed_files::open_document(uri, text, version, mr, ov);
+            mr.note_links(&uri_to_path(uri), text);
             conv.invalidate(&uri_to_path(uri));
             return Ok(true);
         }
@@ -235,6 +227,9 @@ pub fn dispatch_lsp_message<W: Write>(
                 }
             }
             conv.invalidate(&file);
+            if let Some(open) = ov.get(&file) {
+                mr.note_links(&file, &open.text);
+            }
             if !lifecycle.client_pull_diagnostics() {
                 publish_reconciled_diagnostics(uri, Some(version), ov, &lifecycle.flycheck, writer)?;
             }
@@ -245,6 +240,7 @@ pub fn dispatch_lsp_message<W: Write>(
             let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
             let file = uri_to_path(uri);
             ov.close_document(&file);
+            mr.close_links(&file);
             conv.invalidate(&file);
             lifecycle.index_view.look_again();
             mr.file_changed(&file);
@@ -259,9 +255,7 @@ pub fn dispatch_lsp_message<W: Write>(
             conv.invalidate(&file);
             lifecycle.index_view.look_again();
             mr.file_changed(&file);
-            if let Some(ref root) = workspace_root_of(mr, &lifecycle.reindex, Path::new(&file)) {
-                lifecycle.reindex.saved(root, Path::new(&file), &lifecycle.flycheck);
-            }
+            lifecycle.reindex.saved(mr, Path::new(&file), &lifecycle.flycheck);
             return Ok(true);
         }
 
@@ -296,6 +290,7 @@ pub fn dispatch_lsp_message<W: Write>(
             }
             lifecycle.index_view.look_again();
             lifecycle.reindex.watched(&msg, mr, lifecycle.flycheck.clone());
+            mr.refresh_links(ov);
             return Ok(true);
         }
 
@@ -344,13 +339,14 @@ pub fn dispatch_lsp_message<W: Write>(
         "textDocument/moniker" => Ok(handle_moniker(&msg, mr.doc_ws(&msg), ov, conv)),
         "moniker/resolve" => Ok(handle_moniker_resolve(&msg)),
         "textDocument/content" | "workspace/textDocumentContent" => Ok(handle_text_document_content(&msg, ov)),
+        "ridx/safeDelete" => Ok(super::shared_edits::delete(&msg, mr, ov, conv)),
         m if m.starts_with("ridx/") => super::ridx_methods::dispatch(m, &msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/linkedEditingRange" => Ok(handle_linked_editing_range(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/formatting" => Ok(handle_formatting(&msg, ov)),
         "textDocument/rangeFormatting" => Ok(handle_range_formatting(&msg, ov)),
         "textDocument/onTypeFormatting" => Ok(handle_on_type_formatting(&msg, ov)),
-        "textDocument/codeAction" => handle_code_action_with_options(&msg, mr.doc_ws(&msg), ov, lifecycle.client_resolve_code_action_edit()),
-        "codeAction/resolve" => handle_code_action_resolve(&msg, mr.resolve_code_action_ws(&msg), ov),
+        "textDocument/codeAction" => super::shared_edits::actions(&msg, mr, ov, lifecycle.client_resolve_code_action_edit()),
+        "codeAction/resolve" => super::shared_edits::resolve(&msg, mr, ov),
         "workspace/executeCommand" => {
             if let Some(res) = try_dispatch_apply_edits_command(&msg, ov, lifecycle, writer, &mut id)? {
                 lifecycle.closed_files.close(ov);
@@ -362,7 +358,7 @@ pub fn dispatch_lsp_message<W: Write>(
         _ => {
             let unread = lifecycle.index_view.unread(&msg, World { mr, ov, conv });
             lifecycle.closed_files.open_beside(unread, mr, ov, conv);
-            let answer = lifecycle.index_view.answer(&msg, World { mr, ov, conv }, ra_show_references);
+            let answer = lifecycle.index_view.answer_in_roots(&msg, mr, ov, conv, ra_show_references);
             answer.unwrap_or_else(|| Err(super::error::LspError::method_not_found(format!("Method not found: {method}"))))
         }
     };

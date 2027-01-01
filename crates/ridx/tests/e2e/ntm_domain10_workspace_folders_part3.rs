@@ -78,7 +78,7 @@ fn test_did_change_workspace_folders_routing_longest_prefix() {
 }
 
 #[test]
-fn test_did_change_workspace_folders_file_outside_all_roots_falls_back() {
+fn test_did_change_workspace_folders_unrelated_file_has_no_owner() {
     let mut mr = MultiRootWorkspace::new();
     let ts = create_temp_shard("fallback_crate");
     let event = json!({
@@ -91,8 +91,8 @@ fn test_did_change_workspace_folders_file_outside_all_roots_falls_back() {
     assert_eq!(mr.len(), 1);
 
     let external_file = PathBuf::from("/completely/different/external/file.rs");
-    let ws = mr.find_workspace_for_path(&external_file).unwrap();
-    assert_eq!(ws.readers()[0].crate_name(), "fallback_crate");
+    assert!(mr.find_workspace_for_path(&external_file).is_none());
+    assert_eq!(mr.find_workspace_for_path(&ts.dir.join("src/new.rs")).unwrap().readers()[0].crate_name(), "fallback_crate");
 }
 
 #[test]

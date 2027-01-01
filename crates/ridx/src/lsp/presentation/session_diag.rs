@@ -71,12 +71,12 @@ pub struct SessionDiagnostics {
 /// The root and the session's diagnostics of `file` (canonical) in `roots`: from the innermost root whose session has
 /// the file.
 fn of_in<'a>(roots: &'a Roots, file: &Path) -> Option<(&'a PathBuf, &'a SessionFile)> {
-    roots.iter().filter(|(r, files)| file.starts_with(r) && files.contains_key(file)).max_by_key(|(r, _)| r.as_os_str().len()).map(|(r, files)| (r, &files[file]))
+    roots.iter().filter_map(|(r, files)| Some((r, files.get(file)?))).max_by_key(|(r, _)| (file.starts_with(r), r.as_os_str().len(), *r))
 }
 
 /// The root and outcome answering for `file` (canonical) in `outcomes`: of the innermost root whose session compiled it.
 fn outcome_of<'a>(outcomes: &'a Outcomes, file: &Path) -> Option<(&'a PathBuf, &'a Outcome)> {
-    outcomes.iter().filter(|(r, o)| file.starts_with(r) && o.contains_key(file)).max_by_key(|(r, _)| r.as_os_str().len()).map(|(r, o)| (r, &o[file]))
+    outcomes.iter().filter_map(|(r, files)| Some((r, files.get(file)?))).max_by_key(|(r, _)| (file.starts_with(r), r.as_os_str().len(), *r))
 }
 
 /// Whether what a client is sent of a file changes from `before` to `after` (the session's result for it and the root

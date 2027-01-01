@@ -117,11 +117,35 @@ impl<'t> Parsed<'t> {
     pub fn path_before(&self, byte: usize) -> Vec<usize> {
         let (mut names, mut before) = (Vec::new(), &self.text.text[..byte]);
         while let Some(path) = before.trim_end().strip_suffix("::").map(str::trim_end) {
+            let path = without_arguments(path);
             let Some(name) = raw_names::token_at(path, path.len()) else { break };
             names.insert(0, name.start);
             before = &path[..name.start];
         }
         names
+    }
+
+    /// The name at the byte `at` with those in front of it, in the braces of a `use` too, and the byte that the first starts at.
+    pub fn names_to(&self, at: usize) -> (Vec<&'t str>, usize) {
+        let text = self.text;
+        let of_import = |import: &'_ Import| {
+            let last = import.leaf.path.iter().position(|name| name.start == at)?;
+            Some((import.leaf.path[..=last].iter().map(|name| text.plain(name)).collect(), import.leaf.path[0].start))
+        };
+        let of_code = || {
+            let starts: Vec<usize> = self.path_before(at).into_iter().chain([at]).collect();
+            (starts.iter().filter_map(|&start| raw_names::token_at(&text.text, start)).map(|name| text.plain(&name)).collect(), starts[0])
+        };
+        self.imports.iter().find_map(of_import).unwrap_or_else(of_code)
+    }
+
+    /// The path of the item that `import` brings in: `one::fresh` of `one::fresh::{self}`.
+    pub fn path_of(&self, import: &Import) -> Vec<&'t str> {
+        let mut path: Vec<&str> = import.leaf.path.iter().map(|name| self.text.plain(name)).collect();
+        if path.len() > 1 && path.last() == Some(&"self") {
+            path.pop();
+        }
+        path
     }
 
     /// The blocks around `byte` up to the module, each by its start and with whether it is that module.
@@ -350,5 +374,45 @@ impl Texts<'_> {
         self.numbers.insert(canon, None);
         let text = Text::of(path.to_str()?, ov, conv).filter(|text| raw_names::places(&text.text, self.name).next().is_some())?;
         Some(self.add(text))
+    }
+}
+
+/// `path` without the types in angle brackets that it ends with: `Thing` of `Thing::<Vec<u8>>`. Without a name in front of them it stays.
+fn without_arguments(path: &str) -> &str {
+    let (mut depth, mut before) = (0usize, None);
+    for (at, c) in path.char_indices().rev() {
+        match c {
+            // The arrow of `fn() -> u8`.
+            '>' if path[..at].ends_with('-') => {}
+            '>' => depth += 1,
+            '<' => depth = depth.saturating_sub(1),
+            '{' | '}' | ';' => return path,
+            _ => {}
+        }
+        if depth == 0 {
+            before = (c == '<').then(|| path[..at].trim_end());
+            break;
+        }
+    }
+    let name = before.map(|before| before.strip_suffix("::").map_or(before, str::trim_end));
+    name.filter(|name| raw_names::token_at(name, name.len()).is_some()).unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_in_angle_brackets_are_no_part_of_a_path() {
+        let cases = [
+            ("one::Thing::<Vec<u8>>", "one::Thing"),
+            ("Thing<u8>", "Thing"),
+            ("Thing::<fn(u8) -> u8>", "Thing"),
+            ("Thing", "Thing"),
+            ("<Thing as Port>", "<Thing as Port>"),
+            ("a > b", "a > b"),
+            ("Thing::<{ 1 > 0 }>", "Thing::<{ 1 > 0 }>"),
+        ];
+        cases.into_iter().for_each(|(path, expected)| assert_eq!(without_arguments(path), expected));
     }
 }

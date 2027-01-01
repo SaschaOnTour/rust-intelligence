@@ -101,6 +101,9 @@ impl<'a> Texts<'a> {
     /// else has the name.
     pub fn named_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let named = || self.item_there((file, text, at), false);
+        if self.is_by_text_alone(file) {
+            return named();
+        }
         let by_text = || named().or_else(|| self.if_compiled((file, text, at), named)).or_else(|| self.named_through(file, text, at));
         self.declared_in_library(file, text, at).map(Ok).or_else(by_text)
     }
@@ -109,6 +112,9 @@ impl<'a> Texts<'a> {
     pub fn of_trait(&self, place: &LiveLocation) -> Option<Item<'a>> {
         let file = name_of(&place.file);
         let at = byte_of_place(&self.text_now(&file)?, place) as u32;
+        if self.is_by_text_alone(&file) {
+            return self.of_trait_by_name(&file, at as usize);
+        }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).trait_item_at(self.ws, &file, at, Some(self.now));
         target.and_then(|target| self.known_target(target)).or_else(|| self.of_trait_by_name(&file, at as usize))
     }
@@ -137,6 +143,9 @@ impl<'a> Texts<'a> {
     /// The same for a rename: of an implementation it is about the item of the trait.
     pub fn renamed_at(&self, file: &str, text: &str, at: usize) -> Option<Item<'a>> {
         let renamed = || self.item_there((file, text, at), true);
+        if self.is_by_text_alone(file) {
+            return renamed();
+        }
         renamed().or_else(|| self.if_compiled((file, text, at), renamed)).or_else(|| Some(self.or_of_trait(self.named_through(file, text, at)?)))
     }
 

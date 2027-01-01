@@ -12,6 +12,7 @@
 
 use super::editing::shorthand::Shorthands;
 use super::in_threads::in_threads;
+use super::index_view::TextCrates;
 use crate::overlay::imports::ChangedImports;
 use crate::overlay::{has_no_file, LineMap};
 use ridx_format::{is_source_of, WorkspaceIndex};
@@ -28,18 +29,25 @@ pub(crate) struct Moved {
     pub lines: LineMap,
     /// Whether the index does not have the file. Both texts are the one of now then.
     pub is_unindexed: bool,
+    /// The crates that are known by their texts alone, when this is a file of one.
+    pub by_text: Option<Arc<TextCrates>>,
     shorthands: OnceLock<Shorthands>,
     imports: OnceLock<Option<ChangedImports>>,
 }
 
 impl Moved {
     pub fn new(indexed: String, now: String) -> Self {
-        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, shorthands: OnceLock::new(), imports: OnceLock::new() }
+        Self { lines: LineMap::new(&indexed, &now), indexed, now, is_unindexed: false, by_text: None, shorthands: OnceLock::new(), imports: OnceLock::new() }
     }
 
     /// A file that the index does not have, with the text `now`.
     pub fn unindexed(now: String) -> Self {
         Self { is_unindexed: true, ..Self::new(now.clone(), now) }
+    }
+
+    /// The same, as a file of one of the crates `of`.
+    pub fn with_texts(self, of: Arc<TextCrates>) -> Self {
+        Self { by_text: Some(of), ..self }
     }
 
     /// The names of `now` that are a field and its value at once.

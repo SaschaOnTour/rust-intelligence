@@ -16,6 +16,7 @@
 use super::mapping::strip_leading_whitespace_and_comments;
 use ridx_format::raw_names::is_token_of;
 use ridx_syntax::{Token, TokenKind as T};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// A name between the brackets of a macro call or of an attribute.
@@ -79,9 +80,24 @@ fn takes(name: &str) -> Option<Takes> {
 struct Tokens<'a> {
     text: &'a str,
     all: Vec<Token>,
+    /// The names of macros of the standard library that are those of others here.
+    others: HashSet<&'a str>,
 }
 
-impl Tokens<'_> {
+impl<'a> Tokens<'a> {
+    /// Those of `text`. `is_other`: whether another macro than that of the standard library has a name.
+    fn of(text: &'a str, is_other: impl Fn(&str) -> bool) -> Self {
+        let all: Vec<Token> = ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect();
+        let word = |at: usize| all[at].text(text);
+        let called: HashSet<&str> = (1..all.len()).filter(|&at| all[at].kind == T::Bang).map(|at| word(at - 1)).filter(|name| takes(name).is_some()).collect();
+        // `macro_rules! vec { … }` and `use std::stringify as vec;` give the name here.
+        let is_declared = |at: usize| at > 1 && all[at - 1].kind == T::Bang && word(at - 2) == "macro_rules";
+        let is_given = |at: usize| at > 1 && all[at - 1].kind == T::As && word(at - 2) != word(at);
+        let given: HashSet<&str> = (0..all.len()).filter(|&at| called.contains(word(at)) && (is_declared(at) || is_given(at))).map(word).collect();
+        let others = called.into_iter().filter(|name| given.contains(name) || is_other(name)).collect();
+        Self { text, all, others }
+    }
+
     fn is(&self, i: usize, kind: T) -> bool {
         self.all.get(i).is_some_and(|token| token.kind == kind)
     }
@@ -191,7 +207,7 @@ impl Tokens<'_> {
     fn takes(&self, i: usize) -> Option<Takes> {
         let of = if i > 0 && self.is(i - 1, T::Colon) { (0..i).rev().find(|&at| !self.is(at, T::Colon)) } else { None };
         let is_std = of.is_none_or(|of| matches!(self.all[of].text(self.text), "std" | "core" | "alloc"));
-        takes(self.all[i].text(self.text)).filter(|_| is_std)
+        takes(self.all[i].text(self.text)).filter(|_| if of.is_some() { is_std } else { !self.others.contains(self.all[i].text(self.text)) })
     }
 
     /// The names that the call of the macro at `i` has in its strings and before `=`, and all in one that takes words. `call` is the outermost
@@ -237,7 +253,12 @@ impl Tokens<'_> {
 
 impl MacroArgs {
     pub fn of(text: &str) -> Self {
-        let tokens = Tokens { text, all: ridx_syntax::lex(text).into_iter().filter(|token| !token.is_trivia()).collect() };
+        Self::with(text, |_| false)
+    }
+
+    /// The same. `is_other`: whether `text` has a name, one of a macro of the standard library, for another one.
+    pub fn with(text: &str, is_other: impl Fn(&str) -> bool) -> Self {
+        let tokens = Tokens::of(text, is_other);
         let mut found = Self::default();
         // Where the last macro call ends that takes words: one in it is never made.
         let mut words = 0;
@@ -346,6 +367,8 @@ mod tests {
             ("#[cfg(any(a, b = \"c\"))] #[cfg_attr(not(d), e(f), g = 1)] #[h(i)] struct S;", "-cfg= -any= -a= -b= -cfg_attr= -not= -d= -g="),
             ("#[cfg_attr(a, b(c), cfg(d), cfg_attr(e, cfg(f)),)] struct S;", "-cfg_attr= -a= -cfg= -d= -cfg_attr= -e= -cfg= -f="),
             ("let x = \"{a}\"; f(\"{a}\"); a = 1; macro_rules! m { ($a:tt) => {} }", ""),
+            ("macro_rules! stringify { ($e:expr) => { $e } } stringify!(b); std::stringify!(c); concat!(d);", "-c= -d="),
+            ("use std::stringify as concat; concat!(b); use std::vec as vec; stringify!(c);", "-c="),
             ("println!(\"{a}", ""),
             ("println!(\"{a}\"", "+a"),
             ("println!(", ""),

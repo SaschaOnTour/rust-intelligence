@@ -11,7 +11,7 @@
 //! The `use … as` that give an item one name, in the texts of now. Two modules can do that, each for itself: a name in new text goes by
 //! one of them, and what it stands for does not tell by which.
 
-use super::places::{byte_of, character_of};
+use super::places::{byte_of, byte_of_col, character_of};
 use super::target::Target;
 use super::typed::{Same, Texts, Uses};
 use super::uses::is_keyword;
@@ -169,6 +169,29 @@ pub(super) fn other_names(texts: Texts<'_>, target: &Target<'_>, is_about: impl 
     found
 }
 
+/// The names that a `use … as` in the texts that were indexed gives `item`, used there or not.
+pub(super) fn names_in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, conv: &mut PositionConverter) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (file, uses) in uses_in_index(ws, item) {
+        let Some(text) = conv.text_of(&file) else { continue };
+        let lines: Vec<&str> = text.lines().collect();
+        // Most files have no such `use`, and only one that can is parsed.
+        let is_given_another = |&(line, col): &(u32, u32)| {
+            let of_line = lines.get(line as usize - 1).copied().unwrap_or_default();
+            let rest = raw_names::token_at(of_line, byte_of_col(of_line, col)).map_or("", |word| of_line[word.end..].trim_start());
+            rest.is_empty() || rest.starts_with("as") || rest.starts_with('/')
+        };
+        if !uses.iter().any(is_given_another) {
+            continue;
+        }
+        let text = text_of(&text);
+        let given = Parsed::new(&text).imports.into_iter().filter(|import| import.leaf.path.last().is_some_and(|item| uses.contains(&text.place_of(item.start))));
+        found.extend(given.filter_map(|import| import.leaf.alias).map(|alias| text.plain(&alias).to_string()));
+    }
+    found.retain(|name| name != "_" && !is_keyword(name));
+    found
+}
+
 /// The names that the `use … as` in `text`, the file `file`, give the item `target`.
 pub(super) fn names_given(texts: Texts<'_>, target: &Target<'_>, (file, text): (&str, &str), conv: &mut PositionConverter) -> Vec<String> {
     let (uses, text) = (Uses { texts, name: "", target }, text_of(text));
@@ -184,8 +207,8 @@ pub(super) fn names_given(texts: Texts<'_>, target: &Target<'_>, (file, text): (
     found
 }
 
-/// Those in the texts that were indexed.
-fn in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str, conv: &mut PositionConverter) -> Vec<Giver> {
+/// Where the workspace uses `item`, by the file: each line and column from 1.
+fn uses_in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>) -> BTreeMap<String, HashSet<(u32, u32)>> {
     let mut uses: BTreeMap<String, HashSet<(u32, u32)>> = BTreeMap::new();
     for r in ws.references_of_item(item) {
         let path = r.resolved_path();
@@ -193,8 +216,13 @@ fn in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str, conv
             uses.entry(file.to_string()).or_default().insert((r.span.start_line(), r.span.start_col()));
         }
     }
+    uses
+}
+
+/// Those in the texts that were indexed.
+fn in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>, name: &str, conv: &mut PositionConverter) -> Vec<Giver> {
     let mut found = Vec::new();
-    for (file, uses) in uses {
+    for (file, uses) in uses_in_index(ws, item) {
         let Some(text) = conv.text_of(&file).filter(|text| raw_names::places(text, name).next().is_some()) else { continue };
         let text = text_of(&text);
         let parsed = Parsed::new(&text);

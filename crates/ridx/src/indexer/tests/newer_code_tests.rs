@@ -1,0 +1,195 @@
+/*
+ * rust-intelligence — Ultra-fast, zero-memory code intelligence for Rust
+ * Copyright (c) 2026 Alexander Panasenko
+ *
+ * Contact: alex@prod.codes
+ * Author: https://prod.codes/about/
+ * Project: https://github.com/alex09x/rust-intelligence
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ */
+
+//! Questions about code that is newer than its index: a crate below it stopped compiling, so that it keeps the last index, or no run has
+//! come to it yet. `above` needs `base` and `middle`, and `sound` needs `base` alone.
+
+use super::asked_workspace::{package, Workspace};
+use super::certain_names_tests::rename;
+use super::lock_indexer_test;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+const BASE: &str = "pub trait Port {\n    fn go(&self);\n}\n\npub fn target() {}\n";
+const MIDDLE: &str = "pub fn middle() -> u8 {\n    1\n}\n";
+const BROKEN: &str = "pub fn middle() -> u8 {\n    \"text\"\n}\n";
+const SIDE: &str = "pub fn side() {}\npub trait Extra {}\npub struct Given {\n    pub size: u8,\n}\n";
+const ABOVE: &str = "pub struct Above;
+
+impl base::Port for Above {
+    fn go(&self) {}
+}
+
+pub fn in_above() {
+    base::target();
+    middle::middle();
+}
+";
+/// With the new dependency `side`. The module `other` has a `side` of its own.
+const ABOVE_NOW: &str = "pub struct Above;
+
+impl base::Port for Above {
+    fn go(&self) {}
+}
+use side::Extra;
+pub fn in_above() {
+    base::target();
+    middle::middle();
+}
+pub fn fresh() {
+    side::side();
+}
+impl Extra for Above {}
+mod other {
+    fn side() {}
+    fn own() {
+        side();
+        self::side();
+    }
+}
+";
+
+fn needs(names: &[&str]) -> String {
+    "[dependencies]\n".to_string() + &names.iter().map(|name| format!("{name} = {{ path = \"../{name}\" }}\n")).collect::<String>()
+}
+
+fn workspace(middle: &str) -> Option<Workspace> {
+    let sound = ABOVE.replace("Above", "Sound").replace("in_above", "in_sound").replace("    middle::middle();\n", "");
+    let crates = [("base", BASE, vec![]), ("middle", middle, vec![]), ("side", SIDE, vec![]), ("sound", &sound, vec!["base"]), ("above", ABOVE, vec!["base", "middle"])];
+    let mut texts = BTreeMap::from([("Cargo.toml".to_string(), "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n".to_string())]);
+    for (name, text, uses) in crates {
+        texts.insert(format!("crates/{name}/Cargo.toml"), package(name, &needs(&uses)));
+        texts.insert(format!("crates/{name}/src/lib.rs"), text.to_string());
+    }
+    Workspace::new("ridx_newer_code", texts)
+}
+
+const BASE_FILE: &str = "crates/base/src/lib.rs";
+const SIDE_FILE: &str = "crates/side/src/lib.rs";
+const ABOVE_FILE: &str = "crates/above/src/lib.rs";
+
+/// Writes the texts of now for `above`.
+fn change(ws: &mut Workspace) {
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, ABOVE_NOW);
+}
+
+/// What the answers about `side` have, by the texts of now.
+fn check_side(ws: &mut Workspace, when: &str) {
+    assert_eq!(ws.at("references", SIDE_FILE, "fn |side"), ["crates/above/src/lib.rs:12:11", "crates/side/src/lib.rs:1:8"], "{when}");
+    assert_eq!(ws.at("references", SIDE_FILE, "trait |Extra"), ["crates/above/src/lib.rs:14:6", "crates/above/src/lib.rs:6:11", "crates/side/src/lib.rs:2:11"], "{when}");
+    assert_eq!(ws.at("implementation", SIDE_FILE, "trait |Extra"), ["crates/above/src/lib.rs:14:16"], "{when}");
+    assert_eq!(ws.callers(SIDE_FILE, "fn |side"), ["fresh"], "{when}");
+    assert_eq!(ws.symbols("fresh"), ["crates/above/src/lib.rs:11:8"], "{when}");
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), ["crates/above/src/lib.rs:8:11", "crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"], "{when}");
+}
+
+#[test]
+fn the_first_index_is_made_while_a_crate_does_not_compile() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(BROKEN) else { return };
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), ["crates/above/src/lib.rs:8:11", "crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"]);
+    assert_eq!(ws.at("implementation", BASE_FILE, "trait |Port"), ["crates/above/src/lib.rs:3:21", "crates/sound/src/lib.rs:3:21"]);
+    assert_eq!(ws.callers(BASE_FILE, "fn |target"), ["in_above", "in_sound"]);
+    assert_eq!(ws.symbols("in_above"), ["crates/above/src/lib.rs:7:8"]);
+}
+
+#[test]
+fn a_new_dependency_of_a_crate_that_keeps_its_last_index() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    change(&mut ws);
+    check_side(&mut ws, "before the next run");
+    ws.index();
+    check_side(&mut ws, "after it");
+    ws.server.open(&ws.root.join(ABOVE_FILE));
+    check_side(&mut ws, "open");
+    ws.write("crates/middle/src/lib.rs", MIDDLE);
+    ws.index();
+    check_side(&mut ws, "mended");
+}
+
+#[test]
+fn questions_in_code_that_is_newer_than_its_index() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    change(&mut ws);
+    ws.index();
+    ws.server.open(&ws.root.join(ABOVE_FILE));
+    assert_eq!(ws.at("definition", ABOVE_FILE, "side::|side();"), ["crates/side/src/lib.rs:1:8"]);
+    assert_eq!(ws.at("definition", ABOVE_FILE, "self::|side();"), ["crates/above/src/lib.rs:16:8"]);
+    assert_eq!(ws.at("references", ABOVE_FILE, "side::|side();"), ["crates/above/src/lib.rs:12:11", "crates/side/src/lib.rs:1:8"]);
+    assert_eq!(ws.at("definition", ABOVE_FILE, "base::|target"), ["crates/base/src/lib.rs:5:8"]);
+    let shown = ws.ask("hover", ABOVE_FILE, "side::|side();");
+    assert!(shown["contents"]["value"].as_str().is_some_and(|text| text.contains("pub fn side()")), "{shown}");
+}
+
+/// A text that nobody saved, and a module that is new.
+#[test]
+fn a_new_module_uses_the_new_dependency() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write("crates/above/src/module.rs", "use side::side;\npub fn inside() {\n    side();\n}\n");
+    let uri = ws.server.open_with(&ws.root.join(ABOVE_FILE), &format!("{ABOVE}mod module;\n"));
+    let expected = ["crates/above/src/module.rs:1:11", "crates/above/src/module.rs:3:5", "crates/side/src/lib.rs:1:8"];
+    assert_eq!(ws.at("references", SIDE_FILE, "fn |side"), expected);
+    ws.server.notify(json!({ "method": "textDocument/didClose", "params": { "textDocument": { "uri": uri } } }));
+    ws.write(ABOVE_FILE, &format!("{ABOVE}mod module;\n"));
+    ws.index();
+    assert_eq!(ws.at("references", SIDE_FILE, "fn |side"), expected);
+}
+
+/// It is in neither the index nor the list of what that lacks, until a run comes to it.
+#[test]
+fn a_new_crate_is_known_before_the_next_run() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let without = ["crates/above/src/lib.rs:8:11", "crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"];
+    let with = ["crates/above/src/lib.rs:8:11", "crates/base/src/lib.rs:5:8", "crates/late/src/lib.rs:2:11", "crates/sound/src/lib.rs:8:11"];
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), without);
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/late/src/lib.rs", "pub fn late() {\n    base::target();\n    middle::middle();\n}\n");
+    ws.write("crates/late/Cargo.toml", &package("late", &needs(&["base", "middle"])));
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), with);
+    assert_eq!(ws.callers(BASE_FILE, "fn |target"), ["in_above", "in_sound", "late"]);
+    assert_eq!(ws.symbols("late"), ["crates/late/src/lib.rs:1:8"]);
+    ws.server.open(&ws.root.join("crates/late/src/lib.rs"));
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), with);
+    assert_eq!(ws.at("definition", "crates/late/src/lib.rs", "base::|target"), ["crates/base/src/lib.rs:5:8"]);
+    ws.index();
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), with);
+    ws.write("crates/middle/src/lib.rs", MIDDLE);
+    ws.index();
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), with);
+}
+
+/// On the new lines the texts tell more than the older index, which does not know what the new dependency has.
+#[test]
+fn the_new_dependency_hides_what_the_older_index_would_take() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn target() {{}}\n"));
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    let fresh = "use base::target;\npub fn fresh() {\n    use side::*;\n    target();\n}\npub fn again() {\n    target();\n    side::side();\n}\n";
+    ws.write(ABOVE_FILE, &format!("{ABOVE}{fresh}"));
+    ws.index();
+    ws.server.open(&ws.root.join(ABOVE_FILE));
+    let of_base = ["crates/above/src/lib.rs:11:11", "crates/above/src/lib.rs:17:5", "crates/above/src/lib.rs:8:11", "crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"];
+    assert_eq!(ws.at("references", BASE_FILE, "fn |target"), of_base);
+    assert_eq!(ws.at("references", SIDE_FILE, "fn |target"), ["crates/above/src/lib.rs:14:5", "crates/side/src/lib.rs:6:8"]);
+    assert_eq!(rename(&mut ws, BASE_FILE, "fn |target").0, of_base);
+    assert_eq!(rename(&mut ws, SIDE_FILE, "fn |side").0, ["crates/above/src/lib.rs:18:11", "crates/side/src/lib.rs:1:8"]);
+}

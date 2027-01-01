@@ -44,11 +44,64 @@ fn uri(path: &Path) -> String {
     path_to_uri(path.to_str().unwrap())
 }
 
+fn folder_event(s: &mut Server, folder: &Path, adding: bool) {
+    let item = json!({"name":"b","uri":uri(folder)});
+    let (added, removed) = if adding { (vec![item], vec![]) } else { (vec![], vec![item]) };
+    s.notify(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"added":added,"removed":removed}}}));
+}
+
 fn ask(s: &mut Server, method: &str, file: &str, line: u32, declaration: bool) -> Value {
     let col = if line == 0 { 8 } else { CALL.lines().nth(1).unwrap().find("take").unwrap() as u32 + 1 };
     s.send(json!({"method":format!("textDocument/{method}"), "params":{
         "textDocument":{"uri":file},"position":{"line":line,"character":col},"context":{"includeDeclaration":declaration},"newName":"accept"
     }}))
+}
+
+#[test]
+fn external_module_rename_waits_for_an_open_project_without_an_index() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a"]) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let shared = uri(&root.join("shared/x.rs"));
+    let caller = uri(&root.join("a/src/lib.rs"));
+    let one = ask(&mut s, "rename", &caller, 1, true);
+    assert!(one["result"]["changes"].is_object(), "{one}");
+    assert!(s.shown.iter().any(|m| m.contains("x.rs")), "{:?}", s.shown);
+    let b = root.join("b");
+    write(&b, "Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n[dependencies]\nmissing = {path = \"missing\"}\n");
+    write(&b, "src/lib.rs", CALL);
+    folder_event(&mut s, &b, true);
+    for (file, line) in [(&shared, 0), (&caller, 1)] {
+        let err = ask(&mut s, "rename", file, line, true);
+        assert!(err["error"]["message"].as_str().is_some_and(|m| m.contains("no index") && m.contains(b.to_str().unwrap())), "{err}");
+        s.shown.clear();
+        let refs = ask(&mut s, "references", file, line, true);
+        assert_eq!(refs["result"].as_array().map(Vec::len), Some(2), "{refs}");
+        assert!(s.shown.iter().any(|m| m.contains("no index")), "{:?}", s.shown);
+    }
+    folder_event(&mut s, &b, false);
+    assert!(ask(&mut s, "rename", &caller, 1, true)["result"]["changes"].is_object());
+}
+
+#[test]
+fn an_unindexed_folder_does_not_block_renames_of_unrelated_sources() {
+    let _lock = lock_indexer_test();
+    let Some((_dir, root)) = packages(&["a"]) else { return };
+    let mut s = Server::start(&root.join("a"));
+    let b = root.join("b");
+    let source = uri(&root.join("a/src/lib.rs"));
+    write(&b, "Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\n");
+    write(&b, "src/lib.rs", "pub fn foo() {}");
+    folder_event(&mut s, &b, true);
+    let rename = json!({"method":"textDocument/rename","params":{"textDocument":{"uri":source},"position":{"line":1,"character":7},"newName":"other"}});
+    let ok = s.send(rename.clone());
+    assert!(ok["result"]["changes"].is_object(), "{ok}");
+    write(&root, "link.rs", "include!(\"a/src/lib.rs\");");
+    for link in ["#[path = \"../../a/src/lib.rs\"] mod shared;", "include!(\"../../a/src/lib.rs\");", "include!(\"../../link.rs\");"] {
+        write(&b, "src/lib.rs", link);
+        let rejected = s.send(rename.clone());
+        assert!(rejected["error"]["message"].as_str().is_some_and(|m| m.contains("no index")), "{rejected}");
+    }
 }
 
 #[test]

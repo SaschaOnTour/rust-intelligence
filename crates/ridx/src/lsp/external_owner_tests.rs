@@ -16,6 +16,23 @@ use crate::lsp::protocol::path_to_uri;
 use crate::lsp::MultiRootWorkspace;
 
 #[test]
+fn loading_or_removing_the_missing_folder_clears_its_warning() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let manifest = root.join("Cargo.toml");
+    package(&root);
+    let mut mr = MultiRootWorkspace::new();
+    assert!(!mr.add_root(manifest.clone()));
+    assert!(mr.has_unloaded());
+    mr.remove_root(&manifest);
+    assert!(!mr.has_unloaded());
+    assert!(!mr.add_root(root.clone()));
+    publish_index(&root);
+    assert!(mr.add_root(root));
+    assert!(!mr.has_unloaded());
+}
+
+#[test]
 fn another_project_does_not_borrow_the_first_index() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

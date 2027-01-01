@@ -46,7 +46,7 @@ fn module_path(tree: &SyntaxTree<'_>, file: &Path, module: NodeId) -> Option<Pat
     Some(dir.join(name))
 }
 
-fn linked_files(file: &Path, text: &str) -> Vec<PathBuf> {
+pub(super) fn linked_files(file: &Path, text: &str) -> Vec<PathBuf> {
     let Some(dir) = file.parent() else { return Vec::new() };
     if !text.contains("include") && !(text.contains("path") && text.contains("mod") && text.contains('#')) {
         return Vec::new();

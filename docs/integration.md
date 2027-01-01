@@ -30,7 +30,9 @@ configured for rust-analyzer can start it unchanged.
   pass all the package roots in `workspaceFolders` to one server. You can add roots later with
   `workspace/didChangeWorkspaceFolders`. Wait for each root's index before asking for references or a rename.
   The server combines uses of the same declaration across loaded roots and refuses incompatible edits.
-  It cannot check callers in a package the client never opened. **available since 0.7.4**
+  If an open folder that may use the file has no index yet, the server refuses the rename and warns
+  that references may be incomplete. It cannot check callers in a package the client never opened.
+  **available since 0.7.4**
 - While an index is built, the server reports work-done progress with a token starting `ridx-index-`
   (`begin`, `report` naming the roots, `end`). `end` means the **attempts ended**, not that a new index was
   loaded: a run that failed (an invalid `Cargo.toml`) ends it too and leaves the

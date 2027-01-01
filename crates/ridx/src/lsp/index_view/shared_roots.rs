@@ -130,10 +130,42 @@ impl IndexView {
         shows_references: bool,
     ) -> Option<LspResult<Value>> {
         let answer = self.answer(msg, World { mr, ov, conv }, shows_references)?;
-        if mr.len() < 2 || !matches!(msg["method"].as_str(), Some("textDocument/references" | "textDocument/rename")) {
+        if !matches!(msg["method"].as_str(), Some("textDocument/references" | "textDocument/rename")) {
             return Some(answer);
         }
-        Some(answer.and_then(|first| Self::other_owners(msg, first, mr, ov, conv)))
+        Some(answer.and_then(|first| {
+            let result = if mr.len() < 2 { first } else { Self::other_owners(msg, first, mr, ov, conv)? };
+            if mr.has_unloaded() || msg["method"] == "textDocument/rename" && mr.len() == 1 {
+                self.check_owners(msg, &result, mr, ov, conv)?;
+            }
+            Ok(result)
+        }))
+    }
+
+    fn check_owners(&mut self, msg: &Value, answer: &Value, mr: &MultiRootWorkspace, ov: &OverlayManager, conv: &mut PositionConverter) -> LspResult<()> {
+        let rename = msg["method"] == "textDocument/rename";
+        let files: BTreeSet<_> = if rename {
+            let changes = answer["changes"].as_object().into_iter().flat_map(|changes| changes.keys()).map(String::as_str);
+            let docs = answer["documentChanges"].as_array().into_iter().flatten().filter_map(|e| e["textDocument"]["uri"].as_str().or_else(|| e["oldUri"].as_str()));
+            changes.chain(docs).map(path).collect()
+        } else {
+            mr.doc_ws(msg).and_then(|ws| Anchor::at(msg, ws, ov, conv)).map(|a| a.file).into_iter().collect()
+        };
+        if files.is_empty() {
+            return Ok(());
+        }
+        if let Some((folder, file)) = mr.missing_owner(&files, ov) {
+            let why = format!("{} has no index yet and may use {}", folder.display(), file.display());
+            if rename {
+                return Err(LspError::request_failed(format!("Cannot rename: {why}")));
+            }
+            self.messages.push(format!("References may be incomplete: {why}"));
+        } else if rename && mr.len() == 1 {
+            if let Some(file) = files.iter().find(|p| !mr.roots().any(|root| p.starts_with(root))) {
+                self.messages.push(format!("{} is outside this workspace. Rename cannot check other packages that use it.", file.display()));
+            }
+        }
+        Ok(())
     }
 
     fn other_owners(msg: &Value, first: Value, mr: &mut MultiRootWorkspace, ov: &mut OverlayManager, conv: &mut PositionConverter) -> LspResult<Value> {

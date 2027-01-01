@@ -15,6 +15,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 mod owners;
+mod pending;
 
 /// A loaded folder or one still indexing takes precedence over a member package. An external
 /// source belongs to the workspace that compiled it, even if a different manifest is closer.
@@ -33,6 +34,8 @@ pub struct MultiRootWorkspace {
     links: owners::Links,
     focus: Option<(PathBuf, usize)>,
     roots: Vec<(PathBuf, WorkspaceIndex)>,
+    /// Cargo folders the client opened, but for which no index could be loaded yet.
+    unloaded: std::collections::BTreeSet<PathBuf>,
     /// Per root, the path its index was opened by when that is not the root itself (`W/target/ridx`, a variant
     /// directory, an index kept elsewhere): removing that path removes the root, and only it (review of 6b8ee66c).
     opened_as: Vec<(PathBuf, PathBuf)>,
@@ -52,7 +55,16 @@ impl Default for MultiRootWorkspace {
 
 impl MultiRootWorkspace {
     pub fn new() -> Self {
-        Self { moves: Default::default(), links: Default::default(), focus: None, roots: Vec::new(), opened_as: Vec::new(), ready: Vec::new(), published: Vec::new() }
+        Self {
+            moves: Default::default(),
+            links: Default::default(),
+            focus: None,
+            roots: Vec::new(),
+            unloaded: Default::default(),
+            opened_as: Vec::new(),
+            ready: Vec::new(),
+            published: Vec::new(),
+        }
     }
 
     pub(crate) fn prepare_moves(&mut self, ov: &crate::overlay::OverlayManager) {
@@ -122,12 +134,10 @@ impl MultiRootWorkspace {
         self.roots.iter().enumerate().filter(|(i, _)| loaded.contains(i)).map(|(_, (_, ws))| ws).collect()
     }
 
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.roots.len()
     }
@@ -141,6 +151,7 @@ impl MultiRootWorkspace {
     pub fn clear(&mut self) {
         self.moves = Default::default();
         self.links.clear();
+        self.unloaded.clear();
         self.roots.clear();
         self.opened_as.clear();
         self.ready.clear();
@@ -188,6 +199,8 @@ impl MultiRootWorkspace {
         }
 
         if let Ok(ws) = WorkspaceIndex::open(&norm_path) {
+            self.unloaded.remove(&norm_path);
+            self.unloaded.remove(&root_dir);
             // An index opened by where it is kept (`W/target/ridx`, flat or with a manifest, a variant directory, a shard,
             // one kept elsewhere) answers for the workspace it records (`W`): the guard of a failed index and the choice of
             // the index answering a file go by the same roots (reviews of 3e51faf9 and 6b8ee66c). A source folder (with a
@@ -206,11 +219,18 @@ impl MultiRootWorkspace {
             self.roots.push((root_dir, ws));
             return true;
         }
+        if root_dir.join("Cargo.toml").is_file() {
+            self.unloaded.insert(root_dir);
+        }
         false
     }
 
     pub fn remove_root(&mut self, path: &Path) -> bool {
         let norm_path = ridx_format::canonicalize_best_effort(path);
+        self.unloaded.remove(&norm_path);
+        if let Some(dir) = norm_path.parent().filter(|_| norm_path.ends_with("Cargo.toml")) {
+            self.unloaded.remove(dir);
+        }
         let before_len = self.roots.len();
         // A root named exactly is removed alone; only a path no root has is taken for an alias.
         let exact = self.roots.iter().any(|(p, _)| p == &norm_path || p == path);

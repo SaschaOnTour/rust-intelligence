@@ -97,7 +97,8 @@ pub(super) struct Crate {
     pub outside: BTreeSet<String>,
     /// Whether it is compiled with `cfg(test)`. `None` for one that is also compiled without.
     pub in_tests: Option<bool>,
-    /// The names that only one of its two builds has somewhere, with the tests or without them. `None` when a `*` can give any.
+    /// The names that can be something else in one of its two builds, with the tests or without them: those that only one of them has somewhere, and what
+    /// imports bring in by these. `None` when a `*` can give any.
     by_build: Option<BTreeSet<String>>,
     /// The names of the macros that it declares.
     macros: BTreeSet<String>,
@@ -166,18 +167,12 @@ impl TextCrates {
     }
 
     /// Whether only the build with the tests, or only the one without, has the module `module` of the crate `krate`.
-    pub(super) fn build_of(&self, krate: usize, mut module: usize) -> Option<bool> {
+    pub(super) fn build_of(&self, krate: usize, module: usize) -> Option<bool> {
         let of = &self.crates[krate];
-        loop {
-            let found = of.modules[module].builds.only();
-            match of.modules[module].up {
-                Some(up) if found.is_none() => module = up,
-                _ => return found.or(of.in_tests),
-            }
-        }
+        only_build_of(&of.modules, module).or(of.in_tests)
     }
 
-    /// Whether `code`, a part of `file`, has a name that only one of the builds of the crate has: with the tests, or without them.
+    /// Whether `code`, a part of `file`, has a name that can be something else in one of the builds of the crate: with the tests, or without them.
     pub(super) fn is_by_build(&self, file: &str, code: &str) -> bool {
         self.crates_of(file).into_iter().any(|krate| match &self.crates[krate].by_build {
             Some(names) => raw_names::has_one_of(code, names),
@@ -230,11 +225,44 @@ impl TextCrates {
             _ if self.new.contains(file) => Moved::unindexed(text),
             // A line with a name that can be something else in the tests is looked at for these.
             Beside::Crate => Moved::new(without_tests(now.map_or(text.as_str(), |moved| &moved.indexed), |line| self.is_by_build(file, line)), text),
-            Beside::Older => Moved::new(now?.indexed.clone(), text),
+            Beside::Older => {
+                let moved = Moved::new(now?.indexed.clone(), text);
+                let changed = self.changed_lines(file, &moved);
+                moved.with_changed(changed)
+            }
             Beside::Nothing | Beside::Package => Moved::unindexed(text),
         };
         Some(moved.with_texts(Arc::clone(self)))
     }
+
+    /// The lines of `moved`, the file `file`, with a name that its imports can bring in from elsewhere since it was indexed.
+    fn changed_lines(&self, file: &str, moved: &Moved) -> BTreeSet<u32> {
+        let Some(changed) = moved.changed_imports() else { return BTreeSet::new() };
+        let imports: Vec<&Brought> = self.read(file).into_iter().flat_map(|read| &read.brought).collect();
+        let names = changed.names().and_then(|names| with_brought(names.iter().cloned().collect(), &imports));
+        let has_one = |line: &str| names.as_ref().is_none_or(|names| raw_names::has_one_of(line, names));
+        (0..).zip(moved.now.lines()).filter(|(_, line)| has_one(line)).map(|(number, _)| number).collect()
+    }
+}
+
+/// `names` with those that `imports` bring in by a path with one of them. `None` when a `*` can give any.
+fn with_brought(mut names: BTreeSet<String>, imports: &[&Brought]) -> Option<BTreeSet<String>> {
+    loop {
+        let before = names.len();
+        for import in imports {
+            if import.path.iter().any(|name| names.contains(name)) {
+                names.insert(import.name.clone()?);
+            }
+        }
+        if names.len() == before {
+            return Some(names);
+        }
+    }
+}
+
+/// Whether only the build with the tests, or only the one without, has the module `module`, by the lines of it and of those around it.
+fn only_build_of(modules: &[Module], module: usize) -> Option<bool> {
+    std::iter::successors(Some(module), |&module| modules[module].up).find_map(|module| modules[module].builds.only())
 }
 
 /// `text` with nothing on the lines that have code of the unit tests, also when other code is there too, and on those that `is_by_build` takes.
@@ -383,6 +411,11 @@ impl AllTextCrates {
                 }
                 Some(names)
             });
+            // What a module of one build alone brings in is for no code that both have.
+            let of_both = modules.iter().enumerate().filter(|(number, _)| only_build_of(&modules, *number).is_none());
+            let imports = of_both.filter_map(|(_, module)| Some((module.scope, found.read(&module.file)?)));
+            let imports: Vec<&Brought> = imports.flat_map(|(scope, read)| read.brought.iter().filter(move |import| import.scopes.last() == Some(&scope))).collect();
+            let by_build = by_build.and_then(|names| with_brought(names, &imports));
             let macros = modules.iter().filter(|module| module.scope == 0).filter_map(|module| found.read(&module.file)).flat_map(|read| read.macros.iter().cloned()).collect();
             let CrateByText { name, names, root, outside, in_tests, .. } = of;
             let names = names.iter().map(|(name, root)| (name.clone(), used(root))).collect();

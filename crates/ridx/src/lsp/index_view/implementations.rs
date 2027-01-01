@@ -28,7 +28,7 @@ use crate::lsp::navigation::implementations_of;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, DefKind};
-use ridx_syntax::{NodeId, SyntaxKind as K};
+use ridx_syntax::{NodeId, SyntaxKind as K, TokenKind as T};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -115,10 +115,15 @@ impl IndexView {
             for name in &names {
                 let uses = Uses { texts, name, target: &target };
                 let named: Vec<&Found> = found.iter().filter(|one| raw_names::is_token_of(&text[one.name.clone()], name)).collect();
-                if named.is_empty() || !uses.can_be_in(file) {
+                let made = if is_trait && moved.by_text.is_some() { texts.in_made_impls(file, moved, name) } else { Vec::new() };
+                if named.is_empty() && made.is_empty() || !uses.can_be_in(file) {
                     continue;
                 }
-                let told = uses.told(file, moved, |line, col| named.iter().any(|one| line_and_col(text, one.name.start) == (line, col)), &mut conv);
+                let is_asked = |place: (u32, u32)| named.iter().map(|one| one.name.start).chain(made.iter().copied()).any(|at| line_and_col(text, at) == place);
+                let mut told = uses.told(file, moved, |line, col| is_asked((line, col)), &mut conv);
+                // For which type a macro has it, or whether at all, is not known.
+                let is_made = |start: Place| made.iter().any(|&at| place_at(text, at) == start);
+                told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && is_made(*start)).for_each(|(_, same)| *same = Same::Unknown);
                 if let Some(gaps) = &gaps {
                     self.possible.add(&texts, gaps, (file, moved, name), &told);
                 }
@@ -142,6 +147,21 @@ impl IndexView {
 }
 
 impl<'a> Texts<'a> {
+    /// The bytes where `moved`, the file `file`, has the name `name` in code that can be the header of an `impl` once a macro is called: in what the macros get that
+    /// are not of the standard library, and in front of a `for` that a `macro_rules!` has.
+    fn in_made_impls(&self, file: &str, moved: &Moved, name: &str) -> Vec<usize> {
+        let parsed = moved.parsed(file);
+        let (tree, text) = (parsed.tree(), &moved.now);
+        let calls = self.in_unknown_calls(file, tree);
+        let is_in_rules = |at: usize| tree.ancestors(tree.covering(at)).any(|node| tree.kind(node) == K::MacroRules);
+        let is_in_header = |at: usize| {
+            let behind = tree.tokens.iter().filter(|token| token.start as usize > at).map(|token| token.kind);
+            behind.take_while(|kind| !matches!(kind, T::LBrace | T::RBrace | T::Semi)).any(|kind| kind == T::For)
+        };
+        let can_be = |at: usize| calls.iter().any(|call| call.contains(&at)) || is_in_header(at) && is_in_rules(at);
+        raw_names::places(text, name).map(|place| place.start).filter(|&at| moved.is_read_anew(place_at(text, at).0) && can_be(at)).collect()
+    }
+
     /// What an `impl` names that implements `item`. `None` for what nothing implements.
     fn implemented(&self, item: Item<'a>) -> Option<Implemented<'a>> {
         use DefKind::{AssocConst, AssocFn, AssocTy, Enum, Struct, Trait, TyAlias, Union};
@@ -235,7 +255,7 @@ fn derived(text: &str, of: Option<usize>) -> Vec<Range<usize>> {
 fn new_impls(moved: &Moved, is_trait: bool, member: Option<&(DefKind, String)>) -> Vec<Found> {
     let tree = ridx_syntax::parse(&moved.now);
     let line = |byte: usize| place_at(&moved.now, byte).0;
-    let is_new = |bytes: &Range<usize>| (line(bytes.start)..=line(bytes.end)).any(|line| moved.is_new(line));
+    let is_new = |bytes: &Range<usize>| (line(bytes.start)..=line(bytes.end)).any(|line| moved.is_read_anew(line));
     let impls = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Impl);
     let found = impls.filter_map(|node| {
         // Not `impl Tr for &One`.

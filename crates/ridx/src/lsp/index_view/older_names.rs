@@ -70,7 +70,7 @@ impl IndexView {
         let (gaps, mut possible) = (Gaps::new(&texts, &of, &target), Possible::default());
         for file in older {
             let Some(moved) = files.get(file).filter(|moved| moved.by_text.is_some()) else { continue };
-            let mut told = Uses { texts, name: &name, target: &target }.told(file, moved, |line, _| moved.is_new(line), &mut conv);
+            let mut told = Uses { texts, name: &name, target: &target }.told(file, moved, |line, _| moved.is_read_anew(line), &mut conv);
             match &givers {
                 Some(givers) => only_by(givers, (file, &moved.now), &mut told, |giver| renamed.contains(&(giver.file.clone(), giver.now))),
                 None => without_given(&moved.now, &name, &mut told),
@@ -97,12 +97,15 @@ impl IndexView {
 /// would not compile with the new name. The index has the library alone. With one for both the items are renamed together.
 fn check_builds(of: &TextCrates, texts: &Texts<'_>, item: &Item<'_>, name: &str) -> LspResult<()> {
     let by_text = ByText { texts: *texts, of };
-    for file in of.files().filter(|file| of.beside(file) == Beside::Crate && of.is_by_build(file, name)) {
+    for file in of.files().filter(|file| of.beside(file) == Beside::Crate) {
         let Some(text) = of.text(file) else { continue };
         let at: Vec<usize> = raw_names::places(text, name).map(|place| place.start).collect();
         let is_it = |told: &ByTextTold<'_>| matches!(told, ByTextTold::One(one) if by_text.is_same(one, item));
-        let told = by_text.items_in_builds(file, &at);
-        let other = at.iter().zip(told).find(|(_, of)| of.each.as_ref().is_some_and(|each| each.iter().any(is_it)));
+        if at.is_empty() {
+            continue;
+        }
+        let told = by_text.items_in_each(file, &at);
+        let other = at.iter().zip(told).find(|(_, each)| each.as_ref().is_some_and(|each| each.iter().any(is_it)));
         if let Some((&at, _)) = other {
             let line = place_in(text, at).0 + 1;
             let why = format!("in line {line} of {file} it is something else for the tests, which have no index");

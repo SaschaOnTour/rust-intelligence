@@ -135,11 +135,13 @@ pub fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<us
 /// Whether `text` has one of `names`, each as the index has it. A lifetime is none of them, `'r#gen` neither.
 pub fn has_one_of(text: &str, names: &BTreeSet<String>) -> bool {
     let is_one = |name: &str| names.contains(of_token(name));
+    // Only the first of several digits can say to fill with zeros, so that none is read twice.
+    let first = |&(at, _): &(usize, &str)| !text[..at].ends_with(in_name);
     let filled = |(at, _): (usize, &str)| {
         let end = text.len() - text[at + 1..].trim_start_matches(in_name).len();
         is_zero_fill(&text[..at + 1], &text[end..]) && is_one(&text[at + 1..end])
     };
-    tokens(text).any(|name| is_one(&text[name])) || text.match_indices('0').any(filled)
+    !names.is_empty() && (tokens(text).any(|name| is_one(&text[name])) || text.match_indices('0').filter(first).any(filled))
 }
 
 /// Whether the keyword `word` stands at byte `at` of `text`: a name written `r#where` is none, nor is the lifetime `'static`.
@@ -301,6 +303,8 @@ mod tests {
             "width r#typed",
             "_gen",
             "gen_",
+            // This would take minutes if each zero were read to the end of them.
+            &"0".repeat(500_000),
         ] {
             assert_eq!(has_one_of(text, &all), names.iter().any(|name| places(text, name).next().is_some()), "{text}");
         }

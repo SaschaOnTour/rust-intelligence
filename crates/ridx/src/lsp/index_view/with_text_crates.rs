@@ -65,7 +65,7 @@ impl IndexView {
         }
         let of = self.text_crates(ws, world)?;
         let mut files = edited(world.mr, world.ov);
-        let moved = of.moved(&asked.file, files.get(&asked.file).map(|moved| &**moved)).filter(|moved| moved.is_new(at.0))?;
+        let moved = of.moved(&asked.file, files.get(&asked.file).map(|moved| &**moved)).filter(|moved| moved.is_read_anew(at.0))?;
         files.insert(asked.file.clone(), Arc::new(moved));
         let word = raw_names::token_at(&text, byte_at(&text, at)).filter(|word| !is_keyword(&text[word.clone()]))?;
         let texts = Texts { ws, now: world.ov, files: &files };
@@ -115,7 +115,7 @@ impl IndexView {
         let Some(word) = raw_names::token_at(&text, byte_at(&text, at)) else { return Ok(known) };
         let place = (at, &*text, word.start);
         if of.text(&asked.file).is_some() {
-            add_text(of, &asked.file, &mut files, |moved| moved.is_new(at.0));
+            add_text(of, &asked.file, &mut files, |moved| moved.is_read_anew(at.0));
         }
         let texts = Texts { ws, now: world.ov, files: &files };
         let Some(written) = name_to_look_for(&asked, place, &texts, &text[word]).filter(|name| !is_keyword(name)) else { return Ok(known) };
@@ -157,7 +157,7 @@ impl IndexView {
             // Each name is looked for in the same tree.
             let _parsed = moved.parsed(file);
             let told = names.iter().map(|name| {
-                let mut told = Uses { texts, name, target: &target }.told(file, moved, |line, _| moved.is_new(line), &mut conv);
+                let mut told = Uses { texts, name, target: &target }.told(file, moved, |line, _| moved.is_read_anew(line), &mut conv);
                 // A name behind `as` is no use.
                 told.retain(|((start, _), _)| item_before(&moved.now, *start).is_none());
                 told
@@ -219,7 +219,7 @@ impl IndexView {
 /// Adds to `files` the texts of such crates that can implement what `msg` asks about: with the name of the trait or the type.
 pub(super) fn add_implementing(of: &Arc<TextCrates>, asked: &Asked, text: &str, ws: &WorkspaceIndex, files: &mut Files, world: &World<'_>) {
     let Some(at) = asked.at else { return };
-    add_text(of, &asked.file, files, |moved| moved.is_new(at.0));
+    add_text(of, &asked.file, files, |moved| moved.is_read_anew(at.0));
     let texts = Texts { ws, now: world.ov, files };
     let item = raw_names::token_at(text, byte_at(text, at)).and_then(|name| item_at(asked, (at, text, name.start), &texts, false));
     let of_trait = |item: &Item<'_>| texts.of_trait(item.as_ref().err()?);

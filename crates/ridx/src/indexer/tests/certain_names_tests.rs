@@ -244,6 +244,42 @@ fn code_that_is_something_else_in_the_tests() {
     assert_eq!(rename(&mut ws, LIB, TARGET).0.len(), 5);
 }
 
+/// What a path comes by can differ in the two builds too: an alias of a crate, a module, and what an import brings in from there.
+#[test]
+fn a_path_that_leads_elsewhere_in_the_tests() {
+    let _lock = lock_indexer_test();
+    let uses = FOR_TESTS.replace("[dev-dependencies]", "side = { path = \"../side\" }\n[dev-dependencies]");
+    let more = [("side/Cargo.toml", &*package("side", "")), (SIDE, BASE)];
+    let alias = "#[cfg(test)]\nuse base as backend;\n#[cfg(not(test))]\nuse side as backend;\n";
+    let module = "#[cfg(test)]\nmod backend { pub use base::target; }\n#[cfg(not(test))]\nmod backend { pub use side::target; }\n";
+    let called = "pub fn usage() {\n    target();\n}\n";
+    // With the places that only one of the builds has, and those that both have.
+    let cases = [
+        (format!("{alias}pub fn usage() {{\n    backend::target();\n}}\n"), ["", ""], vec!["6:14"]),
+        (format!("{module}pub fn usage() {{\n    backend::target();\n}}\n"), ["2:29", "4:29"], vec!["6:14"]),
+        (format!("{alias}use backend::target;\n{called}"), ["", ""], vec!["5:14", "7:5"]),
+        (format!("{alias}use backend::*;\n{called}"), ["", ""], vec!["7:5"]),
+    ];
+    let Some(mut ws) = workspace("ridx_names_path", (BASE, &cases[0].0, &uses), &more) else { return };
+    for (above, [in_tests, without], shared) in cases {
+        ws.write(ABOVE, &above);
+        ws.index();
+        let at = |places: &[&str], of: &str| {
+            let there = places.iter().filter(|place| !place.is_empty()).map(|place| format!("{ABOVE}:{place}"));
+            there.chain((!of.is_empty()).then(|| format!("{of}:1:8"))).collect::<Vec<_>>()
+        };
+        assert_eq!(ws.at("references", LIB, TARGET), at(&[in_tests], LIB), "{above}");
+        assert_eq!(possible(&mut ws), at(&shared, ""), "{above}");
+        assert_eq!(ws.callers(LIB, TARGET), Vec::<String>::new(), "{above}");
+        assert_eq!(ws.at("references", SIDE, TARGET), at(&[&[without][..], &shared].concat(), SIDE), "{above}");
+        assert_eq!(ws.callers(SIDE, TARGET), ["usage"], "{above}");
+        for file in [LIB, SIDE] {
+            let why = refusal(&mut ws, file, TARGET);
+            assert!(why.contains("the tests"), "{why}");
+        }
+    }
+}
+
 /// A run that compiled all with the manifests of now knows the names, and Cargo is not asked for them.
 #[test]
 fn the_names_of_a_complete_run_are_known() {

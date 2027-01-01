@@ -193,3 +193,41 @@ fn the_new_dependency_hides_what_the_older_index_would_take() {
     assert_eq!(rename(&mut ws, BASE_FILE, "fn |target").0, of_base);
     assert_eq!(rename(&mut ws, SIDE_FILE, "fn |side").0, ["crates/above/src/lib.rs:18:11", "crates/side/src/lib.rs:1:8"]);
 }
+
+/// A line that stayed has another item when an import around it changed.
+#[test]
+fn a_changed_import_reaches_the_lines_that_stayed() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn target() {{}}\npub trait Port {{}}\n"));
+    let before = "use base::target;\npub fn usage() {\n    target();\n}\n";
+    let by_alias = "use base as back;\nuse back::{target, Port};\npub fn usage() {\n    target();\n}\npub struct Mine;\nimpl Port for Mine {}\n";
+    // With the places that are of `base` now, and those of `side`.
+    let cases = [
+        (before, before.replace("base", "side"), vec![], vec!["1:11", "3:5"]),
+        (before, before.replace("() {\n", "() {\n    use side::*;\n"), vec!["1:11"], vec!["4:5"]),
+        (by_alias, by_alias.replace("base", "side"), vec![], vec!["2:12", "4:5"]),
+    ];
+    for (before, now, of_base, of_side) in cases {
+        ws.write("crates/middle/src/lib.rs", MIDDLE);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle"])));
+        ws.write(ABOVE_FILE, &before.replace("impl Port for Mine {}", "impl Port for Mine {\n    fn go(&self) {}\n}"));
+        ws.index();
+        ws.write("crates/middle/src/lib.rs", BROKEN);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+        ws.write(ABOVE_FILE, &now);
+        ws.index();
+        let at = |places: &[&str], more: &[&str]| places.iter().map(|place| format!("{ABOVE_FILE}:{place}")).chain(more.iter().map(|place| place.to_string())).collect::<Vec<_>>();
+        let (in_base, in_side) = (at(&of_base, &["crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"]), at(&of_side, &["crates/side/src/lib.rs:6:8"]));
+        assert_eq!(ws.at("references", BASE_FILE, "fn |target"), in_base, "{now}");
+        assert_eq!(ws.at("references", SIDE_FILE, "fn |target"), in_side, "{now}");
+        assert_eq!(ws.callers(BASE_FILE, "fn |target"), ["in_sound"], "{now}");
+        assert_eq!(ws.callers(SIDE_FILE, "fn |target"), ["usage"], "{now}");
+        assert_eq!(ws.at("definition", ABOVE_FILE, "    |target()"), ["crates/side/src/lib.rs:6:8"], "{now}");
+        assert_eq!(rename(&mut ws, SIDE_FILE, "fn |target").0, in_side, "{now}");
+        // What the file itself declares is the same item as before.
+        assert_eq!(ws.at("references", ABOVE_FILE, "fn |usage").len(), 1, "{now}");
+    }
+    assert_eq!(ws.at("implementation", SIDE_FILE, "trait |Port"), [format!("{ABOVE_FILE}:7:15")]);
+    assert_eq!(ws.at("implementation", BASE_FILE, "trait |Port"), ["crates/sound/src/lib.rs:3:21"]);
+}

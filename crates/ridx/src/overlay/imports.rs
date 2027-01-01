@@ -54,6 +54,11 @@ impl ChangedImports {
         Some(Self { names: changed, reach_members, has_new_module })
     }
 
+    /// These names. `None` when any may have changed.
+    pub fn names(&self) -> Option<&HashSet<String>> {
+        self.names.as_ref()
+    }
+
     /// Whether they may change what `name` resolves to.
     pub fn reach(&self, name: &str) -> bool {
         self.names.as_ref().is_none_or(|names| names.contains(name.trim_start_matches("r#")))

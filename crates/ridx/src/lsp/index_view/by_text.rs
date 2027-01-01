@@ -147,6 +147,11 @@ struct Place<'p> {
 /// A module with a name in it: the crate, its number there, and the build that has the name, as [`Seen::is_with_tests`].
 type Module = (usize, usize, Option<bool>);
 
+/// `places` in one of the builds.
+fn in_build(places: &[Module], is_with_tests: bool) -> Vec<Module> {
+    places.iter().map(|&(krate, module, _)| (krate, module, Some(is_with_tests))).collect()
+}
+
 /// How many names are looked up for one. Where imports lead on more ways than that, nothing is certain.
 const MOST: usize = 2_000;
 
@@ -209,32 +214,45 @@ impl<'a> ByText<'a, '_> {
     pub fn items_in_builds(&self, file: &str, names: &[usize]) -> Vec<InBuilds<'a>> {
         let kept = OnceCell::new();
         let Some(parsed) = self.parsed(file, &kept) else { return names.iter().map(|_| InBuilds { told: Told::Nothing, is_for_tests: false, each: None }).collect() };
-        let text = parsed.text;
-        let has_library = self.of.beside(file) == Beside::Crate;
         let told = |&at: &usize| {
             let places = self.places_at(&parsed, at);
             let is_for_tests = !places.is_empty() && places.iter().all(|&(.., build)| build == Some(true));
             let told = self.item(&parsed, at, &places);
-            let in_build = |is_with_tests: bool| places.iter().map(|&(krate, module, _)| (krate, module, Some(is_with_tests))).collect::<Vec<Module>>();
             // A unit without the tests tells of their code only what does not depend on that.
             let is_other_without = || {
                 let leads = |places: &[Module]| self.leads(&parsed, at, Wanted::at(&parsed, at), places, &mut Seen::default());
-                leads(&in_build(false)) != leads(&places)
+                leads(&in_build(&places, false)) != leads(&places)
             };
-            let is_shared = has_library && !places.is_empty() && places.iter().all(|(.., build)| build.is_none());
-            let is_by_build = is_shared && raw_names::token_at(&text.text, at).is_some_and(|name| self.of.is_by_build(file, &text.text[name]));
-            let each = is_by_build.then(|| [false, true].map(|is_with_tests| self.item(&parsed, at, &in_build(is_with_tests))));
             InBuilds {
                 told: if is_for_tests && matches!(told, Told::Nothing) && is_other_without() { Told::Several } else { told },
                 is_for_tests,
-                each: each.filter(|[without, with]| match (without, with) {
-                    (Told::One(one), Told::One(other)) => !self.is_same(one, other),
-                    (Told::Nothing, Told::Nothing) => false,
-                    _ => true,
-                }),
+                each: self.in_each(&parsed, at, &places),
             }
         };
         names.iter().map(told).collect()
+    }
+
+    /// [`InBuilds::each`] of the names at the bytes `names` of `file`.
+    pub fn items_in_each(&self, file: &str, names: &[usize]) -> Vec<Option<[Told<'a>; 2]>> {
+        let kept = OnceCell::new();
+        let Some(parsed) = self.parsed(file, &kept) else { return names.iter().map(|_| None).collect() };
+        names.iter().map(|&at| self.in_each(&parsed, at, &self.places_at(&parsed, at))).collect()
+    }
+
+    /// The same of the name at the byte `at` in the modules `places`. Each name of its path can lead elsewhere in one of the builds.
+    fn in_each(&self, parsed: &Parsed<'_>, at: usize, places: &[Module]) -> Option<[Told<'a>; 2]> {
+        let file = &parsed.text.file;
+        let is_shared = !places.is_empty() && places.iter().all(|(.., build)| build.is_none()) && self.of.beside(file) == Beside::Crate;
+        if !is_shared || !parsed.names_to(at).0.iter().any(|name| self.of.is_by_build(file, name)) {
+            return None;
+        }
+        let each = [false, true].map(|is_with_tests| self.item(parsed, at, &in_build(places, is_with_tests)));
+        let is_other = match &each {
+            [Told::One(one), Told::One(other)] => !self.is_same(one, other),
+            [Told::Nothing, Told::Nothing] => false,
+            _ => true,
+        };
+        is_other.then_some(each)
     }
 
     /// The modules that have the code at the byte `at`.

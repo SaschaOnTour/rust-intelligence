@@ -170,6 +170,9 @@ impl IndexView {
             let file = uri_to_path(one["uri"].as_str().unwrap_or_default());
             by_file.entry(file).or_default().extend(span(&one["range"]));
         }
+        if let Some(of) = world.mr.find_workspace_for_path(Path::new(&asked.file)).and_then(|ws| self.text_crates(ws, world)) {
+            without_others(calls, &by_file, |file| of.moved(file, files.get(file).map(|moved| &**moved)));
+        }
         for (file, places) in by_file {
             let Some(ws) = world.mr.find_workspace_for_path(Path::new(&file)) else { continue };
             let (text, known_in, moved) = (now(&file, world), ws.resolved_reader_file_ids(&file), files.get(&file));
@@ -186,7 +189,7 @@ impl IndexView {
                 let is_known = before.is_some_and(|line| ws.is_known_at(&known_in, (line + 1, col), raw_names::of_token(&text[bytes.clone()])));
                 // Of a line that it had the index knows the calls, but those of a new function and those that a library makes.
                 let is_told = !is_new
-                    && !by_text.as_ref().is_some_and(|text| text.is_new(start.0))
+                    && !by_text.as_ref().is_some_and(|text| text.is_read_anew(start.0))
                     && !is_of_library
                     && (is_known || before.is_some() && !texts.is_off(&file, &text, bytes.start));
                 if is_told {
@@ -203,6 +206,19 @@ impl IndexView {
         }
         Ok(())
     }
+}
+
+/// Takes the calls out of `calls` that are not among the uses `places`, on lines that the text of now tells of by `by_text`: the index has what they were.
+fn without_others(calls: &mut Vec<Value>, places: &BTreeMap<String, Vec<Span>>, by_text: impl Fn(&str) -> Option<Moved>) {
+    let mut texts = BTreeMap::new();
+    for call in calls.iter_mut() {
+        let file = uri_to_path(call["from"]["uri"].as_str().unwrap_or_default());
+        let Some(moved) = texts.entry(file.clone()).or_insert_with(|| by_text(&file)) else { continue };
+        let is_use = |at: &Span| places.get(&file).is_some_and(|places| places.contains(at));
+        let is_kept = |range: &Value| span(range).is_none_or(|at| !moved.is_read_anew(at.0 .0) || is_use(&at));
+        call["fromRanges"].as_array_mut().into_iter().for_each(|ranges| ranges.retain(is_kept));
+    }
+    calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
 }
 
 /// Adds the calls on new lines of the function at `at`, and for one that the index does not have those on all lines.

@@ -226,3 +226,21 @@ fn a_rename_tells_what_it_leaves_in_a_new_package() {
     let expected = "Some places were not renamed. No run has indexed the code yet, and `target` may be the same there: late/src/lib.rs:2.";
     assert_eq!(ws.server.shown, [expected], "{answer}");
 }
+
+/// Which `impl`s a macro makes no text tells, but that it gets the trait, or has an `impl` of it in its own code.
+#[test]
+fn an_implementation_that_a_macro_makes_is_possible() {
+    let _lock = lock_indexer_test();
+    let cases = [
+        ("macro_rules! implement {\n    ($ty:ty, $tr:path) => { impl $tr for $ty {} };\n}\npub struct Mine;\nimplement!(Mine, base::Port);\n", vec!["above/src/lib.rs:5:24"]),
+        ("macro_rules! implement {\n    ($ty:ty) => { impl base::Port for $ty {} };\n}\npub struct Mine;\nimplement!(Mine);\n", vec!["above/src/lib.rs:2:30"]),
+        ("macro_rules! take {\n    ($ty:ty) => { fn take(_: &dyn base::Port) {} };\n}\ntake!(u8);\npub fn usage() {\n    vec![0 as *const dyn base::Port];\n}\n", vec![]),
+    ];
+    let Some(mut ws) = workspace("ridx_certain_made_impls", (BASE, cases[0].0, BOTH), &[]) else { return };
+    for (above, expected) in cases {
+        ws.write(ABOVE, above);
+        ws.index();
+        assert_eq!(ws.at("implementation", LIB, "pub trait |Port"), Vec::<String>::new(), "{above}");
+        assert_eq!(possible(&mut ws), expected, "{above}");
+    }
+}

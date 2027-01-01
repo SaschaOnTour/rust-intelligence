@@ -15,14 +15,15 @@
 use super::alias_scopes::Scopes;
 use super::alias_uses::{is_about_crate, uses_of};
 use crate::lsp::protocol::PositionConverter;
+use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::{DocumentOverlay, OverlayManager};
 use ridx_format::{canonicalize_cached, raw_names, RenameRefusal, WorkspaceIndex, Written};
-use ridx_syntax::{leaf_of_extern_crate, use_leaves, use_leaves_in_tokens, NodeId, SyntaxKind, SyntaxTree, UseLeaf};
+use ridx_syntax::{leaf_of_extern_crate, use_leaves, use_leaves_in_tokens, NodeId, OwnedTree, SyntaxKind, SyntaxTree, UseLeaf};
 use serde_json::{json, Value};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 /// A file with the text that the index has.
 pub(in crate::lsp) struct Text {
@@ -72,33 +73,89 @@ impl Import {
     }
 }
 
+/// Something of its own, or what another one keeps.
+pub(in crate::lsp) enum Kept<'t, T> {
+    Own(T),
+    Of(&'t T),
+}
+
+impl<T> std::ops::Deref for Kept<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        match self {
+            Self::Own(own) => own,
+            Self::Of(kept) => kept,
+        }
+    }
+}
+
+/// The names of the items that modules and blocks declare, each with the start of the module or the block.
+type Declared = Vec<(usize, Range<usize>)>;
+
 pub(in crate::lsp) struct Parsed<'t> {
     pub text: &'t Text,
-    pub tree: SyntaxTree<'t>,
-    pub imports: Vec<Import>,
-    /// The names of the items that modules and blocks declare, each with the start of the module or the block.
-    pub declared: Vec<(usize, Range<usize>)>,
+    pub tree: Kept<'t, SyntaxTree<'t>>,
+    pub imports: Kept<'t, Vec<Import>>,
+    pub declared: Kept<'t, Declared>,
     /// The text as a document, for its variables.
-    pub document: OnceCell<DocumentOverlay>,
+    pub document: Kept<'t, OnceLock<DocumentOverlay>>,
+}
+
+/// A text that is asked about more than once, with what was read of it.
+pub(in crate::lsp) struct ParsedText {
+    text: Text,
+    tree: OwnedTree,
+    names: OnceLock<(Vec<Import>, Declared)>,
+    macro_args: OnceLock<MacroArgs>,
+    document: OnceLock<DocumentOverlay>,
+}
+
+impl ParsedText {
+    pub fn new(file: &str, text: &str) -> Self {
+        let tree = OwnedTree::new(Arc::new(text.to_string()), ridx_syntax::parse);
+        let text = Text { file: file.to_string(), text: text.to_string() };
+        Self { text, tree, names: OnceLock::new(), macro_args: OnceLock::new(), document: OnceLock::new() }
+    }
+
+    pub fn tree(&self) -> &SyntaxTree<'_> {
+        self.tree.tree()
+    }
+
+    /// What the macro calls have between their brackets, as `read` finds it in the text.
+    pub fn macro_args(&self, read: impl FnOnce(&str) -> MacroArgs) -> &MacroArgs {
+        self.macro_args.get_or_init(|| read(&self.text.text))
+    }
+
+    pub fn parsed(&self) -> Parsed<'_> {
+        let (imports, declared) = self.names.get_or_init(|| names_of(&self.text, self.tree()));
+        Parsed { text: &self.text, tree: Kept::Of(self.tree()), imports: Kept::Of(imports), declared: Kept::Of(declared), document: Kept::Of(&self.document) }
+    }
+}
+
+/// What `text` with the tree `tree` brings in and declares.
+fn names_of(text: &Text, tree: &SyntaxTree<'_>) -> (Vec<Import>, Declared) {
+    use SyntaxKind as K;
+    let parsed = Parsed { text, tree: Kept::Of(tree), imports: Kept::Own(Vec::new()), declared: Kept::Own(Vec::new()), document: Kept::Own(OnceLock::new()) };
+    let mut imports = Vec::new();
+    for item in tree.descendants(tree.root()).filter(|&node| matches!(tree.kind(node), K::Use | K::MacroCall | K::ExternCrate)) {
+        let (scope, kind) = (parsed.scopes_around(tree.range(item).start)[0].0, tree.kind(item));
+        let leaves = match kind {
+            K::Use => use_leaves(tree, item),
+            K::ExternCrate => leaf_of_extern_crate(tree, item).into_iter().collect(),
+            _ => use_leaves_in_tokens(tree, item),
+        };
+        imports.extend(leaves.into_iter().map(|leaf| Import { leaf, scope, is_crate: kind == K::ExternCrate }));
+    }
+    let declared = tree.descendants(tree.root()).filter_map(|node| parsed.declares(node)).collect();
+    (imports, declared)
 }
 
 impl<'t> Parsed<'t> {
     pub fn new(text: &'t Text) -> Self {
         let tree = ridx_syntax::parse(&text.text);
-        let mut parsed = Self { text, tree, imports: Vec::new(), declared: Vec::new(), document: OnceCell::new() };
-        parsed.declared = parsed.tree.descendants(parsed.tree.root()).filter_map(|node| parsed.declares(node)).collect();
-        use SyntaxKind as K;
-        let items: Vec<_> = parsed.tree.descendants(parsed.tree.root()).filter(|&node| matches!(parsed.tree.kind(node), K::Use | K::MacroCall | K::ExternCrate)).collect();
-        for item in items {
-            let (scope, kind) = (parsed.scopes_around(parsed.tree.range(item).start)[0].0, parsed.tree.kind(item));
-            let leaves = match kind {
-                K::Use => use_leaves(&parsed.tree, item),
-                K::ExternCrate => leaf_of_extern_crate(&parsed.tree, item).into_iter().collect(),
-                _ => use_leaves_in_tokens(&parsed.tree, item),
-            };
-            parsed.imports.extend(leaves.into_iter().map(|leaf| Import { leaf, scope, is_crate: kind == K::ExternCrate }));
-        }
-        parsed
+        let (imports, declared) = names_of(text, &tree);
+        Self { text, tree: Kept::Own(tree), imports: Kept::Own(imports), declared: Kept::Own(declared), document: Kept::Own(OnceLock::new()) }
     }
 
     /// The name that `node` declares in the module or the block around it, with the start of that.

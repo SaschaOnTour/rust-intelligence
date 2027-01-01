@@ -12,25 +12,27 @@
 //! tell, and of what these lead to in a crate with an index that one is asked. What the texts do not tell for certain stays unknown.
 
 use super::target::Item;
-use super::text_crates::{TextCrates, Used};
+use super::text_crates::{Beside, TextCrates, Used};
 use super::text_read::{Brought, Part};
 use super::typed::Texts;
 use crate::live::{LiveLocation, NameTarget};
-use crate::lsp::editing::alias_names::{Parsed, Text};
+use crate::lsp::editing::alias_names::{Parsed, ParsedText};
 use crate::lsp::editing::test_code::{builds_at, Builds};
 use crate::lsp::intelligence::auto_import::is_prelude_name;
 use crate::lsp::navigation::declared::{header_of, is_declared_at};
 use crate::lsp::navigation::live_db_for;
-use crate::lsp::navigation::variable::places_in_text;
+use crate::lsp::navigation::variable::places_in_tree;
 use crate::overlay::DocumentOverlay;
 use ridx_format::{raw_names, DefKind};
 use ridx_syntax::{SyntaxKind as K, TokenKind};
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// What a path leads to.
 #[derive(Clone, PartialEq)]
-enum Lead {
+pub(super) enum Lead {
     /// A module: the number of the crate, and its own there.
     Module(usize, usize),
     /// What a text declares: the crate, the file, the byte of the name, and the kind but for a member of a type or a trait.
@@ -75,13 +77,13 @@ pub(super) struct InBuilds<'a> {
     pub told: Told<'a>,
     /// Whether only the build with the tests has the code there.
     pub is_for_tests: bool,
-    /// Where both have it: what it is without the tests and with them, when that is not the same.
+    /// Where both have it: what it is without the tests and with them, when that is not the same. Only for a crate whose library the index has.
     pub each: Option<[Told<'a>; 2]>,
 }
 
 /// What can stand at a place.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Wanted {
+pub(super) enum Wanted {
     /// In a `use`.
     All,
     /// In front of `::`.
@@ -149,7 +151,10 @@ type Module = (usize, usize, Option<bool>);
 const MOST: usize = 2_000;
 
 /// A name, with the crate, the file, and the byte of the scope or the type that it is looked up in, and for what.
-type Way = (usize, String, usize, String, Wanted);
+pub(super) type Way = (usize, String, usize, String, Wanted);
+
+/// What types and traits have under a name, for code of a crate in one of its builds. Each with how many names were looked up for it, and how many were not.
+pub(super) type Members = HashMap<(Way, usize, Option<bool>), (Vec<Lead>, usize, usize)>;
 
 /// The names that are being looked up on the way to one: imports and types can lead in a circle.
 #[derive(Default)]
@@ -187,6 +192,14 @@ pub(super) struct ByText<'a, 'c> {
 }
 
 impl<'a> ByText<'a, '_> {
+    /// The text of `file`, parsed, which `kept` has for as long as it is needed.
+    fn parsed<'k>(&self, file: &str, kept: &'k OnceCell<Arc<ParsedText>>) -> Option<Parsed<'k>> {
+        let text = self.of.text(file)?;
+        let of_question = self.texts.files.get(file).filter(|moved| moved.now == text);
+        let parsed = || of_question.map_or_else(|| Arc::new(ParsedText::new(file, text)), |moved| moved.parsed(file));
+        Some(kept.get_or_init(parsed).parsed())
+    }
+
     /// What the names at the bytes `names` of `file` stand for, none of them behind a dot.
     pub fn items(&self, file: &str, names: &[usize]) -> Vec<Told<'a>> {
         self.items_in_builds(file, names).into_iter().map(|of| of.told).collect()
@@ -194,9 +207,10 @@ impl<'a> ByText<'a, '_> {
 
     /// The same with what the builds have.
     pub fn items_in_builds(&self, file: &str, names: &[usize]) -> Vec<InBuilds<'a>> {
-        let Some(text) = self.of.text(file) else { return names.iter().map(|_| InBuilds { told: Told::Nothing, is_for_tests: false, each: None }).collect() };
-        let text = Text { file: file.to_string(), text: text.to_string() };
-        let parsed = Parsed::new(&text);
+        let kept = OnceCell::new();
+        let Some(parsed) = self.parsed(file, &kept) else { return names.iter().map(|_| InBuilds { told: Told::Nothing, is_for_tests: false, each: None }).collect() };
+        let text = parsed.text;
+        let has_library = self.of.beside(file) == Beside::Crate;
         let told = |&at: &usize| {
             let places = self.places_at(&parsed, at);
             let is_for_tests = !places.is_empty() && places.iter().all(|&(.., build)| build == Some(true));
@@ -207,7 +221,7 @@ impl<'a> ByText<'a, '_> {
                 let leads = |places: &[Module]| self.leads(&parsed, at, Wanted::at(&parsed, at), places, &mut Seen::default());
                 leads(&in_build(false)) != leads(&places)
             };
-            let is_shared = !places.is_empty() && places.iter().all(|(.., build)| build.is_none());
+            let is_shared = has_library && !places.is_empty() && places.iter().all(|(.., build)| build.is_none());
             let is_by_build = is_shared && raw_names::token_at(&text.text, at).is_some_and(|name| self.of.is_by_build(file, &text.text[name]));
             let each = is_by_build.then(|| [false, true].map(|is_with_tests| self.item(&parsed, at, &in_build(is_with_tests))));
             InBuilds {
@@ -282,9 +296,9 @@ impl<'a> ByText<'a, '_> {
 
     /// Whether the paths that the names at the bytes `names` of `file` are in lead to a crate outside the workspace, where no item of it is.
     pub fn are_outside(&self, file: &str, names: &[usize]) -> Vec<bool> {
-        let Some(text) = self.of.text(file) else { return vec![false; names.len()] };
-        let text = Text { file: file.to_string(), text: text.to_string() };
-        let parsed = Parsed::new(&text);
+        let kept = OnceCell::new();
+        let Some(parsed) = self.parsed(file, &kept) else { return vec![false; names.len()] };
+        let text = parsed.text;
         let is_outside = |at: usize| {
             let (names, start) = parsed.names_to(at);
             let names: Vec<String> = names.into_iter().map(str::to_string).collect();
@@ -600,6 +614,15 @@ impl<'a> ByText<'a, '_> {
         }
         let Some(ty) = self.of.text(file).and_then(|text| Some(raw_names::of_token(&text[raw_names::token_at(text, at)?]))) else { return Vec::new() };
         let Some(way) = seen.start((krate, file, at), name, Wanted::All) else { return Vec::new() };
+        // On the way from another name less can be found.
+        let asked = (seen.on_way.len() == 1).then(|| (way.clone(), seen.of, seen.is_with_tests));
+        let known = || self.of.members.lock().unwrap_or_else(|e| e.into_inner()).get(asked.as_ref()?).cloned();
+        if let Some((found, looked_up, left)) = known().filter(|(_, looked_up, _)| seen.looked_up + looked_up <= MOST) {
+            seen.on_way.remove(&way);
+            (seen.looked_up, seen.left) = (seen.looked_up + looked_up, seen.left + left);
+            return found;
+        }
+        let before = (seen.looked_up, seen.left);
         let (mut own, mut of_traits) = (Vec::new(), Vec::new());
         // Each file once.
         for of in self.of.crates[krate].modules.iter().filter(|module| module.scope == 0).map(|module| &module.file) {
@@ -614,11 +637,12 @@ impl<'a> ByText<'a, '_> {
             }
         }
         seen.on_way.remove(&way);
-        if own.is_empty() {
-            of_traits
-        } else {
-            own
+        let found = if own.is_empty() { of_traits } else { own };
+        if let Some(asked) = asked.filter(|_| seen.looked_up <= MOST) {
+            let known = (found.clone(), seen.looked_up - before.0, seen.left - before.1);
+            self.of.members.lock().unwrap_or_else(|e| e.into_inner()).insert(asked, known);
         }
+        found
     }
 
     /// What `path` stands for in the crate with an index that has the root `root`.
@@ -665,7 +689,7 @@ impl<'a> ByText<'a, '_> {
 fn variable_at(parsed: &Parsed<'_>, at: usize) -> Option<usize> {
     let text = parsed.text;
     let document = parsed.document.get_or_init(|| DocumentOverlay::new_with_provenance(String::new(), &text.file, 0, text.text.clone(), true));
-    let (line, col) = text.place_of(at);
-    let (line, col) = places_in_text(None, document, line, col).declared?;
-    text.byte_at(line, col)
+    let (line, col) = document.byte_to_char_line_col(at);
+    let (line, col) = places_in_tree(document, &parsed.tree, line, col).declared?;
+    Some(document.line_char_col_to_byte(line, col))
 }

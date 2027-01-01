@@ -330,7 +330,8 @@ impl Uses<'_> {
         conv: &mut PositionConverter,
         seen: &mut dyn FnMut((Place, Place), &Item<'_>),
     ) -> Told {
-        let Some((found, tree, macros)) = self.names((file, moved), is_asked) else { return Vec::new() };
+        let Some((found, parsed)) = self.names((file, moved), is_asked) else { return Vec::new() };
+        let (tree, macros) = (parsed.tree(), self.texts.macro_args_of(file, &parsed));
         let in_macro = |at: usize| macros.at(&raw_names::token_at(&moved.now, at)?);
         let field_of = |at: usize| moved.shorthands().struct_in_macro(at).filter(|_| self.is_kind(&[DefKind::Field]));
         let look = |at: usize| match in_macro(at) {
@@ -339,9 +340,9 @@ impl Uses<'_> {
             // `static NAME: u8` can be there for a macro, too.
             Some(argument) if !argument.can_be_use(&moved.now) => Look::Declared(at),
             Some(argument) if argument.literal.is_some() => Look::Captured(at),
-            _ => self.look(moved, &tree, at),
+            _ => self.look(moved, tree, at),
         };
-        let look = |at: usize| self.look_in_macro((file, moved), (&tree, &macros), at).unwrap_or_else(|| look(at));
+        let look = |at: usize| self.look_in_macro((file, moved), (tree, macros), at).unwrap_or_else(|| look(at));
         let looks: Vec<((Place, Place), Look)> = found.into_iter().map(|(span, at)| (span, look(at))).collect();
         let name = |look: &Look| match *look {
             Look::Name(at) | Look::IfKnown(at) | Look::Pattern(at) => Some(at),
@@ -414,7 +415,7 @@ impl Uses<'_> {
         let mut told: Told = told.map(|(span, same)| (span, if same == Same::Unknown && is_made() { Same::Yes } else { same })).collect();
         // A unit has what a macro makes of its call, and a text has not.
         if told.iter().any(|(_, same)| *same == Same::Yes) {
-            let calls = self.texts.in_unknown_calls(file, &tree);
+            let calls = self.texts.in_unknown_calls(file, tree);
             let is_in_call = |place: Place| calls.iter().any(|call| call.contains(&super::byte_at(&moved.now, place)));
             told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && is_in_call(*start)).for_each(|(_, same)| *same = Same::Unknown);
         }

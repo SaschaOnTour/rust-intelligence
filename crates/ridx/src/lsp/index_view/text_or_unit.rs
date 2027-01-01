@@ -15,6 +15,7 @@ use super::look::unknown_calls;
 use super::target::Item;
 use super::text_crates::Beside;
 use super::typed::Texts;
+use crate::lsp::editing::alias_names::ParsedText;
 use crate::lsp::editing::spelling::takes_code;
 use crate::overlay::macro_args::MacroArgs;
 use ridx_format::raw_names;
@@ -43,18 +44,33 @@ impl<'a> Texts<'a> {
             let text = of.of.text(file).unwrap_or_default();
             raw_names::token_at(text, raw_names::path_start(text, at)).is_some_and(|first| matches!(&text[first], "crate" | "self" | "super"))
         };
-        let told = of.items_in_builds(file, names).into_iter().zip(by_unit()).zip(names).map(|((of, by_unit), &at)| match of.told {
+        // Those that the unit is asked about. That takes longer than to read the text.
+        let mut asked = Vec::new();
+        let told = of.items_in_builds(file, names).into_iter().enumerate().map(|(number, of)| match of.told {
             // The unit tells nothing of the tests, which have something else there.
             _ if beside == Beside::Crate && of.each.is_some() => None,
             // The library is compiled as it is, and its tests are not.
-            told if beside == Beside::Crate && !of.is_for_tests => by_unit.or(told.one()),
+            told if beside == Beside::Crate && !of.is_for_tests => {
+                asked.push(number);
+                told.one()
+            }
             Told::One(item) => Some(item),
             // Nor does the unit tell which of several things a name is here.
             Told::Several => None,
-            // The unit is one of another target.
-            Told::Nothing => by_unit.filter(|_| beside != Beside::Package || !is_of_root(at)),
+            Told::Nothing => {
+                // The unit is one of another target.
+                if beside != Beside::Package || !is_of_root(names[number]) {
+                    asked.push(number);
+                }
+                None
+            }
         });
-        told.collect()
+        let mut told: Vec<_> = told.collect();
+        let names: Vec<usize> = asked.iter().map(|&number| names[number]).collect();
+        for (number, by_unit) in asked.into_iter().zip(self.targets_by_unit(file, None, (&names, of_fields))) {
+            told[number] = by_unit.or(told[number].take());
+        }
+        told
     }
 
     /// What is between the brackets of the macro calls of `text`, the file `file`.
@@ -63,6 +79,11 @@ impl<'a> Texts<'a> {
             Some((of, _)) => MacroArgs::with(text, |name| !of.is_macro_of_std(file, name)),
             None => MacroArgs::of(text),
         }
+    }
+
+    /// The same for the file `file` that is parsed already.
+    pub fn macro_args_of<'p>(&self, file: &str, parsed: &'p ParsedText) -> &'p MacroArgs {
+        parsed.macro_args(|text| self.macro_args(file, text))
     }
 
     /// The code of `tree`, the file `file`, that macros get which can leave it out: none of the standard library does.

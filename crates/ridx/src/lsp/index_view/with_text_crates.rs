@@ -24,13 +24,14 @@ use super::without_index::{is_seen_elsewhere, item_at, name_to_look_for};
 use super::{about, byte_at, byte_of_place, edited, of_index, Asked, Files, Handler, IndexView, Place, World};
 use crate::live::LiveLocation;
 use crate::lsp::error::LspResult;
+use crate::lsp::in_threads::in_threads;
 use crate::lsp::position_converter::Moved;
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// What was asked in the code of such a crate.
 pub(super) enum There {
@@ -146,14 +147,28 @@ impl IndexView {
             },
         };
         let gaps = is_told.then(|| Gaps::new(&texts, of, &target));
-        let (mut conv, mut found) = (of_index(&files), Found::new(msg, known));
+        let mut found = Found::new(msg, known);
         let is_there = |file: &str| files.get(file).is_some_and(|moved| moved.by_text.is_some()) && found.is_about(file, &asked);
         names.extend(has_self(kind).then(|| "Self".to_string()));
-        for (file, moved) in files.iter().filter(|(file, _)| is_there(file)).collect::<Vec<_>>() {
-            for name in &names {
+        // A thread has a converter for all of its files.
+        let (free, mut conv) = (Mutex::new(Vec::new()), of_index(&files));
+        let told_in = |&(file, moved): &(&String, &Arc<Moved>)| {
+            let mut conv = free.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_else(|| conv.with_same_texts());
+            // Each name is looked for in the same tree.
+            let _parsed = moved.parsed(file);
+            let told = names.iter().map(|name| {
                 let mut told = Uses { texts, name, target: &target }.told(file, moved, |line, _| moved.is_new(line), &mut conv);
                 // A name behind `as` is no use.
                 told.retain(|((start, _), _)| item_before(&moved.now, *start).is_none());
+                told
+            });
+            let told: Vec<_> = told.collect();
+            free.lock().unwrap_or_else(|e| e.into_inner()).push(conv);
+            told
+        };
+        let there: Vec<_> = files.iter().filter(|(file, _)| is_there(file)).collect();
+        for (&(file, moved), told) in there.iter().zip(in_threads(&there, told_in)) {
+            for (name, told) in names.iter().zip(told) {
                 if let Some(gaps) = &gaps {
                     self.possible.add(&texts, gaps, (file, moved, name), &told);
                 }

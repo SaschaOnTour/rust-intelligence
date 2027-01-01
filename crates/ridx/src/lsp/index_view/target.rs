@@ -23,8 +23,8 @@ use crate::lsp::position_converter::Moved;
 use ridx_format::workspace::navigation::Items;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 /// What a name stands for: a definition of the index, or the place where new text declares it.
 pub(super) type Item<'a> = Result<ResolvedDefinition<'a>, LiveLocation>;
@@ -51,7 +51,7 @@ pub(super) struct New<'a> {
     /// Why it cannot be renamed, if it cannot.
     pub refusal: Option<&'static str>,
     /// The units of the crates that can have it, once these were asked for.
-    pub crates: OnceCell<Vec<usize>>,
+    pub crates: OnceLock<Vec<usize>>,
 }
 
 impl New<'_> {
@@ -198,7 +198,7 @@ impl<'a> Texts<'a> {
         let (tree, at) = (ridx_syntax::parse(code), at - start);
         if let Some((kind, of)) = part_at(&tree, at) {
             let of = if kind == DefKind::Field { self.declaration(&file, start + of) } else { None };
-            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None, crates: OnceCell::new() };
+            return New { place, also: Vec::new(), kind, of, is_of_trait: false, refusal: None, crates: OnceLock::new() };
         }
         // No name is at the start of a file: that is the module.
         let is_file = (place.line, place.col) == (1, 1);
@@ -207,7 +207,7 @@ impl<'a> Texts<'a> {
             Some(OfTrait::Implements(_)) => Some("the trait that it implements an item of is not known"),
             _ => None,
         };
-        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal, crates: OnceCell::new() }
+        New { place, also: Vec::new(), kind, of: None, is_of_trait: of_trait.is_some(), refusal, crates: OnceLock::new() }
     }
 
     /// The text that `file` has now.

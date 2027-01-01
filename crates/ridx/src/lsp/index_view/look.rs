@@ -13,13 +13,15 @@
 
 use super::places::{character_of, Place};
 use super::typed::{is_member, Same, Uses};
+use crate::lsp::editing::alias_names::ParsedText;
 use crate::lsp::navigation::declared::is_declared_at;
 use crate::lsp::position_converter::Moved;
-use crate::overlay::macro_args::{is_label, MacroArgs};
+use crate::overlay::macro_args::is_label;
 use crate::overlay::mapping::{strip_leading_whitespace_and_comments, strip_trailing_whitespace_and_comments};
 use ridx_format::{raw_names, DefKind};
 use ridx_syntax::{use_leaves, NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// How it is told what a name in new text is.
 pub(super) enum Look {
@@ -40,13 +42,13 @@ pub(super) enum Look {
     Declared(usize),
 }
 
-/// Where a text has a name, each place with the byte that it starts at, and what the text was read into.
-type Names<'m> = (Vec<((Place, Place), usize)>, SyntaxTree<'m>, MacroArgs);
+/// Where a text has a name, each place with the byte that it starts at, and the text as it was parsed.
+type Names = (Vec<((Place, Place), usize)>, Arc<ParsedText>);
 
 impl Uses<'_> {
     /// The names of `moved`, the file `file`, that are spelled so, with the byte that each starts at. Not in a comment, and in a string only where that can name
     /// something.
-    pub fn names<'m>(&self, (file, moved): (&str, &'m Moved), is_asked: impl Fn(u32, u32) -> bool) -> Option<Names<'m>> {
+    pub fn names(&self, (file, moved): (&str, &Moved), is_asked: impl Fn(u32, u32) -> bool) -> Option<Names> {
         let (mut found, mut start) = (Vec::new(), 0);
         for (number, line) in moved.now.split_inclusive('\n').enumerate() {
             let place = |at: usize| (number as u32, character_of(line, at));
@@ -57,11 +59,12 @@ impl Uses<'_> {
         if found.is_empty() {
             return None;
         }
-        let (tree, macros) = (ridx_syntax::parse(&moved.now), self.texts.macro_args(file, &moved.now));
+        let parsed = moved.parsed(file);
+        let (tree, macros) = (parsed.tree(), self.texts.macro_args_of(file, &parsed));
         let is_name = |at: usize| ridx_syntax::token_at(&tree.tokens, at as u32).is_some_and(|token| tree.tokens[token].start as usize == at);
         let in_string = |at: usize| raw_names::token_at(&moved.now, at).and_then(|name| macros.at(&name)).is_some_and(|argument| argument.literal.is_some());
         found.retain(|&(_, at)| is_name(at) || in_string(at));
-        Some((found, tree, macros))
+        Some((found, parsed))
     }
 
     /// How it is told what the name at the byte `at` of `moved`, which has the tree `tree`, stands for.

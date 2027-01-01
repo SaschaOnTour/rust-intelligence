@@ -64,7 +64,7 @@ impl<'a> Givers<'a> {
         for (file, moved) in texts.files.iter().filter(|(_, moved)| raw_names::places(&moved.now, name).next().is_some()) {
             let text = text_of(&moved.now);
             let parsed = Parsed::new(&text);
-            for import in &parsed.imports {
+            for import in parsed.imports.iter() {
                 let Some((alias, item)) = import.leaf.alias.as_ref().filter(|alias| text.plain(alias) == name).zip(import.leaf.path.last()) else { continue };
                 if texts.target_at(file, &text.text, item.start).is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {
                     let modules = modules_of(texts.ws, &parsed, file, alias.start);
@@ -91,7 +91,7 @@ impl<'a> Givers<'a> {
         };
         let starts = |import: &Import, number: usize| import.leaf.path[..number].iter().map(|name| name.start).collect::<Vec<_>>();
         let mut path = parsed.path_before(byte);
-        for import in &parsed.imports {
+        for import in parsed.imports.iter() {
             if import.leaf.alias.as_ref().is_some_and(|alias| alias.start == byte) {
                 return at(import);
             }
@@ -185,8 +185,9 @@ pub(super) fn names_in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>,
             continue;
         }
         let text = text_of(&text);
-        let given = Parsed::new(&text).imports.into_iter().filter(|import| import.leaf.path.last().is_some_and(|item| uses.contains(&text.place_of(item.start))));
-        found.extend(given.filter_map(|import| import.leaf.alias).map(|alias| text.plain(&alias).to_string()));
+        let parsed = Parsed::new(&text);
+        let given = parsed.imports.iter().filter(|import| import.leaf.path.last().is_some_and(|item| uses.contains(&text.place_of(item.start))));
+        found.extend(given.filter_map(|import| import.leaf.alias.as_ref()).map(|alias| text.plain(alias).to_string()));
     }
     found.retain(|name| name != "_" && !is_keyword(name));
     found
@@ -196,7 +197,7 @@ pub(super) fn names_in_index(ws: &WorkspaceIndex, item: &ResolvedDefinition<'_>,
 pub(super) fn names_given(texts: Texts<'_>, target: &Target<'_>, (file, text): (&str, &str), conv: &mut PositionConverter) -> Vec<String> {
     let (uses, text) = (Uses { texts, name: "", target }, text_of(text));
     let mut found = Vec::new();
-    for import in &Parsed::new(&text).imports {
+    for import in Parsed::new(&text).imports.iter() {
         let Some((alias, item)) = import.leaf.alias.as_ref().zip(import.leaf.path.last()) else { continue };
         let named = texts.target_at(file, &text.text, item.start).or_else(|| texts.named_through(file, &text.text, item.start));
         if named.is_some_and(|item| uses.is_target(item, conv) == Same::Yes) {

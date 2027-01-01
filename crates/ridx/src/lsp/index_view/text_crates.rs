@@ -11,6 +11,7 @@
 //! have, what these declare and bring in, and which other crates their code can name. [`super::by_text`] tells by that what a name stands for.
 
 use super::behind::Behind;
+use super::by_text::Members;
 use super::closed::{id_of, root_of, IndexId, FRESH, WORKSPACES};
 use super::names_left_out::{stamp, Stamp};
 use super::text_read::{Brought, Read};
@@ -98,6 +99,8 @@ pub(super) struct Crate {
     pub in_tests: Option<bool>,
     /// The names that only one of its two builds has somewhere, with the tests or without them. `None` when a `*` can give any.
     by_build: Option<BTreeSet<String>>,
+    /// The names of the macros that it declares.
+    macros: BTreeSet<String>,
     /// Its files, without links.
     pub files: BTreeSet<PathBuf>,
 }
@@ -115,6 +118,8 @@ pub(crate) struct TextCrates {
     modules: HashMap<String, Vec<(usize, usize, usize)>>,
     /// For the time of a question.
     pub(super) known: Mutex<Known>,
+    /// The same.
+    pub(super) members: Mutex<Members>,
 }
 
 impl TextCrates {
@@ -175,7 +180,7 @@ impl TextCrates {
     /// Whether `code`, a part of `file`, has a name that only one of the builds of the crate has: with the tests, or without them.
     pub(super) fn is_by_build(&self, file: &str, code: &str) -> bool {
         self.crates_of(file).into_iter().any(|krate| match &self.crates[krate].by_build {
-            Some(names) => names.iter().any(|name| raw_names::places(code, name).next().is_some()),
+            Some(names) => raw_names::has_one_of(code, names),
             None => !code.trim().is_empty(),
         })
     }
@@ -210,11 +215,10 @@ impl TextCrates {
     /// the name has it in place of that.
     pub fn is_other_macro(&self, file: &str, name: &str) -> bool {
         let crates: Vec<&Crate> = self.crates_of(file).into_iter().map(|krate| &self.crates[krate]).collect();
-        let is_own = |of: &&Crate| of.modules.iter().filter(|module| module.scope == 0).any(|module| self.read(&module.file).is_some_and(|read| read.macros.contains(name)));
         let is_of_workspace = |first: &str| matches!(first, "crate" | "self" | "super") || crates.iter().any(|of| of.names.contains_key(first));
         let is_of_another = |import: &Brought| import.path.first().is_some_and(|first| is_of_workspace(first)) || import.path.last().is_some_and(|last| last != name);
         let mut brought = self.read(file).into_iter().flat_map(|read| &read.brought).filter(|import| import.name.as_deref() == Some(name));
-        crates.iter().any(is_own) || brought.any(is_of_another)
+        crates.iter().any(|of| of.macros.contains(name)) || brought.any(is_of_another)
     }
 
     /// The text of `file` for a search in it, with what the index lacks of it as new. `now`: what is known of the text that was indexed. `None` when
@@ -297,6 +301,7 @@ impl AllTextCrates {
             if known.as_ref().map_or(behind.is_empty(), |of| is_same(of)) {
                 if let Some(of) = known {
                     of.known.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    of.members.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 }
                 return known.clone();
             }
@@ -330,7 +335,8 @@ impl AllTextCrates {
         let mut all = ws.crates_by_text();
         let listed = all.len();
         all.extend(behind);
-        let mut found = TextCrates { crates: Vec::new(), sources: BTreeMap::new(), new: BTreeSet::new(), modules: HashMap::new(), known: Mutex::default() };
+        let mut found =
+            TextCrates { crates: Vec::new(), sources: BTreeMap::new(), new: BTreeSet::new(), modules: HashMap::new(), known: Mutex::default(), members: Mutex::default() };
         let mut declared = Vec::new();
         for of in &all {
             let sources = std::cell::RefCell::new(&mut *self);
@@ -377,6 +383,7 @@ impl AllTextCrates {
                 }
                 Some(names)
             });
+            let macros = modules.iter().filter(|module| module.scope == 0).filter_map(|module| found.read(&module.file)).flat_map(|read| read.macros.iter().cloned()).collect();
             let CrateByText { name, names, root, outside, in_tests, .. } = of;
             let names = names.iter().map(|(name, root)| (name.clone(), used(root))).collect();
             found.crates.push(Crate {
@@ -389,6 +396,7 @@ impl AllTextCrates {
                 outside: outside.clone(),
                 in_tests: *in_tests,
                 by_build,
+                macros,
                 files: own,
             });
         }

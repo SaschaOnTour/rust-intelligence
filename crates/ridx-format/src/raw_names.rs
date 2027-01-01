@@ -17,6 +17,7 @@
 //! well and is `made`.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// The names that are keywords in some editions, each with the first of them.
@@ -129,6 +130,16 @@ pub fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<us
         let whole = !word.is_empty() && is_start && !text[end..].starts_with(in_name);
         (whole && is_token_of(&text[start..end], name)).then_some(start..end)
     })
+}
+
+/// Whether `text` has one of `names`, each as the index has it. A lifetime is none of them, `'r#gen` neither.
+pub fn has_one_of(text: &str, names: &BTreeSet<String>) -> bool {
+    let is_one = |name: &str| names.contains(of_token(name));
+    let filled = |(at, _): (usize, &str)| {
+        let end = text.len() - text[at + 1..].trim_start_matches(in_name).len();
+        is_zero_fill(&text[..at + 1], &text[end..]) && is_one(&text[at + 1..end])
+    };
+    tokens(text).any(|name| is_one(&text[name])) || text.match_indices('0').any(filled)
 }
 
 /// Whether the keyword `word` stands at byte `at` of `text`: a name written `r#where` is none, nor is the lifetime `'static`.
@@ -257,6 +268,43 @@ mod tests {
         for (link, held) in [("gen::make", "gen::make"), ("old::type::Made", "old::r#type::Made"), ("Self::match", "Self::r#match"), ("crate::r#gen::r#fn", "crate::gen::r#fn")] {
             assert_eq!(of_bare(link), held);
         }
+    }
+
+    #[test]
+    fn test_one_of_many_names_is_found_where_each_is() {
+        let names = ["gen", "width", "r#type", "größe", "Self"];
+        let all: BTreeSet<String> = names.map(str::to_string).into();
+        for text in [
+            "gen()",
+            "r#gen()",
+            "a.gen",
+            "generic",
+            "regen",
+            "'gen",
+            "xr#gen",
+            "r#type",
+            "type",
+            "'type",
+            "Self",
+            "größe",
+            "größer",
+            "10width",
+            "0width",
+            "0width$",
+            "{:0width$}",
+            "{:#0width$x}",
+            "{:00width$}",
+            "{:0$}",
+            "",
+            "0",
+            "r#",
+            "width r#typed",
+            "_gen",
+            "gen_",
+        ] {
+            assert_eq!(has_one_of(text, &all), names.iter().any(|name| places(text, name).next().is_some()), "{text}");
+        }
+        assert!(has_one_of("{:0width$}", &all) && !has_one_of("generic 'gen 'r#gen type", &all));
     }
 
     #[test]

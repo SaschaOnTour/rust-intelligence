@@ -46,6 +46,7 @@ mod requests;
 mod ridx_methods;
 mod session_index;
 mod session_loop;
+mod shared_edits;
 pub mod symbols;
 mod syntax_tree;
 mod syntax_tree_kinds;

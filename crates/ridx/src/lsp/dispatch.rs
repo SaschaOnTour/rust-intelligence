@@ -335,13 +335,14 @@ pub fn dispatch_lsp_message<W: Write>(
         "textDocument/moniker" => Ok(handle_moniker(&msg, mr.doc_ws(&msg), ov, conv)),
         "moniker/resolve" => Ok(handle_moniker_resolve(&msg)),
         "textDocument/content" | "workspace/textDocumentContent" => Ok(handle_text_document_content(&msg, ov)),
+        "ridx/safeDelete" => Ok(super::shared_edits::delete(&msg, mr, ov, conv)),
         m if m.starts_with("ridx/") => super::ridx_methods::dispatch(m, &msg, mr.doc_ws(&msg), ov, conv),
         "textDocument/linkedEditingRange" => Ok(handle_linked_editing_range(&msg, mr.doc_ws(&msg), ov, conv)),
         "textDocument/formatting" => Ok(handle_formatting(&msg, ov)),
         "textDocument/rangeFormatting" => Ok(handle_range_formatting(&msg, ov)),
         "textDocument/onTypeFormatting" => Ok(handle_on_type_formatting(&msg, ov)),
-        "textDocument/codeAction" => handle_code_action_with_options(&msg, mr.doc_ws(&msg), ov, lifecycle.client_resolve_code_action_edit()),
-        "codeAction/resolve" => handle_code_action_resolve(&msg, mr.resolve_code_action_ws(&msg), ov),
+        "textDocument/codeAction" => super::shared_edits::actions(&msg, mr, ov, lifecycle.client_resolve_code_action_edit()),
+        "codeAction/resolve" => super::shared_edits::resolve(&msg, mr, ov),
         "workspace/executeCommand" => {
             if let Some(res) = try_dispatch_apply_edits_command(&msg, ov, lifecycle, writer, &mut id)? {
                 lifecycle.closed_files.close(ov);

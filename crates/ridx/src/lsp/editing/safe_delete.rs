@@ -146,12 +146,19 @@ fn names_at(file: &std::path::Path, text: &str, places: &[usize]) -> Vec<Value> 
 
 /// The answer to `ridx/safeDelete`.
 pub fn handle_safe_delete(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &OverlayManager, conv: &mut PositionConverter) -> Value {
-    let refuse = |reason: &str, uses: Vec<Value>| json!({ "refused": true, "reason": reason, "remainingUses": uses });
     let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
     let file = uri_to_path(uri);
     if super::atomic_write::is_readonly_dependency(std::path::Path::new(&file), ws) {
-        return refuse("readOnly", Vec::new());
+        return json!({ "refused": true, "reason": "readOnly", "remainingUses": [] });
     }
+    check_uses(msg, ws, ov, conv)
+}
+
+/// The caller has checked write access in the owning workspace. Other roots may still veto the edit.
+pub(in crate::lsp) fn check_uses(msg: &Value, ws: Option<&WorkspaceIndex>, ov: &OverlayManager, conv: &mut PositionConverter) -> Value {
+    let refuse = |reason: &str, uses: Vec<Value>| json!({ "refused": true, "reason": reason, "remainingUses": uses });
+    let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+    let file = uri_to_path(uri);
     let (doc, version) = match ov.get(&file) {
         Some(o) => (o.text.clone(), Some(o.version)),
         None => (std::fs::read_to_string(&file).unwrap_or_default(), None),

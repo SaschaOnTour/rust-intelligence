@@ -10,6 +10,7 @@ All notable changes to `rust-intelligence` (`ridx`) are documented in this file.
 
 - Find References and Rename now follow a shared Rust source outside the package directory. When several loaded workspaces compile the same declaration, ridx checks each one and returns a single edit per use. A conflicting edit in another workspace stops the rename.
 - Diagnostics now use unsaved changes to external modules. Previously, a rename could leave the editor showing a missing function because the compiler read the old file from disk. See [prod-code #2456](https://github.com/alex09x/prod-code/issues/2456).
+- Safe Delete checks the other workspaces that compile a shared file. The editor no longer offers to convert a struct in that file if another workspace could still use its old fields.
 
 ## [0.7.3] - 2026-12-31
 

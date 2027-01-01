@@ -208,3 +208,56 @@ fn external_module_included_as_source_reports_its_own_errors() {
     let out = build_session_index(&root.join("a"), &root.join("bad"), &buffers).expect("compile include");
     assert!(out.report.messages.iter().any(|m| m["code"]["code"] == "E0308"), "{:?}", out.report);
 }
+
+#[test]
+fn another_roots_uses_prevent_a_deletion_or_a_partial_struct_conversion() {
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_shared_delete");
+    let root = dir.0.canonicalize().unwrap();
+    let (a, b) = (root.join("a"), root.join("b"));
+    let shared = a.join("src/x.rs");
+    write(&a, "src/x.rs", "pub fn take() {}\npub struct S { pub x: u8 }\npub struct T(pub u8);\n");
+    write(&a, "src/lib.rs", "pub mod x;\n");
+    write(&b, "src/lib.rs", "#[path = \"../../a/src/x.rs\"] pub mod x;\npub fn f() { x::take(); let _ = x::S { x: 2 }; let _ = x::T(2); }\n");
+    for (folder, name) in [(&a, "a"), (&b, "b")] {
+        write(folder, "Cargo.toml", &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
+        let mut opts = index_opts(folder, &root.join("cas"), &driver);
+        opts.builder = Some(IndexBuilder::Mitts);
+        try_run_indexing(opts).expect("index");
+    }
+    let mut s = Server::start(&a);
+    let shared = s.open(&shared);
+    let delete = json!({"method":"ridx/safeDelete","params":{"textDocument":{"uri":shared},"position":{"line":0,"character":8}}});
+    assert!(s.send(delete.clone())["result"]["edit"].is_object());
+    let convert = |v: &Value| matches!(v["title"].as_str(), Some("Convert to tuple struct" | "Convert to named struct"));
+    let action = s.code_actions(&shared, 1, 11).into_iter().find(convert).expect("one root");
+    let missing = root.join("missing");
+    write(&missing, "Cargo.toml", "[package]\nname = \"missing\"\nversion = \"0.1.0\"\n");
+    write(&missing, "src/lib.rs", "include!(\"../../a/src/x.rs\");\n");
+    folder_event(&mut s, &missing, true);
+    assert_eq!(s.send(delete.clone())["result"]["reason"], "staleIndex");
+    assert!(!s.code_actions(&shared, 1, 11).iter().any(convert));
+    folder_event(&mut s, &missing, false);
+    folder_event(&mut s, &b, true);
+    let rejected = s.send(delete);
+    assert_eq!(rejected["result"]["reason"], "used", "{rejected}");
+    assert_eq!(rejected["result"]["remainingUses"][0]["uri"], uri(&b.join("src/lib.rs")));
+    for line in [1, 2] {
+        assert!(!s.code_actions(&shared, line, 11).iter().any(convert));
+    }
+    let late = s.send(json!({"method":"codeAction/resolve","params":action}));
+    assert_eq!(late["error"]["code"], -32803, "{late}");
+
+    folder_event(&mut s, &b, false);
+    let dependent = root.join("dependent");
+    write(&dependent, "Cargo.toml", "[package]\nname = \"dependent\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\na = { path = \"../a\" }\n");
+    write(&dependent, "src/lib.rs", "pub fn run() { a::x::take(); let _ = a::x::S { x: 2 }; }\n");
+    let mut opts = index_opts(&dependent, &root.join("cas"), &driver);
+    opts.builder = Some(IndexBuilder::Mitts);
+    try_run_indexing(opts).expect("index dependent");
+    folder_event(&mut s, &dependent, true);
+    let answer = s.send(json!({"method":"ridx/safeDelete","params":{"textDocument":{"uri":shared},"position":{"line":0,"character":8}}}));
+    assert!(answer["result"]["refused"] == true, "{answer}");
+    assert!(!s.code_actions(&shared, 1, 11).iter().any(convert));
+}

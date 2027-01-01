@@ -204,6 +204,9 @@ impl WorkspaceIndex {
 /// `p` from `root`, both absolute: the `..` to leave the part of `root` that `p` is not under, then the rest of `p`. Only plain
 /// names are followed; a `.` or `..` in either path gives none.
 fn relative_with_parents(p: &Path, root: &Path) -> Option<String> {
+    // On Windows canonicalize adds a verbatim drive prefix. The compiler and editor
+    // can spell the same drive without it. Compare like prefixes before counting parents.
+    let (p, root) = (crate::without_verbatim_prefix(p), crate::without_verbatim_prefix(root));
     let (p_parts, root_parts): (Vec<_>, Vec<_>) = (p.components().collect(), root.components().collect());
     let common = p_parts.iter().zip(&root_parts).take_while(|(a, b)| a == b).count();
     let plain = |parts: &[Component]| parts.iter().all(|c| matches!(c, Component::Normal(_)));

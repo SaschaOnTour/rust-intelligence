@@ -71,7 +71,7 @@ pub(super) fn linked_files(file: &Path, text: &str) -> Vec<PathBuf> {
 
 /// No dependency or data file read by a macro is a source to replace in a session compile.
 fn compiled(ws: &WorkspaceIndex, path: &Path) -> bool {
-    let Some(file) = path.to_str() else { return false };
+    let Some(file) = ridx_format::without_verbatim_prefix(path).to_str() else { return false };
     let known = ws.resolved_reader_file_ids(file);
     if !known.is_empty() {
         return known.iter().any(|&(i, _)| !ws.is_reader_external(i));
@@ -143,6 +143,13 @@ impl MultiRootWorkspace {
         // Most requests are in the folder. Preserve the innermost root even for a new file.
         if let Some((_, ws)) = self.roots.iter().filter(|(r, _)| path.starts_with(r)).max_by_key(|(r, _)| r.as_os_str().len()) {
             return Some(ws);
+        }
+        // A shard can contain a rooted name without a drive. Canonicalizing it on
+        // Windows supplies the current drive and loses the exact key in the file table.
+        if !file.is_absolute() && file != path {
+            if let Some(ws) = self.all_workspaces().find(|ws| file.to_str().is_some_and(|name| !ws.resolved_reader_file_ids(name).is_empty())) {
+                return Some(ws);
+            }
         }
         // The library shards use toolchain-relative paths. An editor opens their absolute names.
         if path.iter().any(|part| part == "library")

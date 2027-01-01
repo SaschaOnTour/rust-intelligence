@@ -98,6 +98,23 @@ fn external_module_path_from_working_folder_and_relative_reader_root() {
 }
 
 #[test]
+fn external_module_path_accepts_either_drive_spelling() {
+    let (_dir, Fixture { mut ws, base }) = fixture();
+    let canonical = base.join("ws/shared/x.rs");
+    let drive = crate::without_verbatim_prefix(&canonical);
+    let package = base.join("ws/a");
+    let fid = ws.readers[0].find_file_id(STORED).unwrap();
+    for root in [package.as_path(), crate::without_verbatim_prefix(&package)] {
+        ws.source_roots[0] = Some(root.to_owned());
+        for file in [canonical.as_path(), drive] {
+            let file = file.to_str().unwrap();
+            assert_eq!(ws.target_file_id_for_reader(0, file), Some(fid), "{root:?}, {file}");
+            assert_eq!(ws.find_definition_at(file, 1, 2).map(|d| d.name), Some("take"), "{root:?}, {file}");
+        }
+    }
+}
+
+#[test]
 fn external_module_path() {
     let (_dir, Fixture { ws, base }) = fixture();
     let canonical = base.join("ws/shared/x.rs");

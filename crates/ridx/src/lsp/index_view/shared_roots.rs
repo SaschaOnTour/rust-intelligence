@@ -49,14 +49,15 @@ impl Anchor {
     }
 
     fn matches(&self, ws: &WorkspaceIndex) -> bool {
-        let Some(file) = self.file.to_str() else { return false };
+        let Some(file) = ridx_format::without_verbatim_prefix(&self.file).to_str() else { return false };
         ws.find_definition_at(file, self.line, self.col).is_some_and(|d| {
             d.name == self.name && d.kind == self.kind && (d.start_line, d.start_col) == (self.line, self.col) && canonicalize_cached(&d.resolved_path()) == self.file
         })
     }
 
     fn question(&self, msg: &Value, ov: &OverlayManager, conv: &mut PositionConverter) -> Option<Value> {
-        let file = self.file.to_str()?;
+        // Keep the canonical path for identity, the editor's drive spelling for its overlay.
+        let file = ridx_format::without_verbatim_prefix(&self.file).to_str()?;
         let (uri, line, col) = if let Some(open) = ov.get(file) {
             let (l, c) = if open.is_dirty() { open.map_compiled_to_live(self.line, self.col)? } else { (self.line, self.col) };
             (open.uri.clone(), l, open.char_col_to_utf16_col(l, c))

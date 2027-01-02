@@ -45,7 +45,7 @@ jobs:
 
       # Mitts builds, checks and tests the workspace; its content-addressed store is the whole build cache.
       - name: Install Mitts and restore its build cache
-        uses: alex09x/mitts@v0
+        uses: alex09x/mitts@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
 
       - name: Check formatting
         run: mitts fmt --check
@@ -58,7 +58,7 @@ jobs:
 
       - name: Save the Mitts build cache
         if: always()
-        uses: alex09x/mitts/save@v0
+        uses: alex09x/mitts/save@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
         with:
           delete-superseded: 'true'
 
@@ -114,7 +114,7 @@ jobs:
           rustc -vV
 
       - name: Install Mitts and restore its build cache
-        uses: alex09x/mitts@v0
+        uses: alex09x/mitts@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
 
       - name: Build the driver the end-to-end tests run
         run: mitts build --locked -p ridx-driver
@@ -124,7 +124,7 @@ jobs:
 
       - name: Save the Mitts build cache
         if: always()
-        uses: alex09x/mitts/save@v0
+        uses: alex09x/mitts/save@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
         with:
           delete-superseded: 'true'
 

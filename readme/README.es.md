@@ -63,6 +63,7 @@ En la raíz de un espacio de trabajo de Cargo de confianza, crea el índice y co
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 El instalador añade Rust 1.101.0, la toolchain dentro de la que se ejecuta `ridx-driver` (se enlaza con las

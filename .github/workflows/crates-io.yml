@@ -53,7 +53,7 @@ jobs:
         with:
           ref: ${{ steps.source.outputs.commit }}
           persist-credentials: false
-      - uses: alex09x/mitts@v0
+      - uses: alex09x/mitts@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
         with:
           cache: 'false'
       - name: Check versions and build the packages without publishing credentials
@@ -79,7 +79,7 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: alex09x/mitts@v0
+      - uses: alex09x/mitts@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
         with:
           cache: 'false'
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6

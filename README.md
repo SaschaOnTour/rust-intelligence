@@ -58,6 +58,7 @@ From the root of a trusted Cargo workspace, build the index and inspect its crat
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 The installer adds Rust 1.101.0, the toolchain `ridx-driver` runs inside (it links to that compiler's

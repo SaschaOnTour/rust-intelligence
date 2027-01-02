@@ -63,6 +63,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 インストーラーは Rust 1.101.0（`ridx-driver` が内部で動くツールチェーン。そのコンパイラのライブラリにリンクします。

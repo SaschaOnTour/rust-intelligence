@@ -85,6 +85,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 </div>

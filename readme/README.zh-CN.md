@@ -62,6 +62,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 安装脚本会安装 Rust 1.101.0，即 `ridx-driver` 运行所在的工具链（它链接该编译器的库；你的项目可以继续

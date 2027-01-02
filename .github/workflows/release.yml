@@ -66,7 +66,7 @@ jobs:
           rustc --version
       # No cache: what is signed and shipped is compiled in this run. Intel macOS has no prebuilt Mitts, so the action
       # compiles it there first.
-      - uses: alex09x/mitts@v0
+      - uses: alex09x/mitts@2c95856c64baf6fc3700a1c6b23e042f226f9a97 # v0.6.18
         with:
           cache: 'false'
       - name: Build

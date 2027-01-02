@@ -9,13 +9,12 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'docs/ARCHITECTURE.md', 'tools/site/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'llms.txt', 'docs/ARCHITECTURE.md', 'tools/site/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  pages: read
 
 concurrency:
   group: pages
@@ -31,8 +30,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - name: Copy the architecture document next to docs.html
-        run: cp docs/ARCHITECTURE.md site/architecture.md
+      - name: Copy the documentation into the site
+        run: |
+          cp llms.txt site/llms.txt
+          cp docs/ARCHITECTURE.md site/architecture.md
       # Search engines get the document in the HTML instead of a page that renders it with JavaScript.
       - name: Render the architecture document into docs.html
         run: |
@@ -44,6 +45,9 @@ jobs:
 
   deploy:
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-22.04
     environment:
       name: github-pages

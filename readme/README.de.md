@@ -63,6 +63,7 @@ Im Stammverzeichnis eines vertrauenswürdigen Cargo-Workspace den Index erstelle
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 Der Installer fügt Rust 1.101.0 hinzu, die Toolchain, in der `ridx-driver` läuft (er linkt gegen die Bibliotheken

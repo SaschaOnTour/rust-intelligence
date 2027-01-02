@@ -63,6 +63,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://rust-intelligence.com/install
 ```bash
 ridx index .
 ridx inspect .
+ridx symbols . Config
 ```
 
 L'installeur ajoute Rust 1.101.0, la toolchain dans laquelle s'exécute `ridx-driver` (il se lie aux bibliothèques de

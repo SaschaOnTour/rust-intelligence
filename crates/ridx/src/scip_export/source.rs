@@ -36,7 +36,7 @@ impl Source {
     }
 
     /// The byte offset of the 1-based line and character column the compiler gives.
-    fn offset(&self, line: u32, col: u32) -> Option<usize> {
+    pub fn offset(&self, line: u32, col: u32) -> Option<usize> {
         let start = self.line_start(line)?;
         let end = self.lines.get(line as usize).copied().unwrap_or(self.text.len());
         let row = &self.text[start..end];
@@ -66,6 +66,12 @@ impl Source {
         };
         let (a, b) = (at(r.start), at(r.end));
         (a.0, a.1, b.0, b.1)
+    }
+
+    /// The macro calls of the file, one inside another after it.
+    pub fn macro_calls(&self) -> Vec<Range<usize>> {
+        let tree = ridx_syntax::parse(&self.text);
+        tree.descendants(tree.root()).filter(|&n| tree.kind(n) == K::MacroCall).map(|n| tree.range(n)).collect()
     }
 
     /// Adds what the imports of the file rename: `use a::b as c;` gives `c` for `b`, `use a::{self as c};` for `a`.

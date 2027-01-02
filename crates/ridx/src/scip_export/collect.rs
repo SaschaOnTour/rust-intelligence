@@ -16,6 +16,7 @@ use super::symbols::{last_name, symbol, Package, Symbols};
 use crate::lsp::intelligence::hover_render::declaration_at;
 use ridx_format::{canonicalize_best_effort, item_path, normalized_source_hash, DefEntry, DefKind, RefEntry, WorkspaceIndex};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// A name in a file: its position in the index (1-based line, column, end line, end column) and its symbol.
@@ -87,8 +88,9 @@ pub(super) struct Collector<'a> {
     packages: HashMap<usize, Package>,
     /// The kinds of the items of a dependency, by path.
     kinds: HashMap<usize, HashMap<&'a str, DefKind>>,
-    /// The tuple structs and tuple variants by file, path and place. One path can have several: `struct Pair(u8);` in two blocks of a function.
-    tuples: BTreeMap<(u32, &'a str, u32, u32), u32>,
+    /// The fields of tuple structs and tuple variants by file, path of the type, number, and place of the type. One path can have several types:
+    /// `struct Pair(u8);` in two blocks of a function.
+    tuples: BTreeMap<(u32, &'a str, u16, usize), u32>,
     pub(super) out: Collected,
 }
 
@@ -339,31 +341,36 @@ impl<'a> Collector<'a> {
     /// Gives each field of a tuple struct or a tuple variant its symbol, that of the type with the number of the field. The index has no definition of one.
     fn tuple_fields(&mut self, definitions: &[Definition<'a>], places: &Places<'a>) {
         let ws = self.ws;
+        let mut calls: HashMap<u32, Vec<Range<usize>>> = HashMap::new();
         for d in definitions.iter().filter(|d| matches!(d.kind, DefKind::Struct | DefKind::Variant)) {
             let mut fields = ws.readers()[d.reader].fields_for_owner(d.index).filter(|f| f.is_tuple_field()).peekable();
-            let Some(of) = places.get(&(d.file, d.line, d.col)).and_then(|items| item_named(items, d.path, bare(d.name))).filter(|_| fields.peek().is_some()) else { continue };
-            self.tuples.insert((d.file, d.path, d.line, d.col), of);
+            if fields.peek().is_none() {
+                continue;
+            }
+            let source = &self.out.files[d.file as usize].source;
+            let of = places.get(&(d.file, d.line, d.col)).and_then(|items| item_named(items, d.path, bare(d.name)));
+            let Some((at, of)) = source.offset(d.line, d.col).zip(of) else { continue };
+            // The index has the fields that a macro writes at the start of its call, in front of the name that the call gives the type.
+            let call = calls.entry(d.file).or_insert_with(|| source.macro_calls()).iter().rfind(|call| call.contains(&at)).map(|call| call.start);
             for field in fields {
-                let id = self.field_of(of, field.name);
+                let symbol = format!("{}{}.", self.out.symbols.list[of as usize], field.name);
+                let id = self.out.symbols.shared(symbol);
                 let info = Info { name: field.name.to_string(), kind: DefKind::Field, of_trait: false, takes_self: false, external: false, signature: None };
                 self.out.infos.insert(id, info);
                 self.out.files[d.file as usize].tuple_fields.insert(id);
+                for at in call.into_iter().chain([at]) {
+                    self.tuples.entry((d.file, d.path, field.field_idx, at)).or_insert(id);
+                }
             }
         }
     }
 
-    fn field_of(&mut self, of: u32, number: &str) -> u32 {
-        let symbol = format!("{}{number}.", self.out.symbols.list[of as usize]);
-        self.out.symbols.shared(symbol)
-    }
-
-    /// The symbol of the tuple field at `path`, as its own crate writes it, whose type stands at `line` and `col` of `file`: of the last type of that path in front of it. One that a macro
-    /// makes can have its name behind that place.
-    fn tuple_field(&mut self, file: u32, path: &str, (line, col): (u32, u32)) -> Option<u32> {
-        let (of, number) = path.rsplit_once("::").filter(|(_, number)| number.bytes().all(|c| c.is_ascii_digit()))?;
-        let (at, last) = ((file, of, line, col), (file, of, u32::MAX, u32::MAX));
-        let (_, &of) = self.tuples.range((file, of, 0, 0)..=at).next_back().or_else(|| self.tuples.range(at..=last).next())?;
-        Some(self.field_of(of, number))
+    /// The symbol of the tuple field at `path`, as its own crate writes it, that the index has at `line` and `col` of `file`: of the last type of that path
+    /// that starts there or in front of it.
+    fn tuple_field(&self, file: u32, path: &str, (line, col): (u32, u32)) -> Option<u32> {
+        let (of, number) = path.rsplit_once("::")?;
+        let (number, at) = (number.parse().ok()?, self.out.files[file as usize].source.offset(line, col)?);
+        self.tuples.range((file, of, number, 0)..=(file, of, number, at)).next_back().map(|(_, &id)| id)
     }
 
     fn reference(&mut self, i: usize, r: &RefEntry, places: &Places<'a>, renames: &Renames) {

@@ -100,7 +100,9 @@ impl IndexView {
             self.all_uses(question, world, handler, &mut Left::default())
         };
         let mut known = match &there {
-            Some(_) if is_highlight => json!([]),
+            // Of an item of another file the index has the uses in that one.
+            Some(There::Indexed(question)) if is_highlight && Asked::of(question).file != asked.file => json!([]),
+            Some(There::New(_)) if is_highlight => json!([]),
             Some(There::Indexed(question)) => of_index(question)?,
             // What a new text of a crate with an index declares has uses there.
             Some(There::New(place)) if of.text(&name_of(&place.file)).is_none() => {
@@ -128,6 +130,8 @@ impl IndexView {
         }
         let texts = Texts { ws, now: world.ov, files: &files };
         let Some(written) = name_to_look_for(&asked, place, &texts, &text[word]).filter(|name| !is_keyword(name)) else { return Ok(known) };
+        // Highlights that the text is asked for have none of the index: the lines that stayed are read too, which the index still knows.
+        let is_whole = there.is_some() && msg["method"] == "textDocument/documentHighlight";
         let item = match there {
             Some(There::New(place)) => Some(Err(place)),
             _ => item_at(&asked, place, &texts, false),
@@ -166,7 +170,7 @@ impl IndexView {
             // Each name is looked for in the same tree.
             let _parsed = moved.parsed(file);
             let told = names.iter().map(|name| {
-                let mut told = Uses { texts, name, target: &target }.told(file, moved, |line, _| moved.is_read_anew(line), &mut conv);
+                let mut told = Uses { texts, name, target: &target }.told(file, moved, |line, _| is_whole || moved.is_read_anew(line), &mut conv);
                 // A name behind `as` is no use.
                 told.retain(|((start, _), _)| item_before(&moved.now, *start).is_none());
                 told

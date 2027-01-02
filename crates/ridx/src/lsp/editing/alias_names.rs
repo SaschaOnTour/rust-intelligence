@@ -172,14 +172,21 @@ impl<'t> Parsed<'t> {
 
     /// The starts of the names with `::` in front of the one at `byte`.
     pub fn path_before(&self, byte: usize) -> Vec<usize> {
-        let (mut names, mut before) = (Vec::new(), &self.text.text[..byte]);
-        while let Some(path) = before.trim_end().strip_suffix("::").map(str::trim_end) {
+        let (mut names, mut before) = (Vec::new(), self.code_before(byte));
+        while let Some(path) = before.strip_suffix("::").map(|path| self.code_before(path.len())) {
             let path = without_arguments(path);
             let Some(name) = raw_names::token_at(path, path.len()) else { break };
             names.insert(0, name.start);
-            before = &path[..name.start];
+            before = self.code_before(name.start);
         }
         names
+    }
+
+    /// The text in front of `byte`, without the spaces and the comments that it ends with. One that `byte` is in can have a path too.
+    fn code_before(&self, byte: usize) -> &'t str {
+        let before = self.tree.tokens.partition_point(|token| token.range().start < byte);
+        let last = self.tree.tokens[..before].iter().rfind(|token| !token.is_trivia() || token.range().end > byte);
+        self.text.text[..last.map_or(0, |token| token.range().end.min(byte))].trim_end()
     }
 
     /// The name at the byte `at` with those in front of it, in the braces of a `use` too, and the byte that the first starts at.
@@ -471,5 +478,23 @@ mod tests {
             ("Thing::<{ 1 > 0 }>", "Thing::<{ 1 > 0 }>"),
         ];
         cases.into_iter().for_each(|(path, expected)| assert_eq!(without_arguments(path), expected));
+    }
+
+    #[test]
+    fn the_names_in_front_of_one() {
+        let cases = [
+            ("fn f() { a::b::last(); }", "a b"),
+            ("fn f() { a /* x:: */ :: // y::\n /* z */ b::/**/last(); }", "a b"),
+            ("fn f() { a::/* b::last */ }", "b"),
+            ("/// [`a::b::last`]\nfn f() {}", "a b"),
+            ("fn f() { a::<u8> /* x */ ::last(); }", "a"),
+            ("fn f() { a; /* b:: */ last(); }", ""),
+        ];
+        for (code, expected) in cases {
+            let text = Text { file: String::new(), text: code.to_string() };
+            let before = Parsed::new(&text).path_before(code.find("last").unwrap());
+            let names: Vec<&str> = before.into_iter().filter_map(|start| raw_names::token_at(code, start)).map(|name| &code[name]).collect();
+            assert_eq!(names.join(" "), expected, "{code}");
+        }
     }
 }

@@ -296,6 +296,50 @@ fn a_library_item_in_a_file_with_a_changed_import() {
     }
 }
 
+/// Highlights asked for on a new line have the places on those that stayed, whichever file declares the item.
+#[test]
+fn highlights_asked_for_on_a_new_line() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let before = "pub struct Own;\nimpl Own {\n    pub fn make() -> Self {\n        base::target();\n        Own\n    }\n}\n";
+    ws.write(ABOVE_FILE, before);
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    for import in ["", "use side::*;"] {
+        ws.write(ABOVE_FILE, &format!("{import}{before}pub fn late(_: Own) {{\n    base::target(); // late\n}}\n"));
+        ws.index();
+        let mut lines = |mark: &str| {
+            let shown = ws.ask("documentHighlight", ABOVE_FILE, mark);
+            let mut lines: Vec<u64> = shown.as_array().into_iter().flatten().filter_map(|one| one["range"]["start"]["line"].as_u64()).collect();
+            lines.sort_unstable();
+            lines
+        };
+        assert_eq!(lines("late(_: |Own"), [0, 1, 2, 4, 7], "{import}");
+        assert_eq!(lines("base::|target(); // late"), [3, 8], "{import}");
+    }
+}
+
+/// What stands between the names of a path does not hide the first ones.
+#[test]
+fn a_path_with_a_comment_in_it() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let before =
+        "use base::target;\npub mod other {\n    pub fn target() {}\n}\npub fn usage() {\n    target();\n    other /* a */ :: // b::\n        /* c */ target(); // own\n}\n";
+    ws.write(ABOVE_FILE, before);
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, &format!("use side::side as far; {before}"));
+    ws.index();
+    let own = ["crates/above/src/lib.rs:3:12", "crates/above/src/lib.rs:8:17"];
+    assert_eq!(ws.at("definition", ABOVE_FILE, "|target(); // own"), own[..1]);
+    assert_eq!(rename(&mut ws, ABOVE_FILE, "|target(); // own").0, own);
+    let of_base = ["crates/above/src/lib.rs:1:34", "crates/above/src/lib.rs:6:5", "crates/base/src/lib.rs:5:8", "crates/sound/src/lib.rs:8:11"];
+    assert_eq!(rename(&mut ws, BASE_FILE, "fn |target").0, of_base);
+}
+
 /// An import that has nothing to do with the type does not change which `impl` of it a use is about.
 #[test]
 fn a_use_of_one_of_several_impls_in_a_file_with_a_changed_import() {

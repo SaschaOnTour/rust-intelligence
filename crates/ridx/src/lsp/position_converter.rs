@@ -32,8 +32,8 @@ pub(crate) struct Moved {
     pub is_unindexed: bool,
     /// The crates that are known by their texts alone, when this is a file of one.
     pub by_text: Option<Arc<TextCrates>>,
-    /// The lines of `now` that stayed and have a name that can be something else since.
-    changed: BTreeSet<u32>,
+    /// Whether names on the lines that stayed can be something else than the index has.
+    is_unsure: bool,
     parsed: Mutex<Weak<ParsedText>>,
     shorthands: OnceLock<Shorthands>,
     imports: OnceLock<Option<ChangedImports>>,
@@ -47,7 +47,7 @@ impl Moved {
             now,
             is_unindexed: false,
             by_text: None,
-            changed: BTreeSet::new(),
+            is_unsure: false,
             parsed: Mutex::default(),
             shorthands: OnceLock::new(),
             imports: OnceLock::new(),
@@ -64,14 +64,14 @@ impl Moved {
         Self { by_text: Some(of), ..self }
     }
 
-    /// The same, where the names on the lines `changed` can be something else than in `indexed`.
-    pub fn with_changed(self, changed: BTreeSet<u32>) -> Self {
-        Self { changed, ..self }
+    /// The same, where `is_unsure` tells whether names on the lines that stayed can be something else than the index has.
+    pub fn with_unsure(self, is_unsure: bool) -> Self {
+        Self { is_unsure, ..self }
     }
 
-    /// Whether the text of now has to tell what the names on `line` are: it is new, or what they stand for can have changed.
+    /// Whether the text of now is to tell first what the names on `line` are, and the index where that does not.
     pub fn is_read_anew(&self, line: u32) -> bool {
-        self.is_new(line) || self.changed.contains(&line)
+        self.is_unsure || self.is_new(line)
     }
 
     /// `now`, the text of `file`, parsed. It is the same one while somebody has it, and not kept longer: a tree takes many times the memory of its text.

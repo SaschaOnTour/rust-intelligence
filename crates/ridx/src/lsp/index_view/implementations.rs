@@ -12,7 +12,7 @@
 //! indexed texts.
 
 use super::givers::{names_in_index, other_names};
-use super::places::{place, place_at, range, Place};
+use super::places::{place, place_at, places_at, range, Place};
 use super::possible::Gaps;
 use super::target::{Item, Target};
 use super::typed::{name_of, Same, Texts, Uses};
@@ -119,11 +119,12 @@ impl IndexView {
                 if named.is_empty() && made.is_empty() || !uses.can_be_in(file) {
                     continue;
                 }
-                let is_asked = |place: (u32, u32)| named.iter().map(|one| one.name.start).chain(made.iter().copied()).any(|at| line_and_col(text, at) == place);
-                let mut told = uses.told(file, moved, |line, col| is_asked((line, col)), &mut conv);
+                let (named_at, made_at) = (places_at(text, named.iter().map(|one| one.name.start)), places_at(text, made.iter().copied()));
+                let lines: HashSet<u32> = named_at.iter().chain(&made_at).map(|&(line, _)| line).collect();
+                let mut told = uses.told(file, moved, |line, _| lines.contains(&line), &mut conv);
+                told.retain(|((start, _), _)| named_at.contains(start) || made_at.contains(start));
                 // For which type a macro has it, or whether at all, is not known.
-                let is_made = |start: Place| made.iter().any(|&at| place_at(text, at) == start);
-                told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && is_made(*start)).for_each(|(_, same)| *same = Same::Unknown);
+                told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && made_at.contains(start)).for_each(|(_, same)| *same = Same::Unknown);
                 if let Some(gaps) = &gaps {
                     self.possible.add(&texts, gaps, (file, moved, name), &told);
                 }
@@ -155,8 +156,8 @@ impl<'a> Texts<'a> {
         let calls = self.in_unknown_calls(file, tree);
         let is_in_rules = |at: usize| tree.ancestors(tree.covering(at)).any(|node| tree.kind(node) == K::MacroRules);
         let is_in_header = |at: usize| {
-            let behind = tree.tokens.iter().filter(|token| token.start as usize > at).map(|token| token.kind);
-            behind.take_while(|kind| !matches!(kind, T::LBrace | T::RBrace | T::Semi)).any(|kind| kind == T::For)
+            let behind = tree.tokens.partition_point(|token| token.start as usize <= at);
+            tree.tokens[behind..].iter().map(|token| token.kind).take_while(|kind| !matches!(kind, T::LBrace | T::RBrace | T::Semi)).any(|kind| kind == T::For)
         };
         let can_be = |at: usize| calls.iter().any(|call| call.contains(&at)) || is_in_rules(at) && is_in_header(at);
         raw_names::places(text, name).map(|place| place.start).filter(|&at| moved.is_read_anew(place_at(text, at).0) && can_be(at)).collect()

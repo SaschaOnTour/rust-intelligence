@@ -25,6 +25,7 @@ use super::text_crates::Beside;
 use super::typed::{self, Same, Texts, Told, Uses};
 use super::uses::{is_keyword, text_of, uri_of};
 use super::uses_left_out::Left;
+use super::with_text_crates::There;
 use super::{about, byte_at, edited, kept, of_index, uri_to_path, Asked, Handler, IndexView, Place, World};
 use crate::lsp::editing::declared_files::declared_files;
 use crate::lsp::editing::test_code::is_for_tests;
@@ -45,6 +46,12 @@ impl IndexView {
     pub(super) fn rename(&mut self, msg: &Value, mut world: World<'_>, handler: &Handler<'_>) -> LspResult<Value> {
         if let Some(answer) = super::metavariables::rename(msg, &mut world) {
             return answer;
+        }
+        // A name that the index has for something else is asked about where its item is declared. One that a `use … as` gives is renamed where it is.
+        if let Some(There::Indexed(question)) = self.asked_by_text(msg, &mut world).filter(|there| !there.is_asked(msg)) {
+            if name_at(&question, &mut world) == name_at(msg, &mut world) {
+                return self.rename(&question, world, handler);
+            }
         }
         let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, false)?;
         let mut found = Found::new(msg, answer);
@@ -201,6 +208,13 @@ impl IndexView {
     }
 }
 
+/// The name that `msg` asks about.
+fn name_at(msg: &Value, world: &mut World<'_>) -> Option<String> {
+    let asked = Asked::of(msg);
+    let text = text_of(&asked, world);
+    raw_names::token_at(&text, byte_at(&text, asked.at?)).map(|word| raw_names::of_token(&text[word]).to_string())
+}
+
 /// The item of the index that `msg` asks to rename.
 fn item_asked<'a>(asked: &Asked, texts: &Texts<'a>, text: &str) -> Option<ResolvedDefinition<'a>> {
     let at = asked.at?;
@@ -252,7 +266,11 @@ pub(super) fn item_at<'a>(asked: &Asked, (at, text, byte): (Place, &str, usize),
     let known = before
         .filter(|before| texts.ws.is_known_at(&known_in, (before.0 + 1, col), name) || (text.contains("macro") && texts.ws.is_known_in_macro(&asked.file, before.0 + 1, col)));
     let known = known.and_then(|before| texts.ws.find_definition_at(&asked.file, before.0 + 1, col));
-    known.map(Ok).or_else(|| if is_rename { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) })
+    let by_text = || if is_rename { texts.renamed_at(&asked.file, text, byte) } else { texts.named_at(&asked.file, text, byte) };
+    if texts.files.get(&asked.file).is_some_and(|moved| moved.by_text.is_some() && moved.is_read_anew(at.0)) {
+        return by_text().or(known.map(Ok));
+    }
+    known.map(Ok).or_else(by_text)
 }
 
 pub(super) fn own_name<'a>(item: &ResolvedDefinition<'a>) -> &'a str {

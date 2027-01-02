@@ -138,8 +138,8 @@ impl IndexView {
         }
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
         if let Some((of, at)) = ws.and_then(|ws| self.text_crates(ws, &world)).zip(at) {
-            add_text(&of, &asked.file, &mut files, |moved| moved.is_new(at.0));
-            is_new |= files.get(&asked.file).is_some_and(|moved| moved.by_text.is_some());
+            add_text(&of, &asked.file, &mut files, |_| true);
+            is_new |= files.get(&asked.file).is_some_and(|moved| moved.by_text.is_some() && moved.is_new(at.0));
         }
         if let Some((at, moved)) = at.zip(files.get(&asked.file)) {
             outgoing(&asked, (at, is_new), moved, &files, &mut world, &mut calls);
@@ -221,14 +221,14 @@ fn without_others(calls: &mut Vec<Value>, places: &BTreeMap<String, Vec<Span>>, 
     calls.retain(|call| call["fromRanges"].as_array().is_some_and(|ranges| !ranges.is_empty()));
 }
 
-/// Adds the calls on new lines of the function at `at`, and for one that the index does not have those on all lines.
+/// Adds the calls of the function at `at` on the lines that the text tells of, and for one that the index does not have those on all lines.
 fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &Files, world: &mut World<'_>, calls: &mut Vec<Value>) {
     let Some(ws) = world.mr.find_workspace_for_path(Path::new(&asked.file)) else { return };
     let (tree, texts) = (ridx_syntax::parse(&moved.now), Texts { ws, now: world.ov, files });
     let args = Arguments::default();
     let Some(caller) = args.written.at(&tree, byte_at(&moved.now, at)) else { return };
     let mut conv = of_index(files);
-    let is_new = |name: &Range<usize>| is_all || moved.line_before(place_at(&moved.now, name.start).0).is_none();
+    let is_new = |name: &Range<usize>| is_all || moved.is_read_anew(place_at(&moved.now, name.start).0);
     let unknown = texts.in_unknown_calls(&asked.file, &tree);
     let is_known = |name: &Range<usize>| !unknown.iter().any(|call| call.contains(&name.start));
     for name in names_called(&tree, &caller, &args).into_iter().filter(is_new).filter(is_known) {
@@ -247,7 +247,13 @@ fn outgoing(asked: &Asked, (at, is_all): (Place, bool), moved: &Moved, files: &F
             _ => None,
         };
         let place = range(place_at(&moved.now, name.start), place_at(&moved.now, name.end));
-        let is_known = calls.iter().any(|call| call["fromRanges"].as_array().is_some_and(|ranges| ranges.contains(&place)));
+        let is_there = |call: &Value| call["fromRanges"].as_array().is_some_and(|ranges| ranges.contains(&place));
+        if moved.by_text.is_some() {
+            // The index has what the name was.
+            let is_other = |item: &Value, call: &Value| call["to"]["uri"] != item["uri"] || call["to"]["selectionRange"]["start"] != item["selectionRange"]["start"];
+            calls.retain(|call| !is_there(call) || !item.as_ref().is_some_and(|item| is_other(item, call)));
+        }
+        let is_known = calls.iter().any(is_there);
         if let Some(item) = item.filter(|_| !is_known) {
             add(calls, "to", item, place);
         }

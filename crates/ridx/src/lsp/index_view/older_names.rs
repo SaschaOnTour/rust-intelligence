@@ -38,6 +38,7 @@ impl IndexView {
         let (text, mut files) = (text_of(&asked, world), edited(world.mr, world.ov));
         let Some(word) = raw_names::token_at(&text, byte_at(&text, at)) else { return Ok(answer) };
         let place = (at, &*text, word.start);
+        add_text(&of, &asked.file, &mut files, |moved| moved.is_read_anew(at.0));
         let texts = Texts { ws, now: world.ov, files: &files };
         let Some(name) = name_to_look_for(&asked, place, &texts, &text[word]).filter(|name| !is_keyword(name)) else { return Ok(answer) };
         let Some(item) = item_at(&asked, place, &texts, true) else { return Ok(answer) };

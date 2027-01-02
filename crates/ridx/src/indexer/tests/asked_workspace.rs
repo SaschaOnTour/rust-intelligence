@@ -99,6 +99,15 @@ impl Workspace {
         names
     }
 
+    /// Where the functions are that the one at `mark` calls.
+    pub(super) fn called(&mut self, file: &str, mark: &str) -> Vec<String> {
+        let item = self.ask("prepareCallHierarchy", file, mark)[0].clone();
+        let calls = self.server.send(json!({ "method": "callHierarchy/outgoingCalls", "params": { "item": item } }))["result"].clone();
+        let of = |call: &Value| json!({ "uri": call["to"]["uri"], "range": call["to"]["selectionRange"] });
+        let called = calls.as_array().into_iter().flatten().map(of).collect::<Vec<_>>();
+        self.places(&called.into())
+    }
+
     pub(super) fn symbols(&mut self, query: &str) -> Vec<String> {
         let found = self.server.send(json!({ "method": "workspace/symbol", "params": { "query": query } }))["result"].clone();
         let of = |symbol: &Value| symbol["location"].clone();

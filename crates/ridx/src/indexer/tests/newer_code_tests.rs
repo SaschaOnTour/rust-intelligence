@@ -232,6 +232,107 @@ fn a_changed_import_reaches_the_lines_that_stayed() {
     assert_eq!(ws.at("implementation", BASE_FILE, "trait |Port"), ["crates/sound/src/lib.rs:3:21"]);
 }
 
+/// The same asked at the use, which the index has for an item of the other crate. A path can be on two lines, and come by an alias.
+#[test]
+fn questions_at_a_use_that_a_changed_import_reaches() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let made = "pub fn target() {}\npub struct T;\nimpl T {\n    pub fn made() {}\n}\n";
+    ws.write(BASE_FILE, &format!("{BASE}{}", made.replace("pub fn target() {}\n", "\n")));
+    ws.write(SIDE_FILE, &format!("{SIDE}{made}"));
+    let (target, item) = ("crates/side/src/lib.rs:6:8", "crates/side/src/lib.rs:9:12");
+    // With the use, what it is, where it is used, and where a rename changes it when that is not the same.
+    let cases = [
+        ("use base as back;\npub fn usage() {\n    back::\n        target();\n}\n", "|target()", target, vec!["4:9"], vec!["4:9"]),
+        ("use base as back;\nuse back::target;\npub fn usage() {\n    target();\n}\n", "|target()", target, vec!["2:11", "4:5"], vec!["2:11", "4:5"]),
+        ("use base as back;\nuse back::target as call;\npub fn usage() {\n    call();\n}\n", "|call()", target, vec!["2:11", "4:5"], vec!["2:21", "4:5"]),
+        ("use base::target as r#type;\npub fn usage() {\n    r#type();\n}\n", "|r#type()", target, vec!["1:11", "3:5"], vec!["1:21", "3:5"]),
+        ("use base::T;\ntype Back = T;\npub fn usage() {\n    Back::made();\n}\n", "|made()", item, vec!["4:11"], vec!["4:11"]),
+    ];
+    for (before, mark, of, uses, renamed) in cases {
+        ws.write("crates/middle/src/lib.rs", MIDDLE);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle"])));
+        ws.write(ABOVE_FILE, before);
+        ws.index();
+        let now = before.replace("base", "side");
+        ws.write("crates/middle/src/lib.rs", BROKEN);
+        ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+        ws.write(ABOVE_FILE, &now);
+        ws.index();
+        let at = |places: &[&str], of: &[&str]| places.iter().map(|place| format!("{ABOVE_FILE}:{place}")).chain(of.iter().map(|of| of.to_string())).collect::<Vec<_>>();
+        let declared = if of == target { "fn |target" } else { "fn |made" };
+        assert_eq!(ws.at("definition", ABOVE_FILE, mark), [of], "{now}");
+        for (file, mark) in [(ABOVE_FILE, mark), (SIDE_FILE, declared)] {
+            assert_eq!(ws.at("references", file, mark), at(&uses, &[of]), "{now}");
+            assert_eq!(ws.callers(file, mark), ["usage"], "{now}");
+        }
+        assert!(!ws.at("references", BASE_FILE, declared).iter().any(|place| place.contains("above")), "{now}");
+        assert_eq!(ws.called(ABOVE_FILE, "fn |usage"), [of], "{now}");
+        let is_alias = uses != renamed;
+        assert_eq!(rename(&mut ws, ABOVE_FILE, mark).0, at(&renamed, if is_alias { &[] } else { std::slice::from_ref(&of) }), "{now}");
+    }
+}
+
+/// What the standard library declares has the uses of the whole workspace there too.
+#[test]
+fn a_library_item_in_a_file_with_a_changed_import() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let before = "use base::target;\npub fn usage() -> Option<u8> {\n    target();\n    Option::Some(1).or_else(|| None)\n}\n";
+    ws.write(ABOVE_FILE, before);
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn apart() -> Option<u8> {{\n    None.or_else(|| Some(2))\n}}\n"));
+    ws.index();
+    // The declaration is in no folder of the workspace.
+    let uses = |ws: &mut Workspace, mark: &str| {
+        let mut uses = ws.ask("references", ABOVE_FILE, mark).as_array().cloned().unwrap_or_default();
+        uses.retain(|one| one["uri"].as_str().is_some_and(|uri| uri.contains("/crates/")));
+        ws.places(&uses.into())
+    };
+    let marks = ["|Option<u8>", "|Some(1)", "|or_else", "|None)"];
+    let all: Vec<_> = marks.iter().map(|mark| uses(&mut ws, mark)).collect();
+    assert!(all.iter().all(|places| places.iter().any(|place| place.contains("side")) && places.iter().any(|place| place.contains("above"))), "{all:?}");
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, &before.replace("base::target;", "base::target; use side::apart as far;"));
+    ws.index();
+    for (mark, places) in marks.iter().zip(all) {
+        assert_eq!(uses(&mut ws, mark), places, "{mark}");
+    }
+}
+
+/// With a `*` from the new dependency a use is another item than before, and the import of the old one stays.
+#[test]
+fn a_rename_at_a_use_that_a_new_import_hides_the_old_item_from() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn target() {{}}\n"));
+    let before = "use base::target;\npub fn usage() {\n    target();\n}\n";
+    ws.write(ABOVE_FILE, before);
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, &before.replace("() {\n", "() {\n    use side::*;\n"));
+    ws.index();
+    let of_side = ["crates/above/src/lib.rs:4:5", "crates/side/src/lib.rs:6:8"];
+    assert_eq!(ws.at("references", ABOVE_FILE, "|target()"), of_side);
+    assert_eq!(rename(&mut ws, ABOVE_FILE, "|target()").0, of_side);
+    assert_eq!(ws.called(ABOVE_FILE, "fn |usage"), ["crates/side/src/lib.rs:6:8"]);
+}
+
+/// A closed file changed on disk: its items are on other lines than in the index.
+#[test]
+fn the_definition_in_a_closed_file_that_changed() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(BROKEN) else { return };
+    ws.server.open(&ws.root.join(ABOVE_FILE));
+    ws.write(BASE_FILE, &BASE.replace("pub fn target", "pub fn unrelated() {}\npub fn target"));
+    assert_eq!(ws.at("definition", ABOVE_FILE, "base::|target"), ["crates/base/src/lib.rs:6:8"]);
+    assert_eq!(ws.at("references", ABOVE_FILE, "base::|target").len(), 3);
+    // The item is gone.
+    ws.write(BASE_FILE, "pub fn unrelated() {}\npub fn another() {}\n\n\npub fn other() {}\n");
+    assert_eq!(ws.at("definition", ABOVE_FILE, "base::|target"), Vec::<String>::new());
+}
+
 /// The index has an item of the same file on another line than the text of now.
 #[test]
 fn questions_about_an_item_of_the_changed_file_itself() {

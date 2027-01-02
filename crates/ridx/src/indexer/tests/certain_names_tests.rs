@@ -280,6 +280,33 @@ fn a_path_that_leads_elsewhere_in_the_tests() {
     }
 }
 
+/// A `type` gives a type of either crate a name, by itself or by an import.
+#[test]
+fn an_alias_of_a_type_that_is_another_one_in_the_tests() {
+    let _lock = lock_indexer_test();
+    let uses = FOR_TESTS.replace("[dev-dependencies]", "side = { path = \"../side\" }\n[dev-dependencies]");
+    let base = "pub struct T;\nimpl T {\n    pub fn target() {}\n}\n";
+    let more = [("side/Cargo.toml", &*package("side", "")), (SIDE, base)];
+    let called = "pub fn usage() {\n    Back::target();\n}\n";
+    let cases = [
+        (format!("#[cfg(test)]\ntype Back = base::T;\n#[cfg(not(test))]\ntype Back = side::T;\n{called}"), "above/src/lib.rs:6:11"),
+        (format!("#[cfg(test)]\nuse base::T;\n#[cfg(not(test))]\nuse side::T;\ntype Back = T;\n{called}"), "above/src/lib.rs:7:11"),
+    ];
+    let Some(mut ws) = workspace("ridx_names_alias", (base, &cases[0].0, &uses), &more) else { return };
+    for (above, shared) in cases {
+        ws.write(ABOVE, &above);
+        ws.index();
+        assert_eq!(ws.at("references", SIDE, TARGET), [shared, "side/src/lib.rs:3:12"], "{above}");
+        assert_eq!(ws.callers(SIDE, TARGET), ["usage"], "{above}");
+        assert_eq!(ws.at("references", LIB, TARGET), ["base/src/lib.rs:3:12"], "{above}");
+        assert_eq!(possible(&mut ws), [shared], "{above}");
+        for file in [LIB, SIDE] {
+            let why = refusal(&mut ws, file, TARGET);
+            assert!(why.contains("the tests"), "{why}");
+        }
+    }
+}
+
 /// A run that compiled all with the manifests of now knows the names, and Cargo is not asked for them.
 #[test]
 fn the_names_of_a_complete_run_are_known() {

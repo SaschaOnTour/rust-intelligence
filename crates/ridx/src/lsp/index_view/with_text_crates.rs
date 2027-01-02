@@ -26,7 +26,7 @@ use super::{about, byte_at, byte_of_place, edited, of_index, Asked, Files, Handl
 use crate::live::LiveLocation;
 use crate::lsp::error::LspResult;
 use crate::lsp::in_threads::in_threads;
-use crate::lsp::position_converter::Moved;
+use crate::lsp::position_converter::{Moved, OnDisk};
 use crate::lsp::protocol::uri_to_path;
 use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
@@ -55,7 +55,8 @@ impl IndexView {
         self.text_crates.of(ws, world.ov)
     }
 
-    /// What `msg` asks about, when it is in code of such a crate. `None` where no text tells, and for a variable: its text alone has that.
+    /// What `msg` asks about, when it is in code of such a crate. `None` where no text tells, where the index has the same, for an item of a library, and
+    /// for a variable: its text alone has that.
     pub(super) fn asked_by_text(&mut self, msg: &Value, world: &mut World<'_>) -> Option<There> {
         let asked = Asked::of(msg);
         let at = asked.at?;
@@ -71,6 +72,8 @@ impl IndexView {
         let word = raw_names::token_at(&text, byte_at(&text, at)).filter(|word| !is_keyword(&text[word.clone()]))?;
         let texts = Texts { ws, now: world.ov, files: &files };
         match texts.named_at(&asked.file, &text, word.start)? {
+            // Where a library declares an item no uses are found.
+            Ok(def) if is_external(ws, &Ok(def.clone())) || texts.is_indexed_as(&asked.file, word.start, &def) => None,
             Ok(def) => is_seen_elsewhere(def.kind).then(|| {
                 // The question is about the texts of now, and the index can have the item on another line.
                 let of_index = place_to_ask(ws, &def, &mut of_index(&files));
@@ -206,8 +209,13 @@ impl IndexView {
         let answer = |file: &str, start: Place, end: Place, world: &World<'_>| json!({ "uri": uri_of(file, world.ov), "range": super::places::range(start, end) });
         match self.asked_by_text(msg, &mut world)? {
             There::Indexed(question) => {
-                let of = Asked::of(&question);
-                let (text, at) = (text_of(&of, &mut world), of.at?);
+                let (of, mut at) = (Asked::of(&question), Asked::of(&question).at?);
+                // The question has the place of the index in a file that is not open.
+                let ws = world.mr.find_workspace_for_path(Path::new(&of.file)).filter(|_| world.ov.get(&of.file).is_none());
+                if let Some(OnDisk::Moved(moved)) = ws.map(|ws| world.conv.on_disk(ws, &of.file)) {
+                    at = moved.kept((at, at)).or_else(|| moved.name_now(at))?.0;
+                }
+                let text = text_of(&of, &mut world);
                 let name = raw_names::token_at(&text, byte_at(&text, at))?;
                 Some(answer(&of.file, super::givers::place_in(&text, name.start), super::givers::place_in(&text, name.end), &world))
             }

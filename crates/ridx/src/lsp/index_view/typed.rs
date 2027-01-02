@@ -24,6 +24,7 @@ use crate::lsp::navigation::{live_db_for, type_definition_parse};
 use crate::lsp::position_converter::{Moved, PositionConverter};
 use crate::lsp::protocol::{path_to_uri, uri_to_path};
 use crate::lsp::reindex::is_cached_source;
+use crate::overlay::macro_args::MacroArgs;
 use crate::overlay::mapping::strip_trailing_whitespace_and_comments;
 use crate::overlay::OverlayManager;
 use ridx_format::{raw_names, DefKind, ResolvedDefinition, WorkspaceIndex};
@@ -79,8 +80,12 @@ impl<'a> Texts<'a> {
     /// What the name at byte `at` of `text`, the file `file`, stands for: a definition of the index, or the place where new text declares
     /// it.
     pub fn target_at(&self, file: &str, text: &str, at: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
+        self.target_beside((file, text), at, &self.macro_args(file, text))
+    }
+
+    /// The same, where `macros` are the calls of macros in `text`.
+    fn target_beside(&self, (file, text): (&str, &str), at: usize, macros: &MacroArgs) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         let name = raw_names::token_at(text, at)?;
-        let macros = self.macro_args(file, text);
         match macros.at(&name) {
             Some(argument) if argument.literal.is_some() && !argument.is_use => return None,
             Some(argument) if !argument.can_be_use(text) => {
@@ -132,6 +137,9 @@ impl<'a> Texts<'a> {
     fn member(&self, file: &str, name: usize) -> Option<Result<ResolvedDefinition<'a>, LiveLocation>> {
         if self.is_by_text_alone(file) {
             return None;
+        }
+        if let Some(def) = self.in_index(file, name) {
+            return Some(Ok(def));
         }
         let target = live_db_for(self.ws).lock().unwrap_or_else(|e| e.into_inner()).member_target(self.ws, file, name, Some(self.now));
         self.with_derive(file, name, target.and_then(|t| self.known_target(t)))
@@ -368,7 +376,7 @@ impl Uses<'_> {
         let is_external_there = |first: Option<Item<'_>>| first.is_some_and(|first| is_external(self.texts.ws, &first));
         let is_of_library = |start: usize| match starts.binary_search(&start) {
             Ok(number) => in_library.get_or_init(|| self.texts.targets(file, None, (&starts, false)).into_iter().map(is_external_there).collect())[number],
-            Err(_) => is_external_there(self.texts.target_at(file, &moved.now, start)),
+            Err(_) => is_external_there(self.texts.target_beside((file, &moved.now), start, macros)),
         };
         let mut told = |span: (Place, Place), look: Look| {
             // A macro can be called with the whole item.
@@ -416,7 +424,10 @@ impl Uses<'_> {
         // A unit has what a macro makes of its call, and a text has not.
         if told.iter().any(|(_, same)| *same == Same::Yes) {
             let calls = self.texts.in_unknown_calls(file, tree);
-            let is_in_call = |place: Place| calls.iter().any(|call| call.contains(&super::byte_at(&moved.now, place)));
+            let is_in_call = |place: Place| {
+                let at = super::byte_at(&moved.now, place);
+                calls.iter().any(|call| call.contains(&at))
+            };
             told.iter_mut().filter(|((start, _), same)| *same == Same::Yes && is_in_call(*start)).for_each(|(_, same)| *same = Same::Unknown);
         }
         told

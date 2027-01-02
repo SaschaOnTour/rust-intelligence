@@ -180,7 +180,7 @@ pub(crate) fn is_declared_at(tree: &SyntaxTree<'_>, at: usize) -> bool {
 }
 
 /// The last name of the first path in the type `ty`.
-fn name_in(tree: &SyntaxTree<'_>, ty: NodeId) -> Option<Range<usize>> {
+pub(crate) fn name_in(tree: &SyntaxTree<'_>, ty: NodeId) -> Option<Range<usize>> {
     let path = std::iter::once(ty).chain(tree.descendants(ty)).find(|&part| tree.kind(part) == K::Path)?;
     let last = tree.children(path).filter(|&part| tree.kind(part) == K::PathSegment).last()?;
     let name = tree.own_tokens(last).find(|(_, token)| matches!(token.kind, T::Ident | T::RawIdent))?.1;

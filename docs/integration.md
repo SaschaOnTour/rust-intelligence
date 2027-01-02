@@ -314,7 +314,7 @@ Such places are told, but are not in the answer. After `references`, `implementa
 
 A name that a macro writes itself is in no text, so nothing is told of it. While `notIndexed` is not empty, an empty list of references without a message is still no proof that nothing uses an item.
 
-What is newer than its index is read in the same way (since 0.7.5), whether a run has come to it or not: the uses of a dependency that a crate got in its `Cargo.toml` since it was indexed, also on a line that stayed when an import in its file changed, and a new package beside the others. A new package in a folder that has none yet is known once one of its files is open, or from the next run on.
+What is newer than its index is read in the same way (since 0.7.5), whether a run has come to it or not: the uses of a dependency that a crate got in its `Cargo.toml` since it was indexed, also on a line that stayed when an import in its file changed (the text then decides for the whole file, and the index only where the text does not tell), and a new package beside the others. A new package in a folder that has none yet is known once one of its files is open, or from the next run on.
 
 Two requests that change code look there as well. `ridx/safeDelete` refuses an item whose name stands there, with the reason `notIndexed`. `textDocument/rename` changes the uses there that name resolution finds in the text, as in the unit tests of a library that is in the index itself. Places where it cannot tell keep the old name, and the server names them and the targets in a `window/showMessage` (a warning) after its answer.
 

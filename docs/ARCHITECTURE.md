@@ -200,7 +200,8 @@ A crate that was not compiled, since one that it needs has errors, has no unit t
 It is known by its texts alone: `index_view/text_crates.rs` reads its modules, items and imports and the names that
 `Cargo.toml` gives other crates, and `index_view/by_text.rs` follows a path through them. Where the path leads into a
 crate that has an index, the live layer is asked there. More code is read this way: the new lines of a crate that got
-a dependency which its index does not have, and a package that no run has come to (`index_view/behind.rs`). `[patch]`
+a dependency which its index does not have, and a package that no run has come to (`index_view/behind.rs`). When an
+import in such a file changed, the text tells all lines of the file, and the index only what the text does not. `[patch]`
 can put a member in place of a published package; where a dependency has the name of a member, Cargo is asked which
 one it is, without the network and without writing a `Cargo.lock`. Code under `#[cfg(test)]` and under
 `#[cfg(not(test))]` is in different builds of a crate, and an import counts in the code of its own build. In code of

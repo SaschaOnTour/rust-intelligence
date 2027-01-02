@@ -15,7 +15,7 @@ use super::source::Source;
 use super::symbols::{last_name, symbol, Package, Symbols};
 use crate::lsp::intelligence::hover_render::declaration_at;
 use ridx_format::{canonicalize_best_effort, item_path, normalized_source_hash, DefEntry, DefKind, RefEntry, WorkspaceIndex};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A name in a file: its position in the index (1-based line, column, end line, end column) and its symbol.
@@ -32,6 +32,8 @@ pub(super) struct File {
     pub source: Source,
     hash: u64,
     pub definitions: Vec<(u32, u32, u32)>,
+    /// The fields of its tuple structs and tuple variants, which have no name there.
+    pub tuple_fields: BTreeSet<u32>,
     pub uses: HashSet<Use>,
     /// Position of a local's use, and of the binding it names.
     pub locals: HashSet<((u32, u32), (u32, u32))>,
@@ -59,6 +61,8 @@ struct Definition<'a> {
     kind: DefKind,
     signature: &'a str,
     reader: usize,
+    /// Its number among the definitions of the reader.
+    index: u32,
     /// The source has the name there; else a macro made the item and its place is the macro's call.
     named: bool,
 }
@@ -83,6 +87,8 @@ pub(super) struct Collector<'a> {
     packages: HashMap<usize, Package>,
     /// The kinds of the items of a dependency, by path.
     kinds: HashMap<usize, HashMap<&'a str, DefKind>>,
+    /// The tuple structs and tuple variants by file, path and place. One path can have several: `struct Pair(u8);` in two blocks of a function.
+    tuples: BTreeMap<(u32, &'a str, u32, u32), u32>,
     pub(super) out: Collected,
 }
 
@@ -165,7 +171,16 @@ fn renamed_from(renames: &Renames, written: &str, original: &str) -> bool {
 impl<'a> Collector<'a> {
     pub fn new(ws: &'a WorkspaceIndex, root: &Path) -> Self {
         let out = Collected { files: Vec::new(), symbols: Symbols::default(), infos: HashMap::new(), relations: HashMap::new(), changed: BTreeSet::new(), other: BTreeSet::new() };
-        Self { ws, root: canonicalize_best_effort(root), by_path: HashMap::new(), resolved: HashMap::new(), packages: HashMap::new(), kinds: HashMap::new(), out }
+        Self {
+            ws,
+            root: canonicalize_best_effort(root),
+            by_path: HashMap::new(),
+            resolved: HashMap::new(),
+            packages: HashMap::new(),
+            kinds: HashMap::new(),
+            tuples: BTreeMap::new(),
+            out,
+        }
     }
 
     pub fn collect(mut self) -> Collected {
@@ -175,6 +190,7 @@ impl<'a> Collector<'a> {
         self.out.other = other.into_iter().map(|i| ws.readers()[i].crate_name().to_string()).collect();
         let definitions = self.definitions(&own);
         let places = self.symbols(&definitions);
+        self.tuple_fields(&definitions, &places);
         let mut renames = HashMap::new();
         for f in &self.out.files {
             f.source.renames(&mut renames);
@@ -240,7 +256,16 @@ impl<'a> Collector<'a> {
                 return None;
             };
             let hash = normalized_source_hash(text.as_bytes());
-            self.out.files.push(File { name, source: Source::new(text), hash, definitions: Vec::new(), uses: HashSet::new(), locals: HashSet::new(), local_types: HashMap::new() });
+            self.out.files.push(File {
+                name,
+                source: Source::new(text),
+                hash,
+                definitions: Vec::new(),
+                tuple_fields: BTreeSet::new(),
+                uses: HashSet::new(),
+                locals: HashSet::new(),
+                local_types: HashMap::new(),
+            });
             Some(self.out.files.len() as u32 - 1)
         });
         self.by_path.insert(path, file);
@@ -252,7 +277,7 @@ impl<'a> Collector<'a> {
         let mut out = Vec::new();
         for &i in own {
             let reader = &ws.readers()[i];
-            for d in reader.definitions() {
+            for (index, d) in (0..).zip(reader.definitions()) {
                 let (kind, span, path) = (DefKind::from(d.kind), d.span(), reader.get_str(d.path_offset()));
                 if !has_symbol(kind) || d.is_reexport() || path.is_empty() {
                     continue;
@@ -263,7 +288,7 @@ impl<'a> Collector<'a> {
                 let written = source.range(span.start_line(), span.start_col(), span.end_line(), span.end_col()).map(|r| &source.text[r]);
                 let named = written.is_some_and(|w| bare(w) == bare(name));
                 let signature = reader.get_str(d.sig_offset());
-                out.push(Definition { file, line: span.start_line(), col: span.start_col(), path, name, kind, signature, reader: i, named });
+                out.push(Definition { file, line: span.start_line(), col: span.start_col(), path, name, kind, signature, reader: i, index, named });
             }
         }
         // The order of the shards has no part in the names given.
@@ -311,6 +336,36 @@ impl<'a> Collector<'a> {
         places
     }
 
+    /// Gives each field of a tuple struct or a tuple variant its symbol, that of the type with the number of the field. The index has no definition of one.
+    fn tuple_fields(&mut self, definitions: &[Definition<'a>], places: &Places<'a>) {
+        let ws = self.ws;
+        for d in definitions.iter().filter(|d| matches!(d.kind, DefKind::Struct | DefKind::Variant)) {
+            let mut fields = ws.readers()[d.reader].fields_for_owner(d.index).filter(|f| f.is_tuple_field()).peekable();
+            let Some(of) = places.get(&(d.file, d.line, d.col)).and_then(|items| item_named(items, d.path, bare(d.name))).filter(|_| fields.peek().is_some()) else { continue };
+            self.tuples.insert((d.file, d.path, d.line, d.col), of);
+            for field in fields {
+                let id = self.field_of(of, field.name);
+                let info = Info { name: field.name.to_string(), kind: DefKind::Field, of_trait: false, takes_self: false, external: false, signature: None };
+                self.out.infos.insert(id, info);
+                self.out.files[d.file as usize].tuple_fields.insert(id);
+            }
+        }
+    }
+
+    fn field_of(&mut self, of: u32, number: &str) -> u32 {
+        let symbol = format!("{}{number}.", self.out.symbols.list[of as usize]);
+        self.out.symbols.shared(symbol)
+    }
+
+    /// The symbol of the tuple field at `path`, as its own crate writes it, whose type stands at `line` and `col` of `file`: of the last type of that path in front of it. One that a macro
+    /// makes can have its name behind that place.
+    fn tuple_field(&mut self, file: u32, path: &str, (line, col): (u32, u32)) -> Option<u32> {
+        let (of, number) = path.rsplit_once("::").filter(|(_, number)| number.bytes().all(|c| c.is_ascii_digit()))?;
+        let (at, last) = ((file, of, line, col), (file, of, u32::MAX, u32::MAX));
+        let (_, &of) = self.tuples.range((file, of, 0, 0)..=at).next_back().or_else(|| self.tuples.range(at..=last).next())?;
+        Some(self.field_of(of, number))
+    }
+
     fn reference(&mut self, i: usize, r: &RefEntry, places: &Places<'a>, renames: &Renames) {
         let ws = self.ws;
         let reader = &ws.readers()[i];
@@ -355,8 +410,8 @@ impl<'a> Collector<'a> {
             self.out.files[file as usize].uses.insert((place.0, place.1, place.2, place.3, id));
             return;
         }
-        let Some(items) = places.get(&(target, at.0, at.1)) else { return };
-        if let Some(id) = item_named(items, path, name) {
+        let item = places.get(&(target, at.0, at.1)).and_then(|items| item_named(items, path, name));
+        if let Some(id) = item.or_else(|| self.tuple_field(target, &unit.map_or(path.into(), |u| ws.readers()[u].recorded(path)), at)) {
             self.out.files[file as usize].uses.insert((place.0, place.1, place.2, place.3, id));
         }
     }

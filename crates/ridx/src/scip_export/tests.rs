@@ -212,6 +212,72 @@ fn test_a_type_and_its_methods_are_related_to_the_trait() {
     assert!(index.external_symbols.iter().any(|s| s.symbol == copy.symbol), "no information on {}", copy.symbol);
 }
 
+/// The number of a tuple field is a name as another field has one, also when a macro gets it. Two targets compile the file `data.rs`.
+#[test]
+fn test_the_fields_of_tuples_have_symbols() {
+    const DATA: &str = "pub struct Pair(pub u8, pub u8);
+pub enum Data { Msg(u8, u8), Other(u8) }
+#[macro_export]
+macro_rules! get { ($v:expr, $i:tt) => { $v.$i } }
+macro_rules! pick { ($v:expr, $i:tt) => { match $v { Data::Msg { $i: x, .. } => x, _ => 0 } } }
+macro_rules! make { ($n:ident) => { pub struct $n(pub u8, pub u16); } }
+make!(Made);
+pub fn all(p: Pair, d: Data, m: Made) -> u8 {
+    let Pair { 0: first, .. } = p;
+    first + get!(p, 1) + pick!(d, 1) + m.0
+}
+pub fn twins() {
+    { struct Twin(u8); let _ = Twin(1).0; }
+    { struct Twin(u8); let _ = Twin(2).0; }
+}
+";
+    const MAIN: &str = "#[path = \"data.rs\"]\nmod other;\nfn main() {\n    let _ = (other::Pair(1, 2).1, tuples::data::Pair(3, 4).0, (5, 6).1);\n}\n";
+    let _lock = lock_indexer_test();
+    let Some(driver) = find_driver_binary() else { return };
+    let dir = new_test_dir("ridx_scip_tuples");
+    let (root, cas) = (dir.0.join("ws"), dir.0.join("cas"));
+    write(&root, "Cargo.toml", "[package]\nname = \"tuples\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(&root, "src/lib.rs", "pub mod data;\n");
+    write(&root, "src/main.rs", MAIN);
+    write(&root, "src/data.rs", DATA);
+    let ws = WorkspaceIndex::open(&try_run_indexing(index_opts(&root, &cas, &driver)).expect("index").variant_out_dir).expect("open");
+    let output = dir.0.join("out.scip");
+    export(&ws, &root, &output).unwrap();
+    let index = read(&output);
+    let (data, main) = (doc(&index, "src/data.rs"), doc(&index, "src/main.rs"));
+    // The symbols at `text` in the first `context`. The file has the module of one of the targets, and its name is left out.
+    let names = |document: &Document, source: &str, context: &str, text: &str| -> Vec<String> {
+        let start = source.find(context).unwrap() + context.rfind(text).unwrap();
+        let found = at(document, source, text, source[..start].matches(text).count());
+        found.into_iter().map(|(symbol, role)| format!("{} {role}", symbol.rsplit('/').next().unwrap())).collect()
+    };
+    for (context, text, expected) in [
+        ("Pair { 0", "0", "Pair#0. 0"),
+        ("get!(p, 1", "1", "Pair#1. 0"),
+        ("pick!(d, 1", "1", "Data#Msg#1. 0"),
+        ("m.0", "0", "Made#0. 0"),
+        ("Twin(1).0", "0", "twins().Twin#0. 0"),
+        ("Twin(2).0", "0", "twins().Twin#0. 0"),
+    ] {
+        assert_eq!(names(data, DATA, context, text), [expected], "{context}");
+    }
+    assert_eq!(names(main, MAIN, "other::Pair(1, 2).1", "1"), ["Pair#1. 0"]);
+    assert_eq!(names(main, MAIN, "tuples::data::Pair(3, 4).0", "0"), ["Pair#0. 0"]);
+    assert_eq!(names(main, MAIN, "(5, 6).1", "1"), Vec::<String>::new(), "a tuple without a type of its own");
+    let twins: BTreeSet<&str> = data.occurrences.iter().map(|o| o.symbol.as_str()).filter(|symbol| symbol.ends_with("Twin#0.")).collect();
+    assert_eq!(twins.len(), 2, "each block has its own: {twins:?}");
+
+    // Each field once, also one that nothing reads.
+    let fields = data.symbols.iter().filter(|s| s.symbol.ends_with('.') && s.display_name.bytes().all(|c| c.is_ascii_digit()));
+    let fields: Vec<&str> = fields.filter_map(|s| s.symbol.rsplit('/').next()).filter(|name| !name.contains("Twin")).collect();
+    assert_eq!(fields, ["Data#Msg#0.", "Data#Msg#1.", "Data#Other#0.", "Made#0.", "Made#1.", "Pair#0.", "Pair#1."]);
+    let known: BTreeSet<&str> = index.documents.iter().flat_map(|d| &d.symbols).chain(&index.external_symbols).map(|s| s.symbol.as_str()).collect();
+    for o in index.documents.iter().flat_map(|d| &d.occurrences).filter(|o| !o.symbol.starts_with("local ")) {
+        assert!(known.contains(o.symbol.as_str()), "no information on {}", o.symbol);
+        scip::symbol::parse_symbol(&o.symbol).unwrap_or_else(|e| panic!("{}: {e:?}", o.symbol));
+    }
+}
+
 /// A file two targets compile, each under a module of another name, has one symbol for an item: the relations of both are its.
 #[test]
 fn test_relations_of_a_file_two_targets_share() {

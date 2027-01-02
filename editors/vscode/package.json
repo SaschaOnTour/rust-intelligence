@@ -96,7 +96,7 @@
     "vscode-languageclient": "9.0.1"
   },
   "devDependencies": {
-    "@types/node": "18.19.67",
+    "@types/node": "26.6.12",
     "@types/vscode": "1.85.0",
     "@vscode/vsce": "4.1.0",
     "esbuild": "0.28.2",

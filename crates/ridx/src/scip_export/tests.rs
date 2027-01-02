@@ -270,6 +270,7 @@ pub fn all(p: Pair, d: Data, m: Made) -> u8 {
 fn test_the_fields_of_tuples_with_one_name() {
     const SOURCE: &str = "macro_rules! make { ($n:ident) => { pub struct $n(pub u8, pub u8); } }
 macro_rules! choice { ($e:ident, $v:ident) => { enum $e { $v(u8) } } }
+macro_rules! pass { ($($t:tt)*) => { $($t)* } }
 #[cfg(test)]
 make!(Built);
 #[cfg(not(test))]
@@ -282,6 +283,10 @@ pub fn twins() {
     { make!(Twin); let _ = Twin(40, 4).1; }
     { choice!(E, V); let E::V { 0: _ } = E::V(5); }
     { choice!(E, V); let E::V { 0: _ } = E::V(6); }
+    pass! {
+        { make!(Twin); let _ = Twin(70, 7).1; }
+        { make!(Twin); let _ = Twin(80, 8).1; }
+    }
 }
 ";
     let _lock = lock_indexer_test();
@@ -305,6 +310,8 @@ pub fn twins() {
         ("Twin(u8); let _ = Twin(20).0", "Twin", "0"),
         ("Twin); let _ = Twin(30, 3).1", "Twin", "1"),
         ("Twin); let _ = Twin(40, 4).1", "Twin", "1"),
+        ("Twin); let _ = Twin(70, 7).1", "Twin", "1"),
+        ("Twin); let _ = Twin(80, 8).1", "Twin", "1"),
         ("V); let E::V { 0: _ } = E::V(5", "V", "0"),
         ("V); let E::V { 0: _ } = E::V(6", "V", "0"),
         // One type of the library and one of its tests.
@@ -317,7 +324,7 @@ pub fn twins() {
         assert!(fields.iter().all(|f| document.symbols.iter().any(|s| s.symbol.ends_with(f.as_str()))), "no information on {fields:?}");
         types.extend(of);
     }
-    assert_eq!(types.len(), 8, "{types:?}");
+    assert_eq!(types.len(), 10, "{types:?}");
 }
 
 /// A file two targets compile, each under a module of another name, has one symbol for an item: the relations of both are its.

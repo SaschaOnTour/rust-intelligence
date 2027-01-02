@@ -36,7 +36,7 @@ impl Source {
     }
 
     /// The byte offset of the 1-based line and character column the compiler gives.
-    pub fn offset(&self, line: u32, col: u32) -> Option<usize> {
+    fn offset(&self, line: u32, col: u32) -> Option<usize> {
         let start = self.line_start(line)?;
         let end = self.lines.get(line as usize).copied().unwrap_or(self.text.len());
         let row = &self.text[start..end];
@@ -68,10 +68,10 @@ impl Source {
         (a.0, a.1, b.0, b.1)
     }
 
-    /// The macro calls of the file, one inside another after it.
-    pub fn macro_calls(&self) -> Vec<Range<usize>> {
-        let tree = ridx_syntax::parse(&self.text);
-        tree.descendants(tree.root()).filter(|&n| tree.kind(n) == K::MacroCall).map(|n| tree.range(n)).collect()
+    /// Whether a macro call (`shapes::make!`) or an attribute starts at a position of the index.
+    pub fn is_macro_at(&self, line: u32, col: u32) -> bool {
+        let rest = self.offset(line, col).map_or("", |at| &self.text[at..]);
+        rest.starts_with('#') || rest.trim_start_matches(|c| c == ':' || ridx_syntax::is_ident_continue_char(c)).starts_with('!')
     }
 
     /// Adds what the imports of the file rename: `use a::b as c;` gives `c` for `b`, `use a::{self as c};` for `a`.
@@ -148,6 +148,13 @@ mod tests {
         let marked = Source::new("fn e\u{301}x() {}".into());
         assert_eq!(marked.name_at(1, 4), Some(3..7), "a combining mark is part of the name");
         assert!(s.range(9, 1, 9, 2).is_none() && s.range(1, 90, 1, 91).is_none() && s.range(1, 1, 2, 1).is_none());
+    }
+
+    #[test]
+    fn test_macros_at_a_place() {
+        let s = Source::new("#[pair]\nshapes::make!(Side);\nstruct Pair(pub u8, Side);\n".into());
+        assert!(s.is_macro_at(1, 1) && s.is_macro_at(2, 1) && s.is_macro_at(2, 9));
+        assert!(!s.is_macro_at(3, 13) && !s.is_macro_at(3, 21) && !s.is_macro_at(9, 1));
     }
 
     #[test]

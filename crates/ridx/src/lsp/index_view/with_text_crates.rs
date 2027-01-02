@@ -17,7 +17,7 @@ use super::givers::{names_given, names_in_index};
 use super::in_macros::place_to_ask;
 use super::possible::Gaps;
 use super::target::{Item, Target};
-use super::text_crates::{Beside, TextCrates};
+use super::text_crates::TextCrates;
 use super::typed::{name_of, Texts, Uses};
 use super::uses::{has_self, is_external, is_keyword, text_of, uri_of};
 use super::uses_left_out::Left;
@@ -26,10 +26,7 @@ use super::{about, byte_at, byte_of_place, edited, of_index, Asked, Files, Handl
 use crate::live::LiveLocation;
 use crate::lsp::error::LspResult;
 use crate::lsp::in_threads::in_threads;
-use crate::lsp::navigation::variable::places_in_text;
 use crate::lsp::position_converter::{Moved, OnDisk};
-use crate::lsp::protocol::uri_to_path;
-use crate::overlay::DocumentOverlay;
 use ridx_format::{raw_names, WorkspaceIndex};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -96,12 +93,11 @@ impl IndexView {
             return self.all_uses(msg, world, handler, &mut Left::default());
         }
         let there = self.asked_by_text(msg, &mut world);
-        let is_alone = |file: &str| of.text(file).is_some() && of.beside(file) == Beside::Nothing;
         let mut of_index = |question: &Value| {
             let world = World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv };
             self.all_uses(question, world, handler, &mut Left::default())
         };
-        let mut known = match &there {
+        let known = match &there {
             // Of an item of another file the index has the uses in that one.
             Some(There::Indexed(question)) if is_highlight && Asked::of(question).file != asked.file => json!([]),
             Some(There::New(_)) if is_highlight => json!([]),
@@ -116,13 +112,6 @@ impl IndexView {
             Some(There::New(_)) => json!([]),
             None => of_index(msg)?,
         };
-        // All uses of a variable, a type parameter, a lifetime or a label are in the text of its file.
-        let is_in_file = |open: &DocumentOverlay, (line, col): Place| !places_in_text(Some(ws), open, line + 1, open.utf16_col_to_char_col(line + 1, col)).all.is_empty();
-        if world.ov.get(&asked.file).zip(asked.at).is_some_and(|(open, at)| is_in_file(open, at)) {
-            return Ok(known);
-        }
-        // A unit of another package can have told of the names there.
-        known.as_array_mut().into_iter().for_each(|places| places.retain(|one| !one["uri"].as_str().is_some_and(|uri| is_alone(&uri_to_path(uri)))));
         self.add_by_text(msg, (ws, &of), there, known, &mut world)
     }
 

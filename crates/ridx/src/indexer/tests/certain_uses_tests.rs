@@ -210,6 +210,25 @@ fn local_names_have_their_uses() {
     }
 }
 
+/// A file can be in a crate with an index and in one without.
+#[test]
+fn a_shared_file_keeps_the_uses_that_the_index_has() {
+    let _lock = lock_indexer_test();
+    let module = "#[path = \"../../shared.rs\"]\npub mod shared;\n";
+    let sound = format!("{module}pub fn apart() -> Option<u8> {{\n    None.or_else(|| Some(2))\n}}\n");
+    let shared = "pub struct Own {\n    pub size: u8,\n}\npub fn shared(own: Own) -> Option<u8> {\n    base::target();\n    Some(own.size).or_else(|| None)\n}\n";
+    let more = [("sound/Cargo.toml", &*package("sound", "[dependencies]\nbase = { path = \"../base\" }\n")), ("sound/src/lib.rs", &sound), ("shared.rs", shared)];
+    let Some(mut ws) = workspace("ridx_certain_shared", (BASE, module, BOTH), &more) else { return };
+    assert_eq!(ws.at("references", "shared.rs", "pub |size"), ["shared.rs:2:9", "shared.rs:6:14"]);
+    assert_eq!(ws.at("references", LIB, "pub fn |target"), ["base/src/lib.rs:1:8", "shared.rs:5:11"]);
+    // The declaration is in no folder of the workspace.
+    for (file, mark) in [("sound/src/lib.rs", "None.|or_else"), ("shared.rs", ").|or_else")] {
+        let found = ws.ask("references", file, mark);
+        let has = |end: &str| found.as_array().into_iter().flatten().any(|one| one["uri"].as_str().is_some_and(|uri| uri.ends_with(end)));
+        assert!(has("/shared.rs") && has("/sound/src/lib.rs"), "{file}: {found}");
+    }
+}
+
 #[test]
 fn a_variant_is_a_symbol_of_the_workspace() {
     let _lock = lock_indexer_test();

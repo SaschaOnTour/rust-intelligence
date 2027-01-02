@@ -409,8 +409,7 @@ impl AllTextCrates {
             // What a module of one build alone brings in is for no code that both have.
             let of_both = modules.iter().enumerate().filter(|(number, _)| only_build_of(&modules, *number).is_none());
             let imports = of_both.filter_map(|(_, module)| Some((module.scope, found.read(&module.file)?)));
-            let imports: Vec<&Brought> =
-                imports.flat_map(|(scope, read)| read.brought.iter().chain(read.aliases.values()).filter(move |import| import.scopes.last() == Some(&scope))).collect();
+            let imports: Vec<&Brought> = imports.flat_map(|(scope, read)| read.brought.iter().filter(move |import| import.scopes.last() == Some(&scope))).collect();
             let by_build = by_build.and_then(|names| with_brought(names, &imports));
             let macros = modules.iter().filter(|module| module.scope == 0).filter_map(|module| found.read(&module.file)).flat_map(|read| read.macros.iter().cloned()).collect();
             let CrateByText { name, names, root, outside, in_tests, .. } = of;

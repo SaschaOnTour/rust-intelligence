@@ -50,7 +50,9 @@ impl IndexView {
         // A name that the index has for something else is asked about where its item is declared. One that a `use … as` gives is renamed where it is.
         if let Some(There::Indexed(question)) = self.asked_by_text(msg, &mut world).filter(|there| !there.is_asked(msg)) {
             if name_at(&question, &mut world) == name_at(msg, &mut world) {
-                return self.rename(&question, world, handler);
+                let told = self.messages.len();
+                let answer = self.rename(&question, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler)?;
+                return check_changed(&answer, &Asked::of(msg), &mut world).map(|()| answer).inspect_err(|_| self.messages.truncate(told));
             }
         }
         let answer = self.rename_in_texts(msg, World { mr: world.mr, ov: &mut *world.ov, conv: &mut *world.conv }, handler, false)?;
@@ -129,13 +131,7 @@ impl IndexView {
         }
         let asked = Asked::of(msg);
         let by_text = world.mr.find_workspace_for_path(Path::new(&asked.file)).and_then(|ws| self.text_crates(ws, &world));
-        if let Some(name) = unchanged(&answer, &asked, &mut world) {
-            return Err(LspError::request_failed(format!(
-                "Cannot rename `{name}`: it is not known what the one in line {} of {} is",
-                asked.at.unwrap_or_default().0 + 1,
-                asked.file
-            )));
-        }
+        check_changed(&answer, &asked, &mut world)?;
         let ws = world.mr.find_workspace_for_path(Path::new(&asked.file));
         self.messages.extend(ws.and_then(|ws| left.message(ws, &answer)));
         let answer = self.with_older(msg, answer, &mut world)?;
@@ -220,6 +216,13 @@ fn item_asked<'a>(asked: &Asked, texts: &Texts<'a>, text: &str) -> Option<Resolv
     let at = asked.at?;
     let word = raw_names::token_at(text, byte_at(text, at))?;
     item_at(asked, (at, text, word.start), texts, true)?.ok().filter(|item| is_seen_elsewhere(item.kind))
+}
+
+/// An error when the edits of a rename leave the name that was asked about as it is.
+fn check_changed(answer: &Value, asked: &Asked, world: &mut World<'_>) -> LspResult<()> {
+    let Some(name) = unchanged(answer, asked, world) else { return Ok(()) };
+    let (line, file) = (asked.at.unwrap_or_default().0 + 1, &asked.file);
+    Err(LspError::request_failed(format!("Cannot rename `{name}`: it is not known what the one in line {line} of {file} is")))
 }
 
 /// The name that was asked about, when the edits of a rename leave it as it is: these are other places of the item than the one that is wanted.

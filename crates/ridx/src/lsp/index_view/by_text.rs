@@ -512,23 +512,10 @@ impl<'a> ByText<'a, '_> {
             },
             Lead::Indexed(root, path) if path.is_empty() => Some(Lead::Indexed(root, name.to_string())),
             Lead::Indexed(root, path) => Some(Lead::Indexed(root, format!("{path}::{name}"))),
-            Lead::Item(krate, file, at, Some(K::TypeAlias)) => return self.aliased((krate, &file, at), name, wanted, seen),
             Lead::Item(krate, file, at, kind) => return without_condition(self.members((krate, &file, at), kind, name, seen)),
             Lead::Elsewhere => Some(lead),
         };
         without_condition(next)
-    }
-
-    /// What the type has under `name` that the `type Name = …;` at the byte `at` of `file` stands for.
-    fn aliased(&self, (krate, file, at): (usize, &str, usize), name: &str, wanted: Wanted, seen: &mut Seen) -> Leads {
-        let Some(alias) = self.of.read(file).and_then(|read| read.aliases.get(&at)) else { return Vec::new() };
-        let Some(way) = seen.start((krate, file, at), name, wanted) else { return Vec::new() };
-        let modules: Vec<_> = self.of.modules_at(file, alias.scopes.last().copied().unwrap_or_default()).filter(|&(of, _)| of == krate).collect();
-        let places = modules.into_iter().map(|(krate, module)| Place { krate, module, scopes: &alias.scopes });
-        let leads = places.flat_map(|place| self.path(place, (&alias.path, alias.is_of_crate), Wanted::Type, seen)).collect();
-        let found = self.along(leads, &[name], wanted, seen);
-        seen.on_way.remove(&way);
-        found
     }
 
     /// What `import` leads to. What is under way already is not told.

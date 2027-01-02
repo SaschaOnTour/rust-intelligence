@@ -12,7 +12,7 @@
 
 use crate::lsp::editing::alias_names::{Parsed, Text};
 use crate::lsp::editing::test_code::{builds_of, Builds};
-use crate::lsp::navigation::declared::{header_of, name_in, variants_of};
+use crate::lsp::navigation::declared::{header_of, variants_of};
 use ridx_format::raw_names;
 use ridx_syntax::{NodeId, SyntaxKind as K, SyntaxTree, TokenKind};
 use std::collections::{BTreeSet, HashMap};
@@ -29,7 +29,7 @@ pub(super) struct Own {
     pub builds: Builds,
 }
 
-/// What a `use` brings in: one name, or all of a module. Or the type that a `type Name = …;` gives a name.
+/// What a `use` brings in: one name, or all of a module.
 pub(super) struct Brought {
     /// The starts of the blocks around it, and last that of the module.
     pub scopes: Vec<usize>,
@@ -69,8 +69,6 @@ pub(super) struct Impl {
 pub(super) struct Read {
     pub own: Vec<Own>,
     pub brought: Vec<Brought>,
-    /// Each `type Name = path;`, by the byte that the name starts at.
-    pub aliases: HashMap<usize, Brought>,
     /// Each `extern crate a as b;`, by the name that it gives and that of the crate.
     pub linked: Vec<(String, String)>,
     /// The modules that are written in it.
@@ -160,18 +158,6 @@ impl Read {
                 builds: tree.covering_of(start, K::Use).map_or(Builds::ALL, |item| builds_of(tree, item)),
             }
         });
-        let aliases = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::TypeAlias).filter_map(|node| {
-            let name = tree.range(tree.child(node, K::Name)?);
-            let (path, start) = parsed.names_to(name_in(tree, tree.child(node, K::PathType)?)?.start);
-            let of_type = Brought {
-                scopes: parsed.scopes_around(start).into_iter().map(|(scope, _)| scope).collect(),
-                path: path.into_iter().map(str::to_string).collect(),
-                name: Some(text.plain(&name).to_string()),
-                is_of_crate: text.text[..start].trim_end().ends_with("::"),
-                builds: builds_of(tree, node),
-            };
-            Some((name.start, of_type))
-        });
         let modules = tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::Module);
         let inline = modules.filter_map(|node| {
             let (items, name) = tree.child(node, K::ItemList).zip(tree.child(node, K::Name))?;
@@ -197,7 +183,6 @@ impl Read {
         Self {
             own: own.collect(),
             brought: brought.collect(),
-            aliases: aliases.collect(),
             linked: tree.descendants(tree.root()).filter(|&node| tree.kind(node) == K::ExternCrate).filter_map(|node| linked_by(tree, node)).collect(),
             inline: inline.collect(),
             impls: impls.collect(),

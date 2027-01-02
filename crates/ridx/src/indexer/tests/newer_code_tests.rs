@@ -12,7 +12,7 @@
 //! come to it yet. `above` needs `base` and `middle`, and `sound` needs `base` alone.
 
 use super::asked_workspace::{package, Workspace};
-use super::certain_names_tests::rename;
+use super::certain_names_tests::{refusal, rename};
 use super::lock_indexer_test;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -237,17 +237,14 @@ fn a_changed_import_reaches_the_lines_that_stayed() {
 fn questions_at_a_use_that_a_changed_import_reaches() {
     let _lock = lock_indexer_test();
     let Some(mut ws) = workspace(MIDDLE) else { return };
-    let made = "pub fn target() {}\npub struct T;\nimpl T {\n    pub fn made() {}\n}\n";
-    ws.write(BASE_FILE, &format!("{BASE}{}", made.replace("pub fn target() {}\n", "\n")));
-    ws.write(SIDE_FILE, &format!("{SIDE}{made}"));
-    let (target, item) = ("crates/side/src/lib.rs:6:8", "crates/side/src/lib.rs:9:12");
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn target() {{}}\n"));
+    let (target, declared) = ("crates/side/src/lib.rs:6:8", "fn |target");
     // With the use, what it is, where it is used, and where a rename changes it when that is not the same.
     let cases = [
         ("use base as back;\npub fn usage() {\n    back::\n        target();\n}\n", "|target()", target, vec!["4:9"], vec!["4:9"]),
         ("use base as back;\nuse back::target;\npub fn usage() {\n    target();\n}\n", "|target()", target, vec!["2:11", "4:5"], vec!["2:11", "4:5"]),
         ("use base as back;\nuse back::target as call;\npub fn usage() {\n    call();\n}\n", "|call()", target, vec!["2:11", "4:5"], vec!["2:21", "4:5"]),
         ("use base::target as r#type;\npub fn usage() {\n    r#type();\n}\n", "|r#type()", target, vec!["1:11", "3:5"], vec!["1:21", "3:5"]),
-        ("use base::T;\ntype Back = T;\npub fn usage() {\n    Back::made();\n}\n", "|made()", item, vec!["4:11"], vec!["4:11"]),
     ];
     for (before, mark, of, uses, renamed) in cases {
         ws.write("crates/middle/src/lib.rs", MIDDLE);
@@ -260,7 +257,6 @@ fn questions_at_a_use_that_a_changed_import_reaches() {
         ws.write(ABOVE_FILE, &now);
         ws.index();
         let at = |places: &[&str], of: &[&str]| places.iter().map(|place| format!("{ABOVE_FILE}:{place}")).chain(of.iter().map(|of| of.to_string())).collect::<Vec<_>>();
-        let declared = if of == target { "fn |target" } else { "fn |made" };
         assert_eq!(ws.at("definition", ABOVE_FILE, mark), [of], "{now}");
         for (file, mark) in [(ABOVE_FILE, mark), (SIDE_FILE, declared)] {
             assert_eq!(ws.at("references", file, mark), at(&uses, &[of]), "{now}");
@@ -297,6 +293,48 @@ fn a_library_item_in_a_file_with_a_changed_import() {
     ws.index();
     for (mark, places) in marks.iter().zip(all) {
         assert_eq!(uses(&mut ws, mark), places, "{mark}");
+    }
+}
+
+/// An import that has nothing to do with the type does not change which `impl` of it a use is about.
+#[test]
+fn a_use_of_one_of_several_impls_in_a_file_with_a_changed_import() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    let of_others = "impl Real<u32> {\n    pub fn target() {}\n}\npub fn usage() {\n    Back::target();\n}\n";
+    let before = format!("\npub struct Real<T>(T);\npub type Back = Real<u8>;\nimpl Back {{\n    pub fn target() {{}}\n}}\n{of_others}");
+    ws.write(ABOVE_FILE, &before);
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, &format!("use side::side as far;{before}"));
+    ws.index();
+    let own = ["crates/above/src/lib.rs:11:11", "crates/above/src/lib.rs:5:12"];
+    assert_eq!(ws.at("definition", ABOVE_FILE, "Back::|target"), own[1..]);
+    assert_eq!(rename(&mut ws, ABOVE_FILE, "Back::|target").0, own);
+}
+
+/// A rename that would leave the name it is asked at is refused, as in code without an index or in the call of a macro.
+#[test]
+fn a_rename_that_cannot_change_the_name_it_is_asked_at() {
+    let _lock = lock_indexer_test();
+    let Some(mut ws) = workspace(MIDDLE) else { return };
+    ws.write(SIDE_FILE, &format!("{SIDE}pub fn target() {{}}\n"));
+    let before = "use base::target;\nmacro_rules! call {\n    ($f:path) => {\n        $f()\n    };\n}\npub fn usage() {\n    call!(target);\n}\n";
+    ws.write(ABOVE_FILE, before);
+    ws.index();
+    ws.write("crates/middle/src/lib.rs", BROKEN);
+    ws.write("crates/above/Cargo.toml", &package("above", &needs(&["base", "middle", "side"])));
+    ws.write(ABOVE_FILE, &before.replace("base", "side"));
+    ws.write("crates/late/Cargo.toml", &package("late", &needs(&["middle", "side"])));
+    ws.write("crates/late/src/lib.rs", "pub fn usage() {\n    side::side();\n}\n");
+    ws.index();
+    ws.server.open(&ws.root.join(ABOVE_FILE));
+    for (file, mark) in [(ABOVE_FILE, "call!(|target"), ("crates/late/src/lib.rs", "side::|side")] {
+        ws.server.shown.clear();
+        let why = refusal(&mut ws, file, mark);
+        assert!(why.contains("it is not known what the one in line"), "{why}");
+        assert!(ws.server.shown.is_empty(), "{:?}", ws.server.shown);
     }
 }
 

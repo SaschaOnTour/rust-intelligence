@@ -175,6 +175,41 @@ fn a_line_with_tests_and_other_code() {
     assert_eq!(ws.callers(LIB, "pub fn |target"), ["in_tests", "plain", "usage"]);
 }
 
+/// The names that only the code around them has.
+#[test]
+fn local_names_have_their_uses() {
+    let _lock = lock_indexer_test();
+    let above = "pub fn usage<T: Copy, 'a>(given: &'a T) -> &'a T {
+    let size = 1;
+    let twice = |one: u8| one + size;
+    'out: loop {
+        println!(\"{size} {}\", twice(2));
+        break 'out;
+    }
+    given
+}
+";
+    let Some(mut ws) = workspace("ridx_certain_local", (BASE, above, BOTH), &[]) else { return };
+    let cases = [
+        ("let |size", ["2:9", "3:33", "5:20"].as_slice()),
+        ("let |twice", &["3:9", "5:31"]),
+        ("|one: u8", &["3:18", "3:27"]),
+        ("(|given", &["1:27", "8:5"]),
+        ("<|T: Copy", &["1:14", "1:38", "1:48"]),
+        ("|'a>(", &["1:23", "1:35", "1:45"]),
+        ("|'out: loop", &["4:5", "6:15"]),
+    ];
+    for is_open in [false, true] {
+        if is_open {
+            ws.server.open(&ws.root.join(ABOVE));
+        }
+        for (mark, uses) in &cases {
+            let uses: Vec<String> = uses.iter().map(|at| format!("{ABOVE}:{at}")).collect();
+            assert_eq!(ws.at("references", ABOVE, mark), uses, "{mark}");
+        }
+    }
+}
+
 #[test]
 fn a_variant_is_a_symbol_of_the_workspace() {
     let _lock = lock_indexer_test();
